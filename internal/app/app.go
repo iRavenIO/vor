@@ -17,7 +17,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/iRavenIO/aviary/go/record"
 	"github.com/iRavenIO/odin/pkg/authz"
 	"github.com/iRavenIO/odin/pkg/cache"
 	"github.com/iRavenIO/odin/pkg/clock"
@@ -131,7 +130,7 @@ type program struct {
 	settings *settings.Set
 	keys     *store.ReceiptKeys
 	// signers are the receipt keys of the newest epoch, in the ingest service, once they are opened.
-	signers atomic.Pointer[[]record.Signer]
+	signers atomic.Pointer[pair]
 }
 
 // open makes the connections. The caller closes the program also when open fails.
@@ -268,6 +267,10 @@ func (p *program) serve(ctx context.Context) error {
 		// An upgrade counts this copy only while it is ready.
 		version.Report(background, p.cache, product, p.service, id, func() bool { return ready.Load() && !stopping.Load() })
 	})
+
+	if p.service == ingest {
+		work.Go(func() { p.keepLedger(background) })
+	}
 
 	check := func() {
 		now := p.ready(ctx)

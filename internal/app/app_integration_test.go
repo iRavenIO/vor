@@ -34,6 +34,8 @@ import (
 	"github.com/iRavenIO/odin/pkg/rq"
 	"github.com/iRavenIO/odin/pkg/sealer"
 	"github.com/iRavenIO/odin/pkg/testkit"
+	"github.com/iRavenIO/vor/internal/domain"
+	"github.com/iRavenIO/vor/internal/ledger"
 	"github.com/iRavenIO/vor/internal/store"
 )
 
@@ -73,7 +75,7 @@ func prepare(t *testing.T) *setup {
 	keepEntry(t, entries, cache.Key("odin", "install"), map[string]any{"v": 1, "state": "installed", "version": "0.0.0",
 		"upgrading_to": "", "tenant": stack.Tenant})
 	// This stands in for Odin's config service.
-	keepEntry(t, entries, cache.Key("odin", "settings", "vor"), map[string]any{"v": 1, "values": map[string]any{}})
+	keepEntry(t, entries, cache.Key("odin", "settings", "vor"), map[string]any{"v": 1, "values": s.values(t)})
 
 	s.program = filepath.Join(t.TempDir(), "vor")
 	// With the race detector: a program that touches one thing from two sides at once fails here, and not some day.
@@ -85,6 +87,24 @@ func prepare(t *testing.T) *setup {
 		s.env = append(s.env, name+"="+stack.Var(name))
 	}
 	return s
+}
+
+// values are the settings of the development stack's object store.
+func (s *setup) values(t *testing.T) map[string]any {
+	t.Helper()
+	seal, err := sealer.OpenWithTokenFile(s.stack.Var("ODIN_KEYSERVICE_URL"), s.stack.KeyServiceTokenFile(), s.stack.Name())
+	require.NoError(t, err)
+	value := func(v any) map[string]any { return map[string]any{"value": v, "version": 1} }
+	out := map[string]any{objectStore + "path_style": value(true)}
+	for name, from := range map[string]string{"endpoint": "DEV_OBJECT_STORE_ENDPOINT", "region": "DEV_OBJECT_STORE_REGION",
+		"bucket": "DEV_OBJECT_STORE_BUCKET", "access_key": "DEV_OBJECT_STORE_ACCESS_KEY"} {
+		out[objectStore+name] = value(s.stack.Var(from))
+	}
+	const secret = objectStore + "secret_key"
+	sealed, err := seal.Seal(context.Background(), "odin-vor-settings", []byte(s.stack.Var("DEV_OBJECT_STORE_SECRET_KEY")), "settings/"+secret)
+	require.NoError(t, err)
+	out[secret] = value(map[string]string{"sealed": sealed})
+	return out
 }
 
 // keepEntry writes a shared entry, and at the end puts the one before back with its time to live, or removes it.
@@ -205,9 +225,10 @@ func TestMigrate_TwoAtOnceMakeOnePair(t *testing.T) {
 	require.NoError(t, faults[0])
 	require.NoError(t, faults[1])
 	require.Len(t, s.read(t, everyKey), 2)
-	signers, err := s.inside(t).openKeys(t.Context())
+	opened, err := s.inside(t).openKeys(t.Context())
 	require.NoError(t, err)
-	require.Len(t, signers, 2)
+	require.EqualValues(t, 1, opened.epoch)
+	require.Len(t, opened.signers, 2)
 }
 
 func TestOpenKeys_RefusesWhatIsNotItsOwn(t *testing.T) {
@@ -279,10 +300,18 @@ func TestServices_StartReadyAndStopOnSIGTERM(t *testing.T) {
 
 			// The log is read line by line, so that nothing is waited for by the clock.
 			lines := bufio.NewScanner(pipe)
-			for ready := false; !ready; {
-				require.True(t, lines.Scan(), "the service ended:\n%s%s", log.String(), faults.String())
-				log.WriteString(lines.Text() + "\n")
-				ready = strings.Contains(lines.Text(), `"service.ready"`)
+			await := func(events ...string) {
+				for len(events) > 0 {
+					require.True(t, lines.Scan(), "the service ended:\n%s%s", log.String(), faults.String())
+					log.WriteString(lines.Text() + "\n")
+					events = slices.DeleteFunc(events, func(e string) bool { return strings.Contains(lines.Text(), `"`+e+`"`) })
+				}
+			}
+			if service == ingest {
+				await("service.ready", "ledger.begun")
+				s.firstBlock(t)
+			} else {
+				await("service.ready")
 			}
 			get := func(url string) (int, []byte) {
 				answer, err := http.Get(url)
@@ -314,6 +343,55 @@ func TestServices_StartReadyAndStopOnSIGTERM(t *testing.T) {
 			require.NoError(t, cmd.Wait(), faults.String())
 			s.noSecretIn(t, log.String()+faults.String()+string(body))
 		})
+	}
+}
+
+// firstBlock checks the block that a new installation begins with, and removes it at the end.
+func (s *setup) firstBlock(t *testing.T) {
+	t.Helper()
+	objects := s.stack.Blob(product)
+	t.Cleanup(func() {
+		all, err := objects.List(context.Background(), "", "")
+		require.NoError(t, err)
+		for _, o := range all {
+			require.NoError(t, objects.Delete(context.Background(), o.Key))
+		}
+	})
+	b, err := ledger.Reader{Objects: objects, Keys: s.inside(t).epochKeys}.Block(t.Context(), 1)
+	require.NoError(t, err)
+	require.Equal(t, s.stack.Tenant, b.Tenant)
+	require.Equal(t, s.stack.Var("ODIN_BASE_URL"), b.Origin)
+	require.Len(t, b.Entries, 1)
+	require.Equal(t, "epoch", b.Entries[0].Kind)
+	keys, err := s.inside(t).keys.All(t.Context())
+	require.NoError(t, err)
+	require.Len(t, b.Entries[0].Value.Get("keys").Items(), 2)
+	for i, k := range b.Entries[0].Value.Get("keys").Items() {
+		id, _ := k.Get("key_id").Text()
+		require.True(t, slices.ContainsFunc(keys, func(o domain.ReceiptKey) bool { return o.KeyID == id }), "key %d", i)
+	}
+}
+
+func TestMarks_NeverGoBack(t *testing.T) {
+	s := prepare(t)
+	s.migrate(t)
+	m := &store.Marks{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}}
+	_, ok, err := m.Mark(t.Context())
+	require.NoError(t, err)
+	require.False(t, ok)
+	for _, step := range []struct{ set, want domain.Mark }{
+		{domain.Mark{Epoch: 1, N: 5, Hash: "five"}, domain.Mark{Epoch: 1, N: 5, Hash: "five"}},
+		{domain.Mark{Epoch: 1, N: 4, Hash: "four"}, domain.Mark{Epoch: 1, N: 5, Hash: "five"}},
+		{domain.Mark{Epoch: 1, N: 5, Hash: "other"}, domain.Mark{Epoch: 1, N: 5, Hash: "five"}},
+		{domain.Mark{Epoch: 1, N: 6, Hash: "six"}, domain.Mark{Epoch: 1, N: 6, Hash: "six"}},
+		{domain.Mark{Epoch: 2, N: 3, Hash: "three"}, domain.Mark{Epoch: 2, N: 3, Hash: "three"}},
+		{domain.Mark{Epoch: 1, N: 9, Hash: "nine"}, domain.Mark{Epoch: 2, N: 3, Hash: "three"}},
+	} {
+		require.NoError(t, m.SetMark(t.Context(), step.set))
+		got, ok, err := m.Mark(t.Context())
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.Equal(t, step.want, got)
 	}
 }
 
