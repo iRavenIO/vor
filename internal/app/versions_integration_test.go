@@ -3,13 +3,16 @@
 package app
 
 import (
+	"bufio"
 	"context"
+	"net/http"
 	"net/url"
 	"os/exec"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
@@ -38,7 +41,17 @@ func (s *setup) buckets(t *testing.T) *minio.Client {
 // newBucket makes a bucket that is removed at the end, with what is in it.
 func (s *setup) newBucket(t *testing.T, c *minio.Client) string {
 	t.Helper()
-	name := "vor-test-" + strings.ToLower(strings.TrimPrefix(ids.New("tst"), "tst_"))
+	name := bucketName()
+	s.makeBucket(t, c, name)
+	return name
+}
+
+func bucketName() string {
+	return "vor-test-" + strings.ToLower(strings.TrimPrefix(ids.New("tst"), "tst_"))
+}
+
+func (s *setup) makeBucket(t *testing.T, c *minio.Client, name string) {
+	t.Helper()
 	require.NoError(t, c.MakeBucket(t.Context(), name, minio.MakeBucketOptions{Region: s.stack.Var("DEV_OBJECT_STORE_REGION")}))
 	t.Cleanup(func() {
 		for _, o := range everything(t, c, name) {
@@ -46,7 +59,6 @@ func (s *setup) newBucket(t *testing.T, c *minio.Client) string {
 		}
 		require.NoError(t, c.RemoveBucket(context.Background(), name))
 	})
-	return name
 }
 
 func everything(t *testing.T, c *minio.Client, bucket string) (keys []string) {
@@ -78,11 +90,11 @@ func TestIngest_DoesNotStartOnABucketWithVersions(t *testing.T) {
 	for name, b := range map[string]struct {
 		installation, sealed, says string
 	}{
-		"one bucket":            {kept, "", `sealed area, bucket "` + kept},
-		"the sealed one":        {plain, kept, `sealed area, bucket "` + kept},
-		"the working one":       {kept, plain, `working area, bucket "` + kept},
-		"it was on once":        {plain, suspended, `sealed area, bucket "` + suspended},
-		"it was on once, below": {suspended, plain, `working area, bucket "` + suspended},
+		"one bucket":            {kept, "", "sealed area"},
+		"the sealed one":        {plain, kept, "sealed area"},
+		"the working one":       {kept, plain, "working area"},
+		"it was on once":        {plain, suspended, "sealed area"},
+		"it was on once, below": {suspended, plain, "working area"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s.useBuckets(t, b.installation, b.sealed)
@@ -90,9 +102,10 @@ func TestIngest_DoesNotStartOnABucketWithVersions(t *testing.T) {
 			cmd.Env = append(slices.Clone(s.env), "ODIN_HTTP_ADDR="+freeAddress(t), "ODIN_INTERNAL_ADDR="+freeAddress(t))
 			out, err := cmd.CombinedOutput()
 			require.Error(t, err, "it ended by itself, with a fault")
-			require.Contains(t, strings.ReplaceAll(string(out), `\"`, `"`), b.says)
+			require.Contains(t, string(out), b.says)
 			require.Contains(t, string(out), "keeps old versions")
 			for _, bucket := range []string{plain, kept, suspended} {
+				require.NotContains(t, string(out), bucket, "no name that a person typed")
 				for o := range c.ListObjects(t.Context(), bucket, minio.ListObjectsOptions{Recursive: true, WithVersions: true}) {
 					require.NoError(t, o.Err)
 					t.Fatal("something was written")
@@ -100,6 +113,56 @@ func TestIngest_DoesNotStartOnABucketWithVersions(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestIngest_ABucketThatIsNotThere(t *testing.T) {
+	s := prepare(t)
+	s.migrate(t)
+	c := s.buckets(t)
+	there, missing := s.newBucket(t, c), bucketName()
+	s.useBuckets(t, missing, there)
+	internal := freeAddress(t)
+	cmd := exec.CommandContext(t.Context(), s.program, ingest)
+	cmd.Env = append(slices.Clone(s.env), "ODIN_HTTP_ADDR="+freeAddress(t), "ODIN_INTERNAL_ADDR="+internal)
+	pipe, err := cmd.StdoutPipe()
+	require.NoError(t, err)
+	require.NoError(t, cmd.Start())
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	var log strings.Builder
+	lines := bufio.NewScanner(pipe)
+	await := func(event string) string {
+		for lines.Scan() {
+			log.WriteString(lines.Text() + "\n")
+			if strings.Contains(lines.Text(), `"`+event+`"`) {
+				return lines.Text()
+			}
+		}
+		require.Fail(t, "the service ended", log.String())
+		return ""
+	}
+	ready := func() int {
+		answer, err := http.Get("http://" + internal + "/readyz")
+		if err != nil {
+			return 0 // it does not listen yet
+		}
+		_ = answer.Body.Close()
+		return answer.StatusCode
+	}
+
+	line := await("object_store.not_ready")
+	for _, part := range []string{`"code":"working"`, `"error_kind":"NoSuchBucket"`, `"status":404`} {
+		require.Contains(t, line, part)
+	}
+	await("object_store.not_ready") // it is said again, and the service goes on trying
+	require.Eventually(t, func() bool { return ready() != 0 }, time.Minute, 50*time.Millisecond)
+	require.Equal(t, http.StatusServiceUnavailable, ready())
+	require.NotContains(t, log.String(), "service.ready")
+
+	s.makeBucket(t, c, missing)
+	await("service.ready")
+	require.Equal(t, http.StatusOK, ready())
+	require.NotContains(t, log.String(), missing)
+	require.NotContains(t, log.String(), there)
 }
 
 func TestIngest_TwoBuckets(t *testing.T) {

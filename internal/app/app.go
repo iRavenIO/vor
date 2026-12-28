@@ -132,6 +132,8 @@ type program struct {
 	keys     *store.ReceiptKeys
 	// signers are the receipt keys of the newest epoch, in the ingest service, once they are opened.
 	signers atomic.Pointer[pair]
+	// objects are the areas of the object store, in the ingest service, once the settings are there.
+	objects atomic.Pointer[areas]
 	// senders does the acts on senders, in the ingest service, once the ledger is followed.
 	senders atomic.Pointer[ingestion.Service]
 }
@@ -219,7 +221,7 @@ func (p *program) ready(ctx context.Context) bool {
 	ctx, cancel := context.WithTimeout(ctx, checkEvery)
 	defer cancel()
 	return p.settings.Ready() && p.tablesReady(ctx) && p.cache.Ping(ctx) == nil && p.queue.Ping(ctx) == nil &&
-		(p.service != ingest || p.canSign(ctx))
+		(p.service != ingest || p.canSign(ctx) && p.storesOpen())
 }
 
 // router registers the routes of the service.
@@ -269,9 +271,11 @@ func (p *program) serve(ctx context.Context) error {
 	}
 	id := ids.New("cpy")
 	var ready, stopping atomic.Bool
+	// The stores are looked at each time: a changed setting closes them at once.
+	serving := func() bool { return ready.Load() && !stopping.Load() && (p.service != ingest || p.storesOpen()) }
 	work.Go(func() {
 		// An upgrade counts this copy only while it is ready.
-		version.Report(background, p.cache, product, p.service, id, func() bool { return ready.Load() && !stopping.Load() })
+		version.Report(background, p.cache, product, p.service, id, serving)
 	})
 
 	check := func() {
@@ -316,7 +320,7 @@ func (p *program) serve(ctx context.Context) error {
 	if err := listen(p.httpAddr, metrics.Count(rt.Public())); err != nil {
 		return err
 	}
-	if err := listen(p.internalAddr, health(internal, func() bool { return ready.Load() && !stopping.Load() })); err != nil {
+	if err := listen(p.internalAddr, health(internal, serving)); err != nil {
 		return err
 	}
 
