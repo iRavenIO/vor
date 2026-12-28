@@ -117,10 +117,19 @@ func (p *program) openObjects(ctx context.Context, a area, probe string) (*blob.
 // of them at its beginning, so neither passes for a code.
 var codeForm = regexp.MustCompile(`^[A-Z]{1,2}[a-z][A-Za-z0-9]{1,60}$`)
 
+// areaError names the area that did not pass.
+type areaError struct {
+	area area
+	err  error
+}
+
+func (e *areaError) Error() string { return fmt.Sprintf("object store, %s area: %v", e.area, e.err) }
+func (e *areaError) Unwrap() error { return e.err }
+
 // notReady says in the log what is wrong with an area, and names the area in the error. Neither holds a name that a person
 // typed: the error ends in the log too. The kind counts when the store gave no answer.
 func notReady(ctx context.Context, a area, kind logx.Word, err error) error {
-	told := fmt.Errorf("object store, %s area: %w", a, err)
+	told := &areaError{a, err}
 	what := logx.Word("object_store.not_ready")
 	switch {
 	case errors.Is(err, errVersions):
@@ -396,7 +405,10 @@ func (o *areas) stayOpen(ctx context.Context, again func() <-chan time.Time) {
 			return
 		case <-again():
 			if _, err := o.opened(); err != nil {
-				logx.Event(ctx, "object_store.overwrites") // it is said again, and not asked again
+				// It is said again, and not asked again.
+				if in := (*areaError)(nil); errors.As(err, &in) {
+					logx.Event(ctx, "object_store.overwrites", logx.Code(logx.Word(in.area)))
+				}
 				continue
 			}
 			_, _ = o.now(ctx) // what is wrong is in the log
@@ -441,8 +453,10 @@ func (p *program) keepLedger(ctx context.Context) error {
 	sweeps.Go(func() { o.stayOpen(ctx, soon) })
 	sweeps.Go(func() { who.Run(ctx) })
 	sweeps.Go(func() { senders.Run(ctx) })
+	sweeps.Go(func() { senders.ReadBack(ctx) })
 	p.senders.Store(&ingestion.Service{Registry: senders, Ledger: l, People: who, Labels: p.senderRows(),
 		Notes: &note.Notes{Objects: o.of(working), Sealer: p.sealer, Clock: clock.System{}, Tenant: p.tenant}, Cache: p.cache, Clock: clock.System{},
+		Hints:  &ingestion.Hints{Cache: p.cache, Sealer: p.sealer, Clock: clock.System{}, Tenant: p.tenant},
 		Origin: p.baseURL, AutoApprove: func() bool { return p.settings.Bool("vor.senders.auto_approve") }})
 	l.Run(ctx)
 	sweeps.Wait()

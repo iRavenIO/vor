@@ -50,6 +50,8 @@ const (
 	KindPerson = "person"
 	// KindSender is the entry of an act on a sender.
 	KindSender = "sender"
+	// KindSegment is the entry of a stretch of a stream that is held.
+	KindSegment = "segment"
 )
 
 // Key is the name of a block's object.

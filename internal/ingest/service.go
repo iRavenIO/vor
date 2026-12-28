@@ -69,6 +69,7 @@ type Service struct {
 	Labels   Labels
 	Notes    *note.Notes
 	Cache    cache.Client
+	Hints    *Hints
 	Clock    clock.Clock
 	// Origin is the base address of the installation, for which a statement must be made.
 	Origin string

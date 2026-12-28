@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -53,6 +54,7 @@ type sending struct {
 type sendingCopy struct {
 	*sending
 	registry *ingestion.Registry
+	ledger   *ledger.Ledger
 	url      string
 	stop     func()
 }
@@ -82,7 +84,8 @@ func (s *sending) copy(t *testing.T) *sendingCopy {
 	who := persons.New(persons.Options{Objects: objects, Sealer: p.sealer, Rows: &store.Persons{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}},
 		Chain: s.reader, Ledger: l, Alerts: s.alerts, Clock: clock.System{}, Tenant: s.stack.Tenant})
 	service := &ingestion.Service{Registry: reg, Ledger: l, People: who, Labels: rows, Cache: s.stack.Cache(), Clock: clock.System{}, Origin: s.issuer.Base,
-		Notes: &note.Notes{Objects: objects, Sealer: p.sealer, Clock: clock.System{}, Tenant: s.stack.Tenant}, AutoApprove: func() bool { return false }}
+		Notes: &note.Notes{Objects: objects, Sealer: p.sealer, Clock: clock.System{}, Tenant: s.stack.Tenant},
+		Hints: &ingestion.Hints{Cache: s.stack.Cache(), Sealer: p.sealer, Clock: clock.System{}, Tenant: s.stack.Tenant}, AutoApprove: func() bool { return false }}
 	rt := authz.NewRouter(authz.Deps{Limits: httpx.Limits{Product: product, Cache: s.stack.Cache(), Clock: clock.System{}, Proxies: 1},
 		BaseURL: s.issuer.Base, InstallState: func(context.Context) (string, error) { return "installed", nil }, Verifier: s.issuer.Verifier()})
 	ingestion.Register(rt, func() *ingestion.Service { return service })
@@ -90,9 +93,10 @@ func (s *sending) copy(t *testing.T) *sendingCopy {
 	ctx, cancel := context.WithCancel(context.Background())
 	var running sync.WaitGroup
 	running.Go(func() { l.Run(ctx) })
+	running.Go(func() { reg.ReadBack(ctx) })
 	stop := sync.OnceFunc(func() { server.Close(); cancel(); running.Wait() })
 	t.Cleanup(stop)
-	return &sendingCopy{sending: s, registry: reg, url: server.URL, stop: stop}
+	return &sendingCopy{sending: s, registry: reg, ledger: l, url: server.URL, stop: stop}
 }
 
 // call sends a request and gives the status and the body.
@@ -345,4 +349,68 @@ func TestSenders_TheTablesAreACopyOfTheLedger(t *testing.T) {
 	require.Equal(t, []string{"l", "l"}, s.read(t, "SELECT label FROM vor_sender_label"))
 	acts, _ := s.acts(t)
 	require.Equal(t, []string{"enrolled", "enrolled", "retired"}, acts)
+}
+
+// The heads route after a start, with the real stores: the cache as it was, and one that was emptied.
+func TestHeads_AfterAStart(t *testing.T) {
+	s := prepare(t).sending(t)
+	c := s.copy(t)
+	owner, other, admin := s.issuer.Token(t, nil), s.issuer.Token(t, map[string]any{"sub": ids.New("usr")}), s.issuer.Token(t, map[string]any{"role": "admin"})
+	status, is := c.call(t, "POST", "/vor/v1/ingest/senders", owner, map[string]any{"label": "l",
+		"statement": signedStatement(t, 1, record.PrefixKeyChange, s.issuer.Base, deviceOne, c.nonce(t, owner))})
+	require.Equal(t, 201, status, is)
+	status, _ = c.call(t, "POST", "/vor/v1/acts/senders/"+is["id"].(string)+"/approve", admin, nil)
+	require.Equal(t, 200, status)
+
+	run := "run_" + strings.ToUpper(strings.TrimPrefix(ids.New("run"), "run_"))
+	place := deviceOne + "/" + run + "/"
+	hash := func(text string) string { return record.HashOf([]byte(text)).String() }
+	segment := func(first, last int64) error {
+		field := func(name, value string) record.Member { return record.Field(name, record.TextValue(value)) }
+		_, err := c.ledger.Append(t.Context(), record.ObjectValue(field("kind", ledger.KindSegment), field("device_id", deviceOne), field("stream", run),
+			record.Field("first", record.WholeValue(first)), record.Field("last", record.WholeValue(last)), field("head", hash("head")),
+			field("object", fmt.Sprintf("seg/%s%012d-%012d-0123456789abcdef.seg", place, first, last)), field("object_hash", hash("a")),
+			field("plain_hash", hash("b")), field("key", "key/"+place+"202612.key"),
+			record.Field("seal_seq", record.WholeValue(last)), record.Field("seal_ts", record.WholeValue(1))))
+		return err
+	}
+	heads := "/vor/v1/ingest/senders/" + deviceOne + "/heads"
+	ask := func(token string) (int, map[string]any) {
+		return c.call(t, "POST", heads, token, map[string]any{"streams": []string{run, "install"}})
+	}
+	stands := func(seq int) {
+		t.Helper()
+		status, answer := ask(owner)
+		require.Equal(t, 200, status, answer)
+		streams := answer["streams"].([]any)
+		require.Len(t, streams, 2)
+		one := streams[0].(map[string]any)
+		require.EqualValues(t, seq, one["seq"])
+		require.Equal(t, hash("head"), one["hash"])
+		require.Equal(t, map[string]any{"stream": "install", "seq": 0.0, "waiting": 0.0}, streams[1])
+		require.Regexp(t, "^sha384:", answer["ledger"].(map[string]any)["hash"])
+	}
+	require.NoError(t, segment(1, 3))
+	stands(3)
+	require.NoError(t, segment(4, 9))
+	require.ErrorIs(t, segment(4, 9), ledger.ErrDropped)
+	stands(9)
+	status, answer := ask(other)
+	require.Equal(t, 404, status)
+	require.Equal(t, "sender_not_found", answer["code"])
+	status, _ = c.call(t, "POST", heads, owner, map[string]any{"streams": []string{"../a"}})
+	require.Equal(t, 400, status)
+
+	c.stop()
+	c = s.copy(t)
+	stands(9)
+	require.NotContains(t, s.log.String(), "heads.not_cached")
+	require.NotContains(t, s.log.String(), "heads.hints_not_open")
+	c.stop()
+	require.NoError(t, s.stack.Cache().Del(t.Context(), "vor:head:1:{"+deviceOne+"}:"+run))
+	c = s.copy(t)
+	stands(9)
+	require.ErrorIs(t, segment(4, 9), ledger.ErrDropped)
+	require.NoError(t, segment(10, 10))
+	stands(10)
 }

@@ -10,7 +10,9 @@ import (
 	"crypto/sha512"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"sync"
 	"time"
 
@@ -84,6 +86,9 @@ type Registry struct {
 	keeping sync.Mutex
 	pending alarm
 	differ  alarm
+	// heads are where the streams stand. unreadable belongs to ReadBack.
+	heads      *heads
+	unreadable alarm
 
 	mu     sync.Mutex
 	loaded bool
@@ -105,7 +110,8 @@ type Registry struct {
 
 // NewRegistry makes a Registry. It knows nothing until the ledger shows it a block.
 func NewRegistry(o RegistryOptions) *Registry {
-	return &Registry{o: o, wake: make(chan struct{}, 1), pending: alarm{key: PendingAlert}, differ: alarm{key: DifferAlert}, now: newState()}
+	return &Registry{o: o, wake: make(chan struct{}, 1), pending: alarm{key: PendingAlert}, differ: alarm{key: DifferAlert},
+		heads: newHeads(o.Chain), unreadable: alarm{key: UnreadableAlert}, now: newState()}
 }
 
 // run is the state while blocks are read one after the other.
@@ -182,6 +188,10 @@ func (r *Registry) Seen(ctx context.Context, b *ledger.Block) error {
 		if err := r.load(ctx, b.N); err != nil {
 			return err
 		}
+	}
+	// The state may be further than this block, when it was loaded from the tables or read again. The heads are not.
+	if err := r.heads.see(ctx, b); err != nil {
+		return err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -272,14 +282,15 @@ func after(acts []change, n int64) []change {
 	return nil
 }
 
-// Judge tells of each call whether its acts on senders fit the state after the newest block and the calls before.
+// Judge tells of each call whether its acts on senders and its segments fit the state after the newest block and the calls before.
 func (r *Registry) Judge(calls [][]ledger.Entry) []error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := make([]error, len(calls))
-	now := r.now
+	now, streams := r.now, map[streamID]head{}
 	for i, entries := range calls {
-		if !acts(entries) {
+		segments := has(entries, ledger.KindSegment)
+		if !acts(entries) && !segments {
 			continue
 		}
 		if !r.loaded || !r.agrees || r.behind {
@@ -291,18 +302,23 @@ func (r *Registry) Judge(calls [][]ledger.Entry) []error {
 			out[i] = err
 			continue
 		}
+		if segments {
+			after, err := r.heads.judge(next, streams, entries)
+			if err != nil {
+				out[i] = err
+				continue
+			}
+			maps.Copy(streams, after)
+		}
 		now = next
 	}
 	return out
 }
 
-func acts(entries []ledger.Entry) bool {
-	for _, e := range entries {
-		if e.Kind == ledger.KindSender {
-			return true
-		}
-	}
-	return false
+func acts(entries []ledger.Entry) bool { return has(entries, ledger.KindSender) }
+
+func has(entries []ledger.Entry, kind string) bool {
+	return slices.ContainsFunc(entries, func(e ledger.Entry) bool { return e.Kind == kind })
 }
 
 func foldAll(s state, entries []ledger.Entry, n int64) (state, error) {

@@ -19,6 +19,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/blob"
 	"github.com/iRavenIO/odin/pkg/errs"
 	"github.com/iRavenIO/odin/pkg/queue"
+	"github.com/iRavenIO/odin/pkg/sealer"
 	"github.com/iRavenIO/odin/pkg/testkit"
 	"github.com/iRavenIO/vor/internal/domain"
 	"github.com/iRavenIO/vor/internal/ledger"
@@ -208,6 +209,7 @@ type told struct {
 	mu     sync.Mutex
 	on     map[string]map[string]any
 	raised map[string]int
+	stuck  int                 // how many ends of an alert do not get through
 	events map[string][]string // the subjects, by id
 	order  []string
 	down   bool
@@ -224,6 +226,10 @@ func (a *told) Raise(_ context.Context, key string, data map[string]any) error {
 func (a *told) Clear(_ context.Context, key string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if _, on := a.on[key]; on && a.stuck > 0 {
+		a.stuck--
+		return errDown
+	}
 	delete(a.on, key)
 	return nil
 }
@@ -293,6 +299,14 @@ func (noSeal) Seal(_ context.Context, key string, plain []byte, aad string) (str
 	return key + " " + aad + " " + base64.StdEncoding.EncodeToString(plain), nil
 }
 
+func (noSeal) Open(_ context.Context, key, sealed, aad string) ([]byte, error) {
+	plain, ok := strings.CutPrefix(sealed, key+" "+aad+" ")
+	if !ok {
+		return nil, sealer.ErrOpen
+	}
+	return base64.StdEncoding.DecodeString(plain)
+}
+
 type world struct {
 	t     *testing.T
 	clock *testkit.FakeClock
@@ -334,11 +348,13 @@ func (w *world) copy() *copyOf {
 	ctx, cancel := context.WithCancel(context.Background())
 	var running sync.WaitGroup
 	running.Go(func() { l.Run(ctx) })
+	running.Go(func() { reg.ReadBack(ctx) })
 	stop := sync.OnceFunc(func() { cancel(); running.Wait() })
 	w.t.Cleanup(stop)
 	p := &people{l: l, refs: w.refs}
 	return &copyOf{people: p, stop: stop, Service: &Service{Registry: reg, Ledger: l, People: p, Labels: w.db,
 		Notes: &note.Notes{Objects: w.store, Sealer: noSeal{}, Clock: w.clock, Tenant: "tnt_one"}, Cache: w.cache, Clock: w.clock, Origin: origin,
+		Hints:       &Hints{Cache: w.cache, Sealer: noSeal{}, Clock: w.clock, Tenant: "tnt_one"},
 		AutoApprove: func() bool { return w.auto }}}
 }
 
