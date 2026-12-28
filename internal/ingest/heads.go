@@ -1,0 +1,435 @@
+package ingest
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/iRavenIO/aviary/go/record"
+	"github.com/iRavenIO/odin/pkg/errs"
+	"github.com/iRavenIO/odin/pkg/logx"
+	"github.com/iRavenIO/vor/internal/domain"
+	"github.com/iRavenIO/vor/internal/ledger"
+)
+
+const (
+	// UnreadableAlert is raised while an old block that is needed for the head of a stream cannot be read.
+	UnreadableAlert = "vor.ledger.unreadable"
+
+	headLife = 30 * 24 * time.Hour
+	// headFor is how long a request waits for the reading of old blocks. What was read stays, so the next one waits less.
+	headFor = 20 * time.Second
+	// readAgain is the time between two tries to read a block.
+	readAgain = 10 * time.Second
+)
+
+// kindTombstone is not written yet. A stream that one names takes nothing until a version knows what it says.
+const kindTombstone = "tombstone"
+
+var (
+	errUnclear = errors.New("the ledger does not say clearly where the stream stands")
+	errOwn     = errors.New("the segment is not one of its stream or its sender")
+)
+
+type streamID struct{ device, stream string }
+
+// head is the newest record of a stream that the ledger holds. The zero head is that of a stream with none.
+type head struct {
+	seq   int64
+	hash  record.Hash
+	block int64
+	// unclear is set after an entry that cannot be read or does not follow the one before it, and closed after a tombstone.
+	unclear, closed bool
+	// loose is set when a tombstone is the first that is known of a stream: the entry after it may have any number.
+	loose bool
+	// saved tells that the cache has it.
+	saved bool
+}
+
+func (h head) usable() error {
+	if h.unclear || h.closed {
+		return errUnclear
+	}
+	return nil
+}
+
+// stretch is what the entry of a segment says of its stream. Members that this version does not know are no fault.
+type stretch struct {
+	first, last int64
+	head        record.Hash
+	ok          bool
+}
+
+func stretchOf(e ledger.Entry) (streamID, stretch) {
+	text := func(name string) string { t, _ := e.Value.Get(name).Text(); return t }
+	first, one := e.Value.Get("first").Whole()
+	last, two := e.Value.Get("last").Whole()
+	hash, three := record.ParseHash(text("head"))
+	return streamID{text("device_id"), text("stream")}, stretch{first, last, hash, one && two && three && first >= 1 && last >= first}
+}
+
+// headsOf gives the heads of the streams that a block names. before gives what is known from the blocks below it.
+func headsOf(ctx context.Context, b *ledger.Block, before func(id streamID) (head, bool)) map[streamID]head {
+	out := map[streamID]head{}
+	for _, e := range b.Entries {
+		if e.Kind != ledger.KindSegment && e.Kind != kindTombstone {
+			continue
+		}
+		id, s := stretchOf(e)
+		is, known := out[id]
+		if !known {
+			is, known = before(id)
+		}
+		switch {
+		case e.Kind == kindTombstone:
+			is.closed, is.saved, is.loose = true, false, is.loose || !known
+		case !s.ok || is.unclear || (known && !is.loose && s.first != is.seq+1):
+			logx.Event(ctx, "heads.entry_unclear")
+			is = head{unclear: true}
+		default:
+			is = head{seq: s.last, hash: s.head, block: b.N}
+		}
+		out[id] = is
+	}
+	return out
+}
+
+// heads holds the head of every stream that the blocks after low, up to top, name. It begins with the first block that this
+// copy sees and grows at both ends: above with each new block, and below when somebody asks for a stream that it lacks.
+// It has a top of its own: the state of the senders can begin further up, with the tables.
+type heads struct {
+	chain Chain
+	kick  chan struct{}
+
+	mu       sync.Mutex
+	begun    bool
+	low, top int64
+	// lowHash is what block low must have, and topHash what block top has.
+	lowHash, topHash record.Hash
+	epoch            int64
+	streams          map[streamID]head
+	// want is the lowest block that somebody needs. moved is closed when low goes down.
+	want  int64
+	moved chan struct{}
+}
+
+func newHeads(c Chain) *heads {
+	return &heads{chain: c, kick: make(chan struct{}, 1), streams: map[streamID]head{}, want: math.MaxInt64, moved: make(chan struct{})}
+}
+
+// see takes up a block at the top. One that is there already changes nothing.
+func (h *heads) see(ctx context.Context, b *ledger.Block) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	switch {
+	case !h.begun:
+		h.begun, h.low, h.lowHash = true, b.N-1, b.Prev
+	case b.N <= h.top:
+		return nil
+	case b.N != h.top+1:
+		return fmt.Errorf("heads: block %d does not follow block %d", b.N, h.top)
+	}
+	for id, is := range headsOf(ctx, b, func(id streamID) (head, bool) { is, ok := h.streams[id]; return is, ok }) {
+		h.streams[id] = is
+	}
+	h.top, h.topHash, h.epoch = b.N, b.Hash, b.Epoch
+	return nil
+}
+
+// below takes up the block under the lowest one.
+func (h *heads) below(ctx context.Context) error {
+	h.mu.Lock()
+	n, hash := h.low, h.lowHash
+	h.mu.Unlock()
+	b, err := h.chain.Block(ctx, n)
+	if err != nil {
+		return err
+	}
+	if b.Hash != hash {
+		return fmt.Errorf("%w: block %d is not the one that the next names", ledger.ErrBehind, n)
+	}
+	found := headsOf(ctx, b, func(streamID) (head, bool) { return head{}, false })
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for id, is := range found {
+		if _, newer := h.streams[id]; !newer {
+			h.streams[id] = is
+		}
+	}
+	h.low, h.lowHash = n-1, b.Prev
+	close(h.moved)
+	h.moved = make(chan struct{})
+	return nil
+}
+
+func (h *heads) wanted() (int64, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.low, h.begun && h.low > 0 && h.low >= h.want
+}
+
+// wait gives the head of a stream from the window, and else reads down until block down is in it. It gives false when none of
+// these blocks names the stream.
+func (h *heads) wait(ctx context.Context, id streamID, down int64) (head, bool, error) {
+	for {
+		h.mu.Lock()
+		is, ok := h.streams[id]
+		if ok || (h.begun && h.low < down) {
+			h.mu.Unlock()
+			return is, ok, nil
+		}
+		h.want = min(h.want, down)
+		moved := h.moved
+		h.mu.Unlock()
+		select {
+		case h.kick <- struct{}{}:
+		default:
+		}
+		select {
+		case <-moved:
+		case <-ctx.Done():
+			return head{}, false, ctx.Err()
+		}
+	}
+}
+
+// judge tells whether the segments of a call fit the senders and the heads, those of the calls before it included. It gives
+// the heads after the call. It is asked in the ledger's goroutine and reads no store.
+func (h *heads) judge(now state, before map[streamID]head, entries []ledger.Entry) (map[streamID]head, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	after := map[streamID]head{}
+	for _, e := range entries {
+		if e.Kind != ledger.KindSegment {
+			continue
+		}
+		text := func(name string) string { t, _ := e.Value.Get(name).Text(); return t }
+		id, s := stretchOf(e)
+		is, there := now.device(id.device)
+		class := text("class")
+		if class == "" {
+			class = domain.DefaultClass
+		}
+		place := id.device + "/" + id.stream + "/"
+		if !s.ok || !strings.HasPrefix(text("object"), "seg/"+place) || !strings.HasPrefix(text("key"), "key/"+place) {
+			return nil, errOwn
+		}
+		if !there || is.State != domain.SenderActive || is.Class != class {
+			return nil, errMoved
+		}
+		last, known := after[id]
+		if !known {
+			last, known = before[id]
+		}
+		if !known {
+			last, known = h.streams[id]
+		}
+		if !known && (!h.begun || h.low >= is.Block) {
+			return nil, errNotReady // an older block may name the stream
+		}
+		if err := last.usable(); err != nil {
+			return nil, err
+		}
+		if s.first != last.seq+1 {
+			return nil, errMoved
+		}
+		after[id] = head{seq: s.last, hash: s.head}
+	}
+	return after, nil
+}
+
+// ReadBack reads the older blocks that somebody asks for, until ctx ends. It belongs to no request, so that what one waited
+// for is there for the next.
+func (r *Registry) ReadBack(ctx context.Context) {
+	h := r.heads
+	for {
+		n, more := h.wanted()
+		if !more {
+			// Nothing that is needed is unreadable now. A copy that raised the alert may be gone, so it is also ended after a
+			// start. An end that did not get through is told again.
+			var again <-chan time.Time
+			if err := r.unreadable.set(ctx, r.o, nil); err != nil {
+				logx.Event(ctx, "heads.alert_not_told")
+				again = time.After(readAgain)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-h.kick:
+			case <-again:
+			}
+			continue
+		}
+		err := h.below(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		var data map[string]any
+		if errors.Is(err, ledger.ErrBehind) || errors.Is(err, ledger.ErrNewer) || errs.Is(err, "not_found") {
+			data = map[string]any{"n": n}
+		}
+		if err == nil || data != nil {
+			if err := r.unreadable.set(ctx, r.o, data); err != nil {
+				logx.Event(ctx, "heads.alert_not_told")
+			}
+		}
+		if err != nil {
+			logx.Event(ctx, "heads.block_not_read")
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(readAgain):
+			}
+		}
+	}
+}
+
+// head gives the head of a stream after the newest block that this copy has read. The cache only spares the reading: the
+// ledger says what the head is.
+func (s *Service) head(ctx context.Context, is domain.Sender, stream string) (head, error) {
+	ctx, cancel := context.WithTimeout(ctx, headFor)
+	defer cancel()
+	h, id := s.Registry.heads, streamID{is.DeviceID, stream}
+	// This asks for nothing: only what the window has is taken before the cache is looked at.
+	out, found, all := h.look(id, is.Block)
+	if !found && !all {
+		at, ok := s.hinted(ctx, id, is)
+		if ok {
+			var err error
+			if out, found, err = h.wait(ctx, id, at.Upto+1); err != nil {
+				return head{}, err
+			}
+			if !found {
+				if out, found = s.confirm(ctx, id, at); found {
+					out = h.add(id, out)
+				}
+			}
+		}
+		if !found {
+			var err error
+			if out, found, err = h.wait(ctx, id, is.Block); err != nil {
+				return head{}, err
+			}
+		}
+	}
+	if !found {
+		return head{}, nil
+	}
+	if err := out.usable(); err != nil {
+		return head{}, err
+	}
+	s.save(ctx, id, out)
+	return out, nil
+}
+
+// look gives what the window has. all is true when no older block can name the stream.
+func (h *heads) look(id streamID, enrolled int64) (is head, found, all bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	is, found = h.streams[id]
+	return is, found, h.begun && h.low < enrolled
+}
+
+// add takes a head from below the window, unless a newer one came in.
+func (h *heads) add(id streamID, is head) head {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if newer, ok := h.streams[id]; ok {
+		return newer
+	}
+	h.streams[id] = is
+	return is
+}
+
+func (h *heads) newest() (n int64, hash record.Hash, epoch int64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.top, h.topHash, h.epoch
+}
+
+// hinted gives the hint of a stream when it is about blocks that this copy has read.
+func (s *Service) hinted(ctx context.Context, id streamID, is domain.Sender) (hint, bool) {
+	top, _, epoch := s.Registry.heads.newest()
+	at, ok := s.Hints.read(ctx, epoch, id, is)
+	if !ok {
+		return hint{}, false
+	}
+	if at.Upto > top {
+		// Another copy may have written a block since this one looked.
+		if s.Ledger.Follow(ctx) != nil {
+			return hint{}, false
+		}
+		top, _, _ = s.Registry.heads.newest()
+	}
+	return at, at.Upto <= top
+}
+
+// confirm reads the head that the hint points to from the ledger. It gives false when the ledger does not bear it out, and
+// when a block cannot be read: ReadBack then meets the same block, and tells of it.
+func (s *Service) confirm(ctx context.Context, id streamID, at hint) (head, bool) {
+	chain := s.Registry.heads.chain
+	b, err := chain.Block(ctx, at.Upto)
+	if err != nil || b.Hash.String() != at.Hash {
+		return head{}, false
+	}
+	if at.Block != at.Upto {
+		if b, err = chain.Block(ctx, at.Block); err != nil {
+			return head{}, false
+		}
+	}
+	is, ok := headsOf(ctx, b, func(streamID) (head, bool) { return head{}, false })[id]
+	return is, ok && is.usable() == nil
+}
+
+// save notes a head in the cache. When that fails, a later start reads more of the ledger, and nothing else is lost.
+func (s *Service) save(ctx context.Context, id streamID, is head) {
+	h := s.Registry.heads
+	h.mu.Lock()
+	at, epoch := hint{Block: is.block, Upto: h.top, Hash: h.topHash.String()}, h.epoch
+	due := h.streams[id] == is && !is.saved
+	h.mu.Unlock()
+	if !due {
+		return
+	}
+	if err := s.Hints.write(ctx, epoch, id, at); err != nil {
+		logx.Event(ctx, "heads.not_cached")
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.streams[id] == is {
+		is.saved = true
+		h.streams[id] = is
+	}
+}
+
+// Head is where a stream stands. Seq is 0 for one of which nothing is held.
+type Head struct {
+	Stream string
+	Seq    int64
+	Hash   record.Hash
+	Block  int64
+}
+
+// Heads gives the heads of streams of a sender of the caller, and the number and the hash of a block. No head is older than
+// that block, and one can be newer.
+func (s *Service) Heads(ctx context.Context, by caller, device string, streams []string) ([]Head, int64, record.Hash, error) {
+	is, err := s.Own(ctx, by, device)
+	if err != nil {
+		return nil, 0, record.Hash{}, err
+	}
+	n, hash, _ := s.Registry.heads.newest()
+	var out []Head
+	for _, stream := range streams {
+		h, err := s.head(ctx, is, stream)
+		if err != nil {
+			return nil, 0, record.Hash{}, err
+		}
+		out = append(out, Head{stream, h.seq, h.hash, h.block})
+	}
+	return out, n, hash, nil
+}

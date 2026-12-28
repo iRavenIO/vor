@@ -93,6 +93,37 @@ func (device) fits(v record.Value) bool {
 	return ok && deviceForm.MatchString(text)
 }
 
+// stream is the id of a run, or the name of the installation log.
+type stream struct{}
+
+func (stream) fits(v record.Value) bool {
+	text, ok := v.Text()
+	return ok && (text == record.StreamInstall || record.IsRunID(text))
+}
+
+// objectName is the name of an object in the store that Vör made from ids and numbers.
+type objectName struct{ *regexp.Regexp }
+
+const streamFolder = `/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/(?:install|run_[0-9A-Z]{26})/`
+
+var (
+	segmentName = objectName{regexp.MustCompile(`^seg` + streamFolder + `[0-9]{12}-[0-9]{12}-[0-9a-f]{16}\.seg$`)}
+	keyName     = objectName{regexp.MustCompile(`^key` + streamFolder + `[0-9]{6}\.key$`)}
+)
+
+func (o objectName) fits(v record.Value) bool {
+	text, ok := v.Text()
+	return ok && o.MatchString(text)
+}
+
+// flag is there and true, or not there.
+type flag struct{}
+
+func (flag) fits(v record.Value) bool {
+	is, ok := v.Bool()
+	return ok && is
+}
+
 // id is an id made by a machine, or a reference: the prefix that the member expects, and a ULID.
 type id string
 
@@ -147,6 +178,25 @@ var kinds = map[string]object{
 		"previous": {form: id("snd"), optional: true},
 		"said":     {form: hashed{}, optional: true},
 		"note":     {form: id("vnt"), optional: true},
+	},
+	// That it follows the one before it is for package ingest to ask.
+	KindSegment: {
+		"kind":        {form: words{KindSegment}},
+		"device_id":   {form: device{}},
+		"stream":      {form: stream{}},
+		"first":       {form: whole{}},
+		"last":        {form: whole{}},
+		"head":        {form: hashed{}},
+		"object":      {form: segmentName},
+		"object_hash": {form: hashed{}},
+		"plain_hash":  {form: hashed{}},
+		"key":         {form: keyName},
+		"seal_seq":    {form: whole{}},
+		"seal_ts":     {form: whole{}},
+		// The seal says a time that is far ahead of that of Vör.
+		"ahead": {form: flag{}, optional: true},
+		// It is left out for the class default, and no other can be made yet.
+		"class": {form: words{"default"}, optional: true},
 	},
 }
 

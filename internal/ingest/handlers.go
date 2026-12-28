@@ -8,6 +8,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/iRavenIO/aviary/go/record"
 	"github.com/iRavenIO/odin/pkg/authz"
 	"github.com/iRavenIO/odin/pkg/credential"
 	"github.com/iRavenIO/odin/pkg/errs"
@@ -17,7 +18,10 @@ import (
 	"github.com/iRavenIO/vor/internal/note"
 )
 
-const maxLabel = 100
+const (
+	maxLabel   = 100
+	maxStreams = 100
+)
 
 // Register adds the routes. service gives nil until the ledger is followed.
 func Register(rt *authz.Router, service func() *Service) {
@@ -35,6 +39,7 @@ func Register(rt *authz.Router, service func() *Service) {
 	rt.Handle("POST /vor/v1/ingest/challenges", with(challenge), send)
 	rt.Handle("POST /vor/v1/ingest/senders", with(enrol), send)
 	rt.Handle("GET /vor/v1/ingest/senders/{device_id}", with(own), send)
+	rt.Handle("POST /vor/v1/ingest/senders/{device_id}/heads", with(showHeads), send)
 	rt.Handle("POST /vor/v1/acts/senders/{id}/approve", with(approve), act, httpx.Idempotent())
 	rt.Handle("POST /vor/v1/acts/senders/{id}/retire", with(retire), act, httpx.Idempotent())
 }
@@ -95,6 +100,32 @@ func own(s *Service, w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	return answer(w, http.StatusOK, is)
+}
+
+func showHeads(s *Service, w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Streams []string `json:"streams"`
+	}
+	if err := httpx.Decode(r, &in, 0); err != nil {
+		return err
+	}
+	if len(in.Streams) == 0 || len(in.Streams) > maxStreams ||
+		slices.ContainsFunc(in.Streams, func(id string) bool { return id != record.StreamInstall && !record.IsRunID(id) }) {
+		return httpx.Invalid("streams")
+	}
+	found, n, hash, err := s.Heads(r.Context(), by(r), r.PathValue("device_id"), in.Streams)
+	if err != nil {
+		return err
+	}
+	var out []map[string]any
+	for _, h := range found {
+		one := map[string]any{"stream": h.Stream, "seq": h.Seq, "waiting": 0}
+		if h.Seq > 0 {
+			one["hash"], one["block"] = h.Hash.String(), h.Block
+		}
+		out = append(out, one)
+	}
+	return httpx.JSON(w, http.StatusOK, map[string]any{"streams": out, "ledger": map[string]any{"n": n, "hash": hash.String()}})
 }
 
 func approve(s *Service, w http.ResponseWriter, r *http.Request) error {

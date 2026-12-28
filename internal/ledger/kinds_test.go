@@ -25,7 +25,7 @@ func noText(t *testing.T, at string, f form) {
 		for _, w := range f {
 			require.Regexp(t, regexp.MustCompile(`^[a-z][a-z0-9_-]*$`), w, at)
 		}
-	case whole, hashed, encoded, id, device:
+	case whole, hashed, encoded, id, device, stream, objectName, flag:
 	case list:
 		noText(t, at+"[]", f.of)
 		return
@@ -83,6 +83,16 @@ func TestForms(t *testing.T) {
 		"device":                 {device{}, text("0192f0c4-0000-7000-8000-00000000000a"), true},
 		"device in capitals":     {device{}, text("0192F0C4-0000-7000-8000-00000000000A"), false},
 		"device with a name":     {device{}, text("anna0000-0000-7000-8000-00000000000a"), false},
+		"run":                    {stream{}, text("run_01KDHS8C4E2V7M9QXW3TZR5B6N"), true},
+		"installation log":       {stream{}, text("install"), true},
+		"run in small letters":   {stream{}, text("run_01kdhs8c4e2v7m9qxw3tzr5b6n"), false},
+		"segment":                {segmentName, text("seg/0192f0c4-0000-7000-8000-00000000000a/run_01KDHS8C4E2V7M9QXW3TZR5B6N/000000000001-000000000009-0123456789abcdef.seg"), true},
+		"waiting segment":        {segmentName, text("wait/0192f0c4-0000-7000-8000-00000000000a/run_01KDHS8C4E2V7M9QXW3TZR5B6N/000000000001-000000000009-0123456789abcdef.seg"), false},
+		"segment of another":     {segmentName, text("seg/0192f0c4-0000-7000-8000-00000000000a/anna/000000000001-000000000009-0123456789abcdef.seg"), false},
+		"key":                    {keyName, text("key/0192f0c4-0000-7000-8000-00000000000a/install/202612.key"), true},
+		"key with a tail":        {keyName, text("key/0192f0c4-0000-7000-8000-00000000000a/install/202612.key.old"), false},
+		"flag":                   {flag{}, record.BoolValue(true), true},
+		"flag that is false":     {flag{}, record.BoolValue(false), false},
 		"list":                   {list{whole{}}, record.ArrayValue(record.WholeValue(1), record.WholeValue(2)), true},
 		"empty list":             {list{whole{}}, record.ArrayValue(), true},
 		"list with another":      {list{whole{}}, record.ArrayValue(record.WholeValue(1), text("a")), false},
