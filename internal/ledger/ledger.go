@@ -143,6 +143,9 @@ func (l *Ledger) Append(ctx context.Context, entries ...record.Value) (*Receipt,
 		if slices.Contains(reserved, e.Kind) {
 			return nil, fmt.Errorf("%w: the kind %s is reserved", ErrRefused, e.Kind)
 		}
+		if !e.Known() {
+			return nil, fmt.Errorf("%w: an entry has not the form of its kind", ErrRefused)
+		}
 		c.entries, c.size = append(c.entries, e), c.size+len(e.Line)+1
 	}
 	if len(c.entries) == 0 || len(c.entries) > maxEntries || c.size > maxBytes {

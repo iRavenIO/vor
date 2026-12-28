@@ -215,7 +215,18 @@ func run(t testing.TB, l *Ledger) *Ledger {
 	return l
 }
 
-func note(id string) record.Value {
+// The tests have two kinds of their own.
+func init() {
+	kinds["note"] = object{"kind": {form: words{"note"}}, "id": {form: id("not")}}
+	kinds["load"] = object{"kind": {form: words{"load"}}, "data": {form: encoded{}}}
+}
+
+// note is an entry with an id that ends in the given letters, which are those of a ULID.
+func note(end string) record.Value {
+	return rawNote("not_" + strings.Repeat("0", 26-len(end)) + end)
+}
+
+func rawNote(id string) record.Value {
 	return record.ObjectValue(record.Field("kind", record.TextValue("note")), record.Field("id", record.TextValue(id)))
 }
 

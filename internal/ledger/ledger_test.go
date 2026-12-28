@@ -78,7 +78,8 @@ func TestAppend_ReceiptIsWhatTheIssueSays(t *testing.T) {
 	got, err := l.Append(t.Context(), note("a"), note("b"))
 	require.NoError(t, err)
 	require.EqualValues(t, 2, got.Block)
-	require.Equal(t, []string{`{"id":"a","kind":"note"}`, `{"id":"b","kind":"note"}`}, got.Entries)
+	require.Equal(t, []string{`{"id":"not_0000000000000000000000000a","kind":"note"}`,
+		`{"id":"not_0000000000000000000000000b","kind":"note"}`}, got.Entries)
 	body, err := record.Open(record.PrefixReceipt, got.Header, record.PolicyHybrid, w.keys)
 	require.NoError(t, err)
 	h, err := readHeader(body)
@@ -151,6 +152,9 @@ func TestAppend_AnObjectThatIsNoBlockStopsEveryWriter(t *testing.T) {
 	w.store.set(Key(3), nil)
 	_, err = first.Append(t.Context(), note("b"))
 	require.NoError(t, err)
+	// The end of the alert is told after the answer, and before the next call is taken up.
+	_, err = first.Append(t.Context(), note("c"))
+	require.NoError(t, err)
 	told := w.alerts.all()
 	require.Equal(t, "cleared "+DamagedAlert, told[len(told)-1])
 }
@@ -171,7 +175,7 @@ func TestAppend_NewestBlocksRemoved(t *testing.T) {
 	}
 	puts := w.store.puts
 	for _, l := range []*Ledger{l, run(t, New(w.options()))} {
-		_, err := l.Append(t.Context(), note("late"))
+		_, err := l.Append(t.Context(), note("z"))
 		require.ErrorIs(t, err, ErrBehind)
 		require.ErrorContains(t, err, "ledger_behind")
 	}
@@ -181,7 +185,7 @@ func TestAppend_NewestBlocksRemoved(t *testing.T) {
 	for key, b := range kept {
 		w.store.set(key, b)
 	}
-	got, err := l.Append(t.Context(), note("late"))
+	got, err := l.Append(t.Context(), note("z"))
 	require.NoError(t, err)
 	require.EqualValues(t, 7, got.Block)
 }
@@ -367,7 +371,7 @@ func TestAppend_EntriesOfALaterVersion(t *testing.T) {
 	<-l.done
 	require.NoError(t, err)
 	require.EqualValues(t, 3, got.Block)
-	require.Equal(t, []int{0, 2, 1}, seen)
+	require.Equal(t, []int{0, 2, 0}, seen)
 	require.Equal(t, 1, judged)
 	require.Len(t, chain(t, w.options().Reader), 3)
 	require.NotContains(t, w.alerts.all(), "raised "+DamagedAlert)
@@ -396,7 +400,7 @@ func TestAppend_WhatNoLongerFitsIsDropped(t *testing.T) {
 		out := make([]error, len(calls))
 		for i, c := range calls {
 			for _, e := range c {
-				if id, _ := e.Value.Get("id").Text(); strings.HasPrefix(id, "bad") {
+				if id, _ := e.Value.Get("id").Text(); strings.HasSuffix(id, "bad") {
 					out[i] = reason
 				}
 			}
@@ -404,16 +408,16 @@ func TestAppend_WhatNoLongerFitsIsDropped(t *testing.T) {
 		return out
 	}
 	l := run(t, New(o))
-	_, err := l.Append(t.Context(), note("good"), note("bad"))
+	_, err := l.Append(t.Context(), note("g"), note("bad"))
 	require.ErrorIs(t, err, ErrDropped)
 	require.ErrorIs(t, err, reason)
 	require.Equal(t, 1, w.store.count(), "a call without an entry left writes no block")
-	_, err = l.Append(t.Context(), note("good"))
+	_, err = l.Append(t.Context(), note("g"))
 	require.NoError(t, err)
 	// A block of another copy is seen before anything is judged against it.
-	_, err = run(t, New(w.options())).Append(t.Context(), note("of another"))
+	_, err = run(t, New(w.options())).Append(t.Context(), note("x"))
 	require.NoError(t, err)
-	_, err = l.Append(t.Context(), note("good"))
+	_, err = l.Append(t.Context(), note("g"))
 	require.NoError(t, err)
 	mu.Lock()
 	defer mu.Unlock()
@@ -430,16 +434,39 @@ func TestAppend_RefusesWhatIsNotForCallers(t *testing.T) {
 	}
 	for name, entries := range map[string][]record.Value{
 		"none": nil, "epoch": {kind("epoch")}, "idle": {kind("idle")}, "no kind": {record.ObjectValue()}, "empty kind": {kind("")},
-		"no object": {record.TextValue("a")}, "too many": many, "too large": {note(strings.Repeat("a", maxBytes))},
+		"no object": {record.TextValue("a")}, "too many": many, "too large": {record.ObjectValue(record.Field("kind", record.TextValue("load")),
+			record.Field("data", record.TextValue(strings.Repeat("aaaa", maxBytes/4))))},
 	} {
 		_, err := l.Append(t.Context(), entries...)
 		require.ErrorIs(t, err, ErrRefused, name)
 	}
 	// Written out, so that a kind that falls out of the list is noticed.
-	for _, k := range []string{"hold", "release", "retention", "timestamp", "renewal", "access", "clock", "writer", "tree", "witness", "repaired"} {
+	want := []string{"person", "retention", "hold", "release", "clock", "timestamp", "access", "review", "alert", "setting", "writer",
+		"copy", "witness", "tree", "renewal", "repaired"}
+	require.ElementsMatch(t, want, reserved)
+	for _, k := range want {
 		_, err := l.Append(t.Context(), kind(k))
 		require.ErrorIs(t, err, ErrRefused, k)
 	}
+	text := func(name, value string) record.Member { return record.Field(name, record.TextValue(value)) }
+	for name, v := range map[string]record.Value{
+		"an unknown kind":       kind("diary"),
+		"a sentence as a kind":  kind("Anna left the company"),
+		"an unknown member":     record.ObjectValue(append(note("a").Members(), text("why", "Anna left"))...),
+		"a member is missing":   kind("note"),
+		"a name for an id":      rawNote("Anna"),
+		"a sentence for an id":  rawNote("not_Anna left the company now"),
+		"letters for an id":     rawNote("not_AnnaSmithLeftBecauseOfIlln"),
+		"another prefix":        rawNote("anna_00000000000000000000000000"),
+		"a number for an id":    record.ObjectValue(text("kind", "note"), record.Field("id", record.WholeValue(1))),
+		"a sentence for base64": record.ObjectValue(text("kind", "load"), text("data", "Anna left the company, and nobody knows why")),
+		"a word like base64":    record.ObjectValue(text("kind", "load"), text("data", "Anna")),
+	} {
+		_, err := l.Append(t.Context(), v)
+		require.ErrorIs(t, err, ErrRefused, name)
+		require.NotContains(t, err.Error(), "Anna", name)
+	}
+	require.LessOrEqual(t, w.store.count(), 1, "nothing was written but the first block")
 }
 
 func TestLook_ClockHeldGapAndIdle(t *testing.T) {

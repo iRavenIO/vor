@@ -60,7 +60,7 @@ make itest
 
 `ingest` writes the ledger: numbered blocks in the object store, `<tenant>/vor/ledger/000000000001.jsonl` and so on. The first line of a block is its header, signed with both receipt keys, and it names the block before it. The other lines are the entries. A block is written once, and only when its number is free, so several copies of `ingest` can run at once. After an hour without an entry there is a block with the entry `idle`.
 
-The hash of a block is the value `prev` in the next one: SHA-384 over one zero byte and the header without its signatures. A header with a member that this version does not know is refused. An entry that it does not know is hashed and counted like any other, and the log says how many there are.
+The hash of a block is the value `prev` in the next one: SHA-384 over one zero byte and the header without its signatures. A header with a member that this version does not know is refused. No entry holds a text that a person typed: Vör writes only words of closed lists, numbers, hashes, ids that a machine made, and keys and signatures in base64. An entry that it does not know is hashed and counted like any other, and the log says how many there are.
 
 When an object stands in the ledger that is not the block it should be, or the newest blocks are gone, Vör writes nothing more until it is put right. The first case raises the alert `vor.ledger.damaged`. A block that this copy has not read before and that says it was made by a newer version also stops the writing, with the log line `ledger.newer_version` and without the alert.
 
