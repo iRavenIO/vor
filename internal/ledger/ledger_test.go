@@ -441,7 +441,7 @@ func TestAppend_RefusesWhatIsNotForCallers(t *testing.T) {
 		require.ErrorIs(t, err, ErrRefused, name)
 	}
 	// Written out, so that a kind that falls out of the list is noticed.
-	want := []string{"person", "retention", "hold", "release", "clock", "timestamp", "access", "review", "alert", "setting", "writer",
+	want := []string{"retention", "hold", "release", "clock", "timestamp", "access", "review", "alert", "setting", "writer",
 		"copy", "witness", "tree", "renewal", "repaired"}
 	require.ElementsMatch(t, want, reserved)
 	for _, k := range want {
@@ -553,4 +553,53 @@ func TestIndex_IsToldOfEachBlockAndFailsNothing(t *testing.T) {
 	w.queue.SetDown(true)
 	_, err = run(t, New(o)).Append(t.Context(), note("b"))
 	require.NoError(t, err)
+}
+
+func TestAppend_TakesAPersonAsAReferenceOnly(t *testing.T) {
+	w := newWorld(t)
+	l := run(t, New(w.options()))
+	person := func(ref, commit string, more ...record.Member) record.Value {
+		return record.ObjectValue(append([]record.Member{record.Field("kind", record.TextValue(KindPerson)),
+			record.Field("ref", record.TextValue(ref)), record.Field("commit", record.TextValue(commit))}, more...)...)
+	}
+	const ref = "vp_01kdhs8c4e2v7m9qxw3tzr5b6n"
+	commit := record.HashOf([]byte("a")).String()
+	_, err := l.Append(t.Context(), person(ref, commit))
+	require.NoError(t, err)
+	for name, v := range map[string]record.Value{
+		"an id":        person("usr_01kdhs8c4e2v7m9qxw3tzr5b6n", commit),
+		"a name":       person("Anna", commit),
+		"no hash":      person(ref, "Anna"),
+		"a name aside": person(ref, commit, record.Field("name", record.TextValue("Anna"))),
+	} {
+		_, err := l.Append(t.Context(), v)
+		require.ErrorIs(t, err, ErrRefused, name)
+	}
+}
+
+func TestReader_GivesTheBlocksAfterANumber(t *testing.T) {
+	w := newWorld(t)
+	l := run(t, New(w.options()))
+	for _, id := range []string{"a", "b", "c"} {
+		_, err := l.Append(t.Context(), note(id))
+		require.NoError(t, err)
+	}
+	r := w.options().Reader
+	read := func(n int64) (out []int64, err error) {
+		err = r.Blocks(t.Context(), n, func(b *Block) error { out = append(out, b.N); return nil })
+		return out, err
+	}
+	got, err := read(0)
+	require.NoError(t, err)
+	require.Equal(t, []int64{1, 2, 3, 4}, got)
+	got, err = read(2)
+	require.NoError(t, err)
+	require.Equal(t, []int64{3, 4}, got)
+	got, err = read(4)
+	require.NoError(t, err)
+	require.Empty(t, got)
+	delete(w.store.objects, Key(3))
+	got, err = read(0)
+	require.ErrorIs(t, err, ErrBehind)
+	require.Equal(t, []int64{1, 2}, got)
 }

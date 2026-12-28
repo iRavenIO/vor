@@ -45,6 +45,9 @@ const (
 	// The kinds of entry that only the ledger itself writes.
 	kindEpoch = "epoch"
 	kindIdle  = "idle"
+
+	// KindPerson is the entry that ties a reference to the hash of who it is.
+	KindPerson = "person"
 )
 
 // Key is the name of a block's object.
