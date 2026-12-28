@@ -5,12 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/iRavenIO/aviary/go/record"
 	"github.com/iRavenIO/odin/pkg/blob"
 	"github.com/iRavenIO/odin/pkg/clock"
+	"github.com/iRavenIO/odin/pkg/ids"
 	"github.com/iRavenIO/odin/pkg/logx"
 	"github.com/iRavenIO/vor/internal/ledger"
 	"github.com/iRavenIO/vor/internal/persons"
@@ -19,103 +22,198 @@ import (
 
 const objectStore = "odin.resource.object_store."
 
-// objects is Vör's part of the object store that the settings name now. A changed setting is followed without a restart.
-type objects struct {
-	open func(ctx context.Context) (*blob.Store, error)
+// sealedBucket is the setting that names a bucket for the sealed area alone.
+const sealedBucket = "vor.store.sealed_bucket"
+
+// area is a part of Vör in the object store. What is sealed is written once: ledger/, seg/, fork/ and key/. In the working
+// area Vör also removes objects: wait/, export/, who/ and note/.
+type area string
+
+const (
+	sealed  area = "sealed"
+	working area = "working"
+)
+
+// areas are both, in the object store that the settings name now. A changed setting is followed without a restart. They are
+// opened together: when one of them breaks a rule, nothing is written into the other either.
+type areas struct {
+	open func(ctx context.Context) (map[area]*blob.Store, error)
 
 	mu      sync.Mutex
-	store   *blob.Store
+	stores  map[area]*blob.Store
 	changes int
 }
 
-func (p *program) objects() *objects {
-	o := &objects{open: p.openObjects}
+// objects is one area.
+type objects struct {
+	*areas
+	area area
+}
+
+func (o *areas) of(a area) *objects { return &objects{o, a} }
+
+func (p *program) areas() *areas {
+	// One name for each process: a probe that could not be removed is met again, and there is never more than one.
+	probe := ids.New("probe")
+	checking := make(chan struct{}, 1)
+	o := &areas{open: func(ctx context.Context) (map[area]*blob.Store, error) {
+		// Two checks at once would take each other's probe for their own.
+		select {
+		case checking <- struct{}{}:
+			defer func() { <-checking }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		stores := map[area]*blob.Store{}
+		for _, a := range []area{sealed, working} {
+			s, err := p.openObjects(ctx, a, probe)
+			if err != nil {
+				return nil, err
+			}
+			stores[a] = s
+		}
+		return stores, nil
+	}}
 	for _, name := range []string{"endpoint", "region", "bucket", "access_key", "secret_key", "path_style"} {
 		p.settings.OnChange(objectStore+name, o.forget)
 	}
+	p.settings.OnChange(sealedBucket, o.forget)
 	return o
 }
 
-func (p *program) openObjects(ctx context.Context) (*blob.Store, error) {
+// bucket gives the bucket of an area.
+func bucket(text func(name string) string, a area) string {
+	if own := text(sealedBucket); a == sealed && own != "" {
+		return own
+	}
+	return text(objectStore + "bucket")
+}
+
+func (p *program) openObjects(ctx context.Context, a area, probe string) (*blob.Store, error) {
 	secret, err := p.settings.Secret(ctx, objectStore+"secret_key")
 	if err != nil {
 		return nil, err
 	}
 	defer clear(secret)
+	name := bucket(p.settings.Text, a)
 	s, err := blob.Open(blob.Config{Endpoint: p.settings.Text(objectStore + "endpoint"), Region: p.settings.Text(objectStore + "region"),
-		Bucket: p.settings.Text(objectStore + "bucket"), AccessKey: p.settings.Text(objectStore + "access_key"),
+		Bucket: name, AccessKey: p.settings.Text(objectStore + "access_key"),
 		SecretKey: string(secret), VirtualHost: !p.settings.Bool(objectStore + "path_style"), Tenant: p.tenant, Product: product})
-	if err != nil {
-		return nil, err
+	if err == nil {
+		err = checkBucket(ctx, s, probe)
 	}
-	if err := refuseVersions(ctx, s, p.settings.Text(objectStore+"bucket")); err != nil {
-		if errors.Is(err, errVersions) {
-			logx.Event(ctx, "object_store.keeps_versions")
-		}
-		return nil, err
+	if err == nil {
+		return s, nil
 	}
-	return s, nil
+	what := logx.Word("object_store.not_ready")
+	switch {
+	case errors.Is(err, errVersions):
+		what = "object_store.keeps_versions"
+	case errors.Is(err, errOverwrites):
+		what = "object_store.overwrites"
+	}
+	logx.Event(ctx, what, logx.Code(logx.Word(a)))
+	return nil, fmt.Errorf("object store, %s area, bucket %q: %w", a, name, err)
 }
 
-var errVersions = errors.New("the bucket keeps old versions of its objects, so a key that Vör destroys could be brought back." +
-	" Object Lock is not supported yet: give Vör a bucket that never had versions switched on")
+var (
+	errVersions = errors.New("the bucket keeps old versions of its objects, so a key that Vör destroys could be brought back." +
+		" Object Lock is not supported yet: give Vör a bucket that never had versions switched on")
+	errOverwrites = errors.New("the store cannot write an object only when there is none of that name." +
+		" Two copies of Vör could then replace each other's blocks: give Vör a store with conditional writes")
+)
 
-// refuseVersions gives an error when the bucket keeps old versions. Destroying a data key is how Vör deletes, and a plain
-// delete would leave the old key behind.
-func refuseVersions(ctx context.Context, s interface {
+// broken tells whether an error is that of a rule. Trying again does not help then.
+func broken(err error) bool { return errors.Is(err, errVersions) || errors.Is(err, errOverwrites) }
+
+type bucketRules interface {
 	Versions(ctx context.Context) (bool, error)
-}, bucket string) error {
+	PutIfAbsent(ctx context.Context, key string, r io.Reader, size int64) (bool, error)
+	Delete(ctx context.Context, key string) error
+}
+
+// probeFor is how long the removal of a probe may take, also when nobody waits for the check any more.
+const probeFor = 10 * time.Second
+
+// checkBucket gives an error when a bucket breaks a rule. No area may keep old versions: destroying a key or an opening is
+// how Vör deletes, and a plain delete would leave the old one behind. And a second write of one name must be refused. The
+// versions are asked first, so that nothing is written into a bucket that keeps them.
+func checkBucket(ctx context.Context, s bucketRules, probe string) error {
 	kept, err := s.Versions(ctx)
 	if err != nil {
 		return err
 	}
 	if kept {
-		return fmt.Errorf("object store, bucket %q: %w", bucket, errVersions)
+		return errVersions
 	}
-	return nil
+	key := "probe/" + probe
+	put := func() (bool, error) {
+		wrote, err := s.PutIfAbsent(ctx, key, strings.NewReader(probe), int64(len(probe)))
+		if _, status := blob.Refusal(err); status == http.StatusNotImplemented {
+			return false, errOverwrites
+		}
+		return wrote, err
+	}
+	// The first answer does not count: the probe of an earlier check may still be there.
+	_, err = put()
+	if err == nil {
+		var again bool
+		if again, err = put(); err == nil && again {
+			err = errOverwrites
+		}
+	}
+	// A write that failed may have been done all the same.
+	end, cancel := context.WithTimeout(context.WithoutCancel(ctx), probeFor)
+	defer cancel()
+	return errors.Join(err, s.Delete(end, key))
 }
 
 // forget is called when a setting changes, and must not wait for a store.
-func (o *objects) forget() {
+func (o *areas) forget() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.store = nil
+	o.stores = nil
 	o.changes++
 }
 
-func (o *objects) now(ctx context.Context) (*blob.Store, error) {
+func (o *areas) now(ctx context.Context) (map[area]*blob.Store, error) {
 	for {
 		o.mu.Lock()
-		s, changes := o.store, o.changes
+		stores, changes := o.stores, o.changes
 		o.mu.Unlock()
-		if s != nil {
-			return s, nil
+		if stores != nil {
+			return stores, nil
 		}
 		// Opening asks the store, which may not answer for minutes. So it is done without the lock.
-		s, err := o.open(ctx)
+		stores, err := o.open(ctx)
 		if err != nil {
 			return nil, err
 		}
-		if o.keep(s, changes) {
-			return s, nil
+		if o.keep(stores, changes) {
+			return stores, nil
 		}
 	}
 }
 
-// keep tells whether the settings are still those that the store was opened with.
-func (o *objects) keep(s *blob.Store, changes int) bool {
+// keep tells whether the settings are still those that the stores were opened with.
+func (o *areas) keep(stores map[area]*blob.Store, changes int) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if changes != o.changes {
 		return false
 	}
-	o.store = s
+	o.stores = stores
 	return true
+}
+
+func (o *objects) store(ctx context.Context) (*blob.Store, error) {
+	stores, err := o.now(ctx)
+	return stores[o.area], err
 }
 
 // Get opens an object.
 func (o *objects) Get(ctx context.Context, key string) (io.ReadCloser, error) {
-	s, err := o.now(ctx)
+	s, err := o.store(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -124,7 +222,7 @@ func (o *objects) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 
 // List names objects in order.
 func (o *objects) List(ctx context.Context, prefix, after string) ([]blob.Object, error) {
-	s, err := o.now(ctx)
+	s, err := o.store(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -133,7 +231,7 @@ func (o *objects) List(ctx context.Context, prefix, after string) ([]blob.Object
 
 // PutIfAbsent writes an object that is not there.
 func (o *objects) PutIfAbsent(ctx context.Context, key string, r io.Reader, size int64) (bool, error) {
-	s, err := o.now(ctx)
+	s, err := o.store(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -142,7 +240,7 @@ func (o *objects) PutIfAbsent(ctx context.Context, key string, r io.Reader, size
 
 // Delete removes an object. One that is not there is success.
 func (o *objects) Delete(ctx context.Context, key string) error {
-	s, err := o.now(ctx)
+	s, err := o.store(ctx)
 	if err != nil {
 		return err
 	}
@@ -184,15 +282,31 @@ func (p *program) newLedger(o *objects) (*ledger.Ledger, error) {
 }
 
 // newPersons makes what gives the persons their references.
-func (p *program) newPersons(o *objects, l *ledger.Ledger) *persons.Persons {
-	return persons.New(persons.Options{Objects: o, Sealer: p.sealer,
+func (p *program) newPersons(o *areas, l *ledger.Ledger) *persons.Persons {
+	return persons.New(persons.Options{Objects: o.of(working), Sealer: p.sealer,
 		Rows:  &store.Persons{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
-		Chain: ledger.Reader{Objects: o, Keys: p.epochKeys}, Ledger: l,
+		Chain: ledger.Reader{Objects: o.of(sealed), Keys: p.epochKeys}, Ledger: l,
 		Alerts: Alerts{Queue: p.queue}, Clock: clock.System{}, Tenant: p.tenant})
 }
 
-// keepLedger writes the ledger, and sweeps the openings of the persons, until ctx ends. It begins once the settings are there and the receipt keys are open.
-// It gives an error when the bucket is one that Vör must not write to, and the service then ends.
+// checked waits until both areas keep the rules. It gives an error when one breaks a rule, and nothing is written then.
+func (o *areas) checked(ctx context.Context, again func() <-chan time.Time) error {
+	for {
+		_, err := o.now(ctx)
+		if err == nil || broken(err) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-again():
+		}
+	}
+}
+
+// keepLedger writes the ledger, and sweeps the openings of the persons, until ctx ends. It begins once the settings are
+// there and the receipt keys are open. It gives an error when a bucket is one that Vör must not write to, and the service
+// then ends.
 func (p *program) keepLedger(ctx context.Context) error {
 	for !p.settings.Ready() || !p.tablesReady(ctx) || !p.canSign(ctx) {
 		select {
@@ -201,11 +315,11 @@ func (p *program) keepLedger(ctx context.Context) error {
 		case <-time.After(checkEvery):
 		}
 	}
-	o := p.objects()
-	if _, err := o.now(ctx); errors.Is(err, errVersions) {
+	o := p.areas()
+	if err := o.checked(ctx, func() <-chan time.Time { return time.After(checkEvery) }); err != nil || ctx.Err() != nil {
 		return err
 	}
-	l, err := p.newLedger(o)
+	l, err := p.newLedger(o.of(sealed))
 	if err != nil {
 		return err
 	}

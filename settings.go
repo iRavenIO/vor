@@ -27,6 +27,9 @@ func Settings() *settings.Set {
 		number("vor.check.hours", 24, 1, 168),
 		number("vor.backup.keep_days", 35, 1, 3650),
 		number("vor.export.keep_hours", 24, 1, 168),
+		// The bucket of what is written once. Empty is the bucket of the installation. Another bucket is another ledger, so
+		// this is the owner's.
+		{Name: "vor.store.sealed_bucket", Type: "text", Default: "", WriteRole: "owner"},
 	}).
 		// The ledger lives in the object store, its index in the trace store.
 		Needs("object_store", "trace_store")
