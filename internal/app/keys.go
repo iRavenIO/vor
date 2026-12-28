@@ -23,9 +23,9 @@ var algorithms = []string{record.AlgMLDSA87, record.AlgECDSAP384}
 
 var errNoKeys = errors.New("there are no receipt keys; run: vor migrate")
 
-// place is where a private part belongs. It is sealed with it, so that it opens nowhere else.
-func place(k domain.ReceiptKey) string {
-	return fmt.Sprintf("vor_receipt_key/%d/%s/sealed_private", k.Epoch, k.Alg)
+// place is where a private part belongs, in the ledger of that tenant. It is sealed with it, so that it opens nowhere else.
+func place(tenant string, k domain.ReceiptKey) string {
+	return fmt.Sprintf("vor_receipt_key/%s/%d/%s/sealed_private", tenant, k.Epoch, k.Alg)
 }
 
 // newPrivate makes a private key in the form that record.NewSigner reads: the seed of ML-DSA-87, or the number of P-384.
@@ -79,7 +79,7 @@ func (p *program) newKey(ctx context.Context, alg string) (domain.ReceiptKey, er
 	}
 	public := signer.Public()
 	k := domain.ReceiptKey{Epoch: 1, Alg: alg, KeyID: public.ID(), PublicKey: public.Raw(), FromBlock: 1}
-	k.SealedPrivate, err = p.sealer.Seal(ctx, sealKey, private, place(k))
+	k.SealedPrivate, err = p.sealer.Seal(ctx, sealKey, private, place(p.tenant, k))
 	return k, err
 }
 
@@ -110,7 +110,7 @@ func (p *program) openKeys(ctx context.Context) (*pair, error) {
 		if !ok {
 			return nil, fmt.Errorf("the receipt key %s of epoch %d is missing", alg, newest.epoch)
 		}
-		private, err := p.sealer.Open(ctx, sealKey, k.SealedPrivate, place(k))
+		private, err := p.sealer.Open(ctx, sealKey, k.SealedPrivate, place(p.tenant, k))
 		if err != nil {
 			return nil, err
 		}

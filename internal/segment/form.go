@@ -197,21 +197,21 @@ func newer(name string) bool {
 	return ok && err == nil && n > 1 && strconv.FormatUint(n, 10) == digits
 }
 
-// encrypt seals the plain form for one path.
-func encrypt(key cipher.AEAD, path string, data []byte) []byte {
+// encrypt seals the plain form for one place.
+func encrypt(key cipher.AEAD, place string, data []byte) []byte {
 	out := make([]byte, len(magic)+nonceSize, len(magic)+nonceSize+len(data)+key.Overhead())
 	copy(out, magic)
 	nonce := out[len(magic):]
 	_, _ = rand.Read(nonce) // never fails
-	return key.Seal(out, nonce, data, []byte(path))
+	return key.Seal(out, nonce, data, []byte(place))
 }
 
-func decrypt(key cipher.AEAD, path string, data []byte) ([]byte, error) {
+func decrypt(key cipher.AEAD, place string, data []byte) ([]byte, error) {
 	if len(data) < len(magic)+nonceSize || string(data[:len(magic)]) != magic {
 		return nil, fmt.Errorf("%w: it does not begin like a segment", ErrDamaged)
 	}
 	nonce := data[len(magic) : len(magic)+nonceSize]
-	out, err := key.Open(nil, nonce, data[len(magic)+nonceSize:], []byte(path))
+	out, err := key.Open(nil, nonce, data[len(magic)+nonceSize:], []byte(place))
 	if err != nil {
 		return nil, fmt.Errorf("%w: it was changed or moved, or another key made it", ErrDamaged)
 	}

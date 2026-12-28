@@ -28,7 +28,7 @@ var (
 	two   = Stream{Owner: one.Owner, Device: one.Device, ID: Installation}
 )
 
-const root = "tnt_one/vor/"
+const tenant = "tnt_one"
 
 type memory struct {
 	mu      sync.Mutex
@@ -134,7 +134,7 @@ func (w *world) store() *Store {
 	if working == nil {
 		working = w.objects
 	}
-	return New(Options{Sealed: w.objects, Working: working, Sealer: w.safe, Clock: w.clock, Root: root})
+	return New(Options{Sealed: w.objects, Working: working, Sealer: w.safe, Clock: w.clock, Tenant: tenant})
 }
 
 func content(first int64, records ...string) Content {
@@ -402,6 +402,85 @@ func TestKey_OneForEachMonth(t *testing.T) {
 	c, err := w.store().Read(t.Context(), one, second.Object, second.Key)
 	require.NoError(t, err)
 	require.Equal(t, "january", string(c.Records[0]))
+}
+
+func TestBound_NamesTheLedgerThePurposeAndTheMonth(t *testing.T) {
+	s := newWorld().store()
+	key := KeyName(one, start)
+	require.Equal(t, "vor_stream_key/"+one.Owner+"/tnt_one/vor/key/"+one.Device+"/"+one.ID+"/202612.key", s.bound(one, key))
+	object := "seg/" + one.folder() + "000000000001-000000000002-0123456789abcdef.seg"
+	require.Equal(t, "tnt_one/vor/"+object+"\ntnt_one/vor/key/"+one.Device+"/"+one.ID+"/202612.key", s.place(object, key))
+}
+
+func TestStore_NeedsTheNameOfItsLedger(t *testing.T) {
+	w := newWorld()
+	got, err := w.store().Write(t.Context(), Held, one, start, content(1, "a"))
+	require.NoError(t, err)
+	puts := len(w.objects.puts)
+	for _, name := range []string{"", "tnt_one/vor", "tnt_one\n"} {
+		s := w.store()
+		s.o.Tenant = name
+		_, err := s.Write(t.Context(), Held, one, start, content(1, "a"))
+		require.ErrorIs(t, err, ErrRefused, "%q", name)
+		_, err = s.Read(t.Context(), one, got.Object, got.Key)
+		require.ErrorIs(t, err, ErrRefused, "%q", name)
+	}
+	require.Len(t, w.objects.puts, puts)
+}
+
+// After the key object of a month is gone, a copy of it under any other name opens nothing.
+func TestKey_OpensUnderItsOwnNameOnly(t *testing.T) {
+	w := newWorld()
+	s := w.store()
+	december, err := s.Write(t.Context(), Held, one, start, content(1, "december"))
+	require.NoError(t, err)
+	next := start.AddDate(0, 1, 0)
+	wrapped := w.objects.objects[december.Key]
+	january, install := KeyName(one, next), KeyName(two, start)
+	w.objects.objects[january] = wrapped
+	w.objects.objects[install] = wrapped
+
+	_, err = s.Write(t.Context(), Held, one, next, content(2, "january"))
+	require.ErrorIs(t, err, ErrDamaged, "nothing is written under a key of another month")
+	_, err = s.Write(t.Context(), Held, two, start, content(1, "install"))
+	require.ErrorIs(t, err, ErrDamaged, "nothing is written under a key of another stream")
+
+	other := w.store()
+	other.o.Tenant = "tnt_two"
+	_, err = other.key(t.Context(), one, december.Key)
+	require.ErrorIs(t, err, ErrDamaged, "the key of another ledger")
+
+	delete(w.objects.objects, december.Key)
+	for _, s := range []*Store{w.store(), other} {
+		_, err = s.Read(t.Context(), one, december.Object, december.Key)
+		require.ErrorIs(t, err, ErrKeyGone)
+		for _, name := range w.objects.names("key/") {
+			for _, stream := range []Stream{one, two} {
+				_, err = s.Read(t.Context(), stream, december.Object, name)
+				require.ErrorIs(t, err, ErrDamaged, name)
+				_, err = s.key(t.Context(), stream, name)
+				require.ErrorIs(t, err, ErrDamaged, name)
+			}
+		}
+	}
+}
+
+// Two months that were given the same data key still do not open the segments of each other.
+func TestSegment_NamesItsMonth(t *testing.T) {
+	w := newWorld()
+	s := w.store()
+	december, err := s.Write(t.Context(), Held, one, start, content(1, "a"))
+	require.NoError(t, err)
+	january := KeyName(one, start.AddDate(0, 1, 0))
+	wrapped, err := w.safe.Seal(t.Context(), sealKey, w.safe.raw[0], s.bound(one, january))
+	require.NoError(t, err)
+	w.objects.objects[january] = []byte(wrapped)
+	_, err = s.key(t.Context(), one, january)
+	require.NoError(t, err)
+	_, err = s.Read(t.Context(), one, december.Object, january)
+	require.ErrorIs(t, err, ErrDamaged)
+	_, err = s.Read(t.Context(), one, december.Object, december.Key)
+	require.NoError(t, err)
 }
 
 func TestStore_TwoAreas(t *testing.T) {
