@@ -1,0 +1,53 @@
+# Runs for each pull request and each push to main.
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Check and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go install honnef.co/go/tools/cmd/staticcheck@2026.2.2
+      - run: make check
+      - run: make test
+
+  stack:
+    name: Test against the development stack
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      # The stack is that of odin, at the commit that go.mod names.
+      - name: Start the development stack
+        run: |
+          version="$(go list -m -f '{{.Version}}' github.com/iRavenIO/odin)"
+          git clone -q https://github.com/iRavenIO/odin ../odin
+          git -C ../odin checkout -q "${version##*-}"
+          ../odin/dev/up.sh
+      - run: make itest
+      - name: What the stack said
+        if: failure()
+        run: docker compose -f ../odin/dev/compose.yaml logs --tail 200
