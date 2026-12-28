@@ -4,7 +4,7 @@ go 1.27.0
 
 require (
 	github.com/getkin/kin-openapi v0.154.0
-	github.com/iRavenIO/aviary/go/record v0.0.0-20261227231157-080b8872fcd2
+	github.com/iRavenIO/aviary/go/record v0.1.0
 	github.com/iRavenIO/odin v0.0.0-20261228020323-86493f780b9e
 	github.com/nats-io/nats.go v1.56.0
 	github.com/stretchr/testify v1.12.1

@@ -83,8 +83,14 @@ func (p *program) newKey(ctx context.Context, alg string) (domain.ReceiptKey, er
 	return k, err
 }
 
+// pair is what signs the blocks of an epoch.
+type pair struct {
+	epoch   int64
+	signers []record.Signer
+}
+
 // openKeys gives the pair of the newest epoch, ready to sign.
-func (p *program) openKeys(ctx context.Context) ([]record.Signer, error) {
+func (p *program) openKeys(ctx context.Context) (*pair, error) {
 	all, err := p.keys.All(ctx)
 	if err != nil {
 		return nil, err
@@ -92,17 +98,17 @@ func (p *program) openKeys(ctx context.Context) ([]record.Signer, error) {
 	if len(all) == 0 {
 		return nil, errNoKeys
 	}
-	pair := map[string]domain.ReceiptKey{}
+	newest := pair{epoch: all[len(all)-1].Epoch}
+	keys := map[string]domain.ReceiptKey{}
 	for _, k := range all {
-		if k.Epoch == all[len(all)-1].Epoch {
-			pair[k.Alg] = k
+		if k.Epoch == newest.epoch {
+			keys[k.Alg] = k
 		}
 	}
-	var out []record.Signer
 	for _, alg := range algorithms {
-		k, ok := pair[alg]
+		k, ok := keys[alg]
 		if !ok {
-			return nil, fmt.Errorf("the receipt key %s of epoch %d is missing", alg, all[len(all)-1].Epoch)
+			return nil, fmt.Errorf("the receipt key %s of epoch %d is missing", alg, newest.epoch)
 		}
 		private, err := p.sealer.Open(ctx, sealKey, k.SealedPrivate, place(k))
 		if err != nil {
@@ -116,9 +122,9 @@ func (p *program) openKeys(ctx context.Context) ([]record.Signer, error) {
 		if signer.Public().ID() != k.KeyID {
 			return nil, fmt.Errorf("the receipt key %s of epoch %d is not the one of its id", alg, k.Epoch)
 		}
-		out = append(out, signer)
+		newest.signers = append(newest.signers, signer)
 	}
-	return out, nil
+	return &newest, nil
 }
 
 // canSign tells whether the receipt keys are open, and opens them when they are not.
@@ -126,12 +132,12 @@ func (p *program) canSign(ctx context.Context) bool {
 	if p.signers.Load() != nil {
 		return true
 	}
-	signers, err := p.openKeys(ctx)
+	opened, err := p.openKeys(ctx)
 	if err != nil {
 		logx.Event(ctx, "receipt_keys.not_opened")
 		return false
 	}
-	p.signers.Store(&signers)
+	p.signers.Store(opened)
 	return true
 }
 

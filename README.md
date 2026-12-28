@@ -2,7 +2,7 @@
 
 The ledger of Odin: it will keep the records of devices and of agent runs, sealed so that later changes can be found.
 
-**It is being built. It takes no records yet.** The program starts, makes its tables and its receipt keys, and shows the public keys. The rest of this page says what it is going to do.
+**It is being built. It takes no records yet.** The program starts, makes its tables and its receipt keys, begins the ledger, and shows the public keys. The rest of this page says what it is going to do.
 
 ## What it will do
 
@@ -54,7 +54,13 @@ make test
 make itest
 ```
 
-`make test` needs nothing else. `make itest` needs the development stack, with no tables of Vör in it: the tests make them and remove them.
+`make test` needs nothing else. `make itest` needs the development stack, with no tables of Vör in it: the tests make them and remove them. A workflow of its own feeds the reader of blocks with chance input: `go test -run "^$" -fuzz FuzzOpenBlock -fuzztime 60s ./internal/ledger`.
+
+## The ledger
+
+`ingest` writes the ledger: numbered blocks in the object store, `<tenant>/vor/ledger/000000000001.jsonl` and so on. The first line of a block is its header, signed with both receipt keys, and it names the block before it. The other lines are the entries. A block is written once, and only when its number is free, so several copies of `ingest` can run at once. After an hour without an entry there is a block with the entry `idle`. The form of a block is not final: until the first release it can change, and a ledger made before the change is then not readable.
+
+When an object stands in the ledger that is not the block it should be, or the newest blocks are gone, Vör writes nothing more until it is put right. The first case raises the alert `vor.ledger.damaged`. A block that this copy has not read before and that says it was made by a newer version also stops the writing, with the log line `ledger.newer_version` and without the alert.
 
 ## The receipt keys
 
