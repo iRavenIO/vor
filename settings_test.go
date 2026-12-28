@@ -46,11 +46,16 @@ func TestSettings_AWrongValueIsRefused(t *testing.T) {
 	require.Equal(t, false, d.Default)
 	taken(d, true)
 	refused(d, 1)
+	d = all["vor.store.sealed_bucket"]
+	require.Equal(t, "", d.Default)
+	require.Equal(t, "owner", d.WriteRole)
+	taken(d, "ledger")
+	refused(d, 1)
 	own := 0
 	for name := range all {
 		if len(name) > 4 && name[:4] == "vor." {
 			own++
 		}
 	}
-	require.Equal(t, len(numbers)+1, own)
+	require.Equal(t, len(numbers)+2, own)
 }

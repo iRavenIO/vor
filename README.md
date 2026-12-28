@@ -66,7 +66,21 @@ When an object stands in the ledger that is not the block it should be, or the n
 
 ## The object store
 
-The bucket must be one that never had versions switched on. Vör deletes a stream by destroying its data keys, and a bucket with versions would keep the old keys. `ingest` looks when it starts and when the settings of the store change. At the start it ends with an error on such a bucket. When it learns of it later, it writes nothing more. Object Lock needs versions, so it is not supported yet.
+Vör keeps its objects in two areas:
+
+| Area | What is in it | Bucket |
+|---|---|---|
+| Sealed | `ledger/`, `seg/`, `fork/`, `key/`: each object is written once | `vor.store.sealed_bucket`, or that of the installation when it is empty |
+| Working | `wait/`, `export/`, `who/`, `note/`: Vör also removes objects here | That of the installation |
+
+Both use the same store and the same credentials. Set the sealed bucket before the first start: Vör does not move a ledger that is there, and in another bucket it finds none.
+
+`ingest` checks two rules in each area, when it starts and when the settings of the store change:
+
+- **No old versions.** The bucket must be one that never had versions switched on. Vör deletes a stream by destroying its data keys, and a bucket with versions would keep the old keys. Object Lock needs versions, so it is not supported yet.
+- **Conditional writes.** The store must refuse a second write of one name when it is asked to. To see this, `ingest` writes a small object under `probe/` and removes it.
+
+At the start it waits until both areas answer, and ends with an error that names the area, the bucket and the rule when one breaks a rule. When it learns of it later, it writes nothing more into either area, and the log names the area.
 
 Each stream has a data key for each month, sealed by the key service under `odin-vor-streams`. A key object names its owner, its ledger, its stream and its month, and opens under its own name only. A segment names its own path and that of its key object.
 
