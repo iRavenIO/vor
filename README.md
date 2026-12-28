@@ -2,7 +2,7 @@
 
 The ledger of Odin: it will keep the records of devices and of agent runs, sealed so that later changes can be found.
 
-**Coming soon. There is no code here yet.** This page says what Vör is going to do. It can still change while it is designed.
+**It is being built. It takes no records yet.** The program starts, makes its tables and its receipt keys, and shows the public keys. The rest of this page says what it is going to do.
 
 ## What it will do
 
@@ -12,6 +12,53 @@ The ledger of Odin: it will keep the records of devices and of agent runs, seale
 - Make reports from the records for an audit.
 
 [Saga](https://github.com/iRavenIO/saga) stays the place for daily work with traces. Vör is the evidence.
+
+## What you need
+
+- Go 1.27.
+- `staticcheck`, for `make check`.
+- To run the program: rqlite, Valkey, NATS with JetStream, a key service with the transit engine (OpenBao or Vault), and the program `odin` for settings. The development stack in [`dev/` of `odin`](https://github.com/iRavenIO/odin/tree/main/dev) has the stores.
+
+## Build and run
+
+```sh
+make build
+./bin/vor version
+```
+
+To run it against the development stack, clone [`odin`](https://github.com/iRavenIO/odin) beside this repository and start the stack with `../odin/dev/up.sh` (it uses Docker Compose). Then:
+
+```sh
+set -a; . ../odin/dev/stack.env; set +a
+export ODIN_KEYSERVICE_TOKEN_FILE=../odin/dev/keyservice.token
+bin/vor migrate
+bin/vor query
+```
+
+| First argument | What it does |
+|---|---|
+| `ingest` | The one writer. It holds the receipt keys and is ready only when it can open them |
+| `query` | Reads only. `GET /vor/v1/keys` gives the public receipt keys to anybody |
+| `migrate` | Makes the tables, the stream of the queue and the first receipt keys. A second run changes nothing |
+| `version` | Prints the release |
+
+A service answers on `ODIN_HTTP_ADDR` (`:8080`), and on `ODIN_INTERNAL_ADDR` (`:8081`) with `/healthz`, `/readyz` and `/metrics`. It is ready when Odin's settings service has published the settings of Vör.
+
+Boot settings: `ODIN_NAME`, `ODIN_BASE_URL`, `ODIN_TENANT_ID`, `ODIN_VOR_DB_URL`, `ODIN_CACHE_URL`, `ODIN_QUEUE_URL`, `ODIN_KEYSERVICE_URL`, and either `ODIN_KEYSERVICE_ROLE` or, for development, `ODIN_KEYSERVICE_TOKEN_FILE`. Optional: `ODIN_TRUSTED_PROXIES` (1) and `ODIN_LOG_LEVEL=debug`.
+
+## Test
+
+```sh
+make check
+make test
+make itest
+```
+
+`make test` needs nothing else. `make itest` needs the development stack, with no tables of Vör in it: the tests make them and remove them.
+
+## The receipt keys
+
+Vör signs with two keys, ML-DSA-87 and ECDSA P-384. `migrate` makes them. The private parts are kept in the database, sealed by the key service under `odin-vor-receipt`, and `ingest` opens them into its memory. They are never in a file, a variable of the environment or a log. If the key service loses its key, they cannot be opened again.
 
 ## Part of Odin
 

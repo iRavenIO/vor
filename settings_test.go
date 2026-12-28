@@ -1,0 +1,56 @@
+package vor
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/iRavenIO/odin/pkg/settings"
+)
+
+func TestSettings_AWrongValueIsRefused(t *testing.T) {
+	all := Settings().Defs()
+	// Declare judges a default by the rule for a value.
+	refused := func(d settings.Def, value any) {
+		t.Helper()
+		d.Default = value
+		require.Panics(t, func() { settings.Declare("vor", []settings.Def{d}) }, "%s %v", d.Name, value)
+	}
+	taken := func(d settings.Def, value any) {
+		t.Helper()
+		d.Default = value
+		require.NotPanics(t, func() { settings.Declare("vor", []settings.Def{d}) }, "%s %v", d.Name, value)
+	}
+	numbers := map[string][3]int{
+		"vor.senders.silent_days":          {1, 365, 14},
+		"vor.ingest.max_batch_mb":          {1, 32, 8},
+		"vor.ingest.max_waiting_mb":        {16, 4096, 256},
+		"vor.ingest.max_waiting_sender_mb": {64, 16384, 1024},
+		"vor.ledger.block_ms":              {200, 10000, 1000},
+		"vor.check.hours":                  {1, 168, 24},
+		"vor.backup.keep_days":             {1, 3650, 35},
+		"vor.export.keep_hours":            {1, 168, 24},
+	}
+	for name, n := range numbers {
+		d, ok := all[name]
+		require.True(t, ok, name)
+		require.Equal(t, n[2], d.Default, name)
+		require.Equal(t, "admin", d.WriteRole, name)
+		taken(d, n[0])
+		taken(d, n[1])
+		refused(d, n[0]-1)
+		refused(d, n[1]+1)
+		refused(d, "1")
+	}
+	d := all["vor.senders.auto_approve"]
+	require.Equal(t, false, d.Default)
+	taken(d, true)
+	refused(d, 1)
+	own := 0
+	for name := range all {
+		if len(name) > 4 && name[:4] == "vor." {
+			own++
+		}
+	}
+	require.Equal(t, len(numbers)+1, own)
+}

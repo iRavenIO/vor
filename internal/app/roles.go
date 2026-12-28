@@ -1,0 +1,21 @@
+package app
+
+import (
+	"slices"
+
+	"github.com/iRavenIO/odin/pkg/authz"
+)
+
+func init() {
+	for role, permissions := range rolePermissions() {
+		authz.RegisterRole(role, permissions...)
+	}
+}
+
+// rolePermissions says what each role may do.
+func rolePermissions() map[string][]string {
+	reader := []string{"vor.senders.read", "vor.records.read", "vor.ledger.read"}
+	admin := append(slices.Clone(reader), "vor.senders.write", "vor.content.read", "vor.export")
+	owner := append(slices.Clone(admin), "vor.records.delete")
+	return map[string][]string{"reader": reader, "developer": reader, "admin": admin, "owner": owner}
+}

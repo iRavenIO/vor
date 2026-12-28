@@ -1,0 +1,33 @@
+// Package vor holds what the product declares at its root: its settings and its migrations.
+package vor
+
+import (
+	"embed"
+
+	"github.com/iRavenIO/odin/pkg/settings"
+)
+
+// Migrations is here because an embedded folder must lie below the file that embeds it.
+//
+//go:embed migrations/*.sql
+var Migrations embed.FS
+
+// Settings declares the settings of Vör.
+func Settings() *settings.Set {
+	number := func(name string, def int, low, high float64) settings.Def {
+		return settings.Def{Name: name, Type: "number", Default: def, Min: &low, Max: &high, WriteRole: "admin"}
+	}
+	return settings.Declare("vor", []settings.Def{
+		{Name: "vor.senders.auto_approve", Type: "bool", Default: false, WriteRole: "admin"},
+		number("vor.senders.silent_days", 14, 1, 365),
+		number("vor.ingest.max_batch_mb", 8, 1, 32),
+		number("vor.ingest.max_waiting_mb", 256, 16, 4096),
+		number("vor.ingest.max_waiting_sender_mb", 1024, 64, 16384),
+		number("vor.ledger.block_ms", 1000, 200, 10000),
+		number("vor.check.hours", 24, 1, 168),
+		number("vor.backup.keep_days", 35, 1, 3650),
+		number("vor.export.keep_hours", 24, 1, 168),
+	}).
+		// The ledger lives in the object store, its index in the trace store.
+		Needs("object_store", "trace_store")
+}
