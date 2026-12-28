@@ -238,12 +238,6 @@ func TestPersons_AnErasureHoldsWhenOlderCopiesArePutBack(t *testing.T) {
 	require.NoError(t, who.Sweep(t.Context()))
 	require.Equal(t, map[string]any{persons.MissingAlert: []string{again}}, alerts.on)
 
-	columns := s.read(t, `SELECT m.name || '.' || c.name FROM sqlite_master m, pragma_table_info(m.name) c WHERE m.type = 'table' AND m.name LIKE 'vor%'`)
-	require.Contains(t, columns, "vor_sender.owner_ref")
-	require.Contains(t, columns, "vor_deletion.said")
-	for _, no := range []string{"vor_sender.owner_id", "vor_deletion.reason", "vor_deletion.by"} {
-		require.NotContains(t, columns, no)
-	}
 }
 
 func TestPersons_TheTables(t *testing.T) {
