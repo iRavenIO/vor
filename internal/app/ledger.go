@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"sync"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/iRavenIO/aviary/go/record"
 	"github.com/iRavenIO/odin/pkg/blob"
 	"github.com/iRavenIO/odin/pkg/clock"
+	"github.com/iRavenIO/odin/pkg/logx"
 	"github.com/iRavenIO/vor/internal/ledger"
 	"github.com/iRavenIO/vor/internal/store"
 )
@@ -20,8 +22,9 @@ const objectStore = "odin.resource.object_store."
 type objects struct {
 	open func(ctx context.Context) (*blob.Store, error)
 
-	mu    sync.Mutex
-	store *blob.Store
+	mu      sync.Mutex
+	store   *blob.Store
+	changes int
 }
 
 func (p *program) objects() *objects {
@@ -38,28 +41,75 @@ func (p *program) openObjects(ctx context.Context) (*blob.Store, error) {
 		return nil, err
 	}
 	defer clear(secret)
-	return blob.Open(blob.Config{Endpoint: p.settings.Text(objectStore + "endpoint"), Region: p.settings.Text(objectStore + "region"),
+	s, err := blob.Open(blob.Config{Endpoint: p.settings.Text(objectStore + "endpoint"), Region: p.settings.Text(objectStore + "region"),
 		Bucket: p.settings.Text(objectStore + "bucket"), AccessKey: p.settings.Text(objectStore + "access_key"),
 		SecretKey: string(secret), VirtualHost: !p.settings.Bool(objectStore + "path_style"), Tenant: p.tenant, Product: product})
+	if err != nil {
+		return nil, err
+	}
+	if err := refuseVersions(ctx, s, p.settings.Text(objectStore+"bucket")); err != nil {
+		if errors.Is(err, errVersions) {
+			logx.Event(ctx, "object_store.keeps_versions")
+		}
+		return nil, err
+	}
+	return s, nil
 }
 
+var errVersions = errors.New("the bucket keeps old versions of its objects, so a key that Vör destroys could be brought back." +
+	" Object Lock is not supported yet: give Vör a bucket that never had versions switched on")
+
+// refuseVersions gives an error when the bucket keeps old versions. Destroying a data key is how Vör deletes, and a plain
+// delete would leave the old key behind.
+func refuseVersions(ctx context.Context, s interface {
+	Versions(ctx context.Context) (bool, error)
+}, bucket string) error {
+	kept, err := s.Versions(ctx)
+	if err != nil {
+		return err
+	}
+	if kept {
+		return fmt.Errorf("object store, bucket %q: %w", bucket, errVersions)
+	}
+	return nil
+}
+
+// forget is called when a setting changes, and must not wait for a store.
 func (o *objects) forget() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.store = nil
+	o.changes++
 }
 
 func (o *objects) now(ctx context.Context) (*blob.Store, error) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if o.store == nil {
+	for {
+		o.mu.Lock()
+		s, changes := o.store, o.changes
+		o.mu.Unlock()
+		if s != nil {
+			return s, nil
+		}
+		// Opening asks the store, which may not answer for minutes. So it is done without the lock.
 		s, err := o.open(ctx)
 		if err != nil {
 			return nil, err
 		}
-		o.store = s
+		if o.keep(s, changes) {
+			return s, nil
+		}
 	}
-	return o.store, nil
+}
+
+// keep tells whether the settings are still those that the store was opened with.
+func (o *objects) keep(s *blob.Store, changes int) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if changes != o.changes {
+		return false
+	}
+	o.store = s
+	return true
 }
 
 // Get opens an object.
@@ -109,13 +159,13 @@ func (p *program) epochKeys(ctx context.Context, epoch int64) (record.Keys, erro
 }
 
 // newLedger makes the ledger of the ingest service. Its receipt keys are open.
-func (p *program) newLedger() (*ledger.Ledger, error) {
+func (p *program) newLedger(o *objects) (*ledger.Ledger, error) {
 	pair := p.signers.Load()
 	if pair == nil {
 		return nil, errors.New("the receipt keys are not open")
 	}
 	return ledger.New(ledger.Options{
-		Reader: ledger.Reader{Objects: p.objects(), Keys: p.epochKeys},
+		Reader: ledger.Reader{Objects: o, Keys: p.epochKeys},
 		Marks:  &store.Marks{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
 		Alerts: Alerts{Queue: p.queue}, Queue: p.queue, Clock: clock.System{},
 		Epoch: pair.epoch, Signers: pair.signers, Tenant: p.tenant, Origin: p.baseURL,
@@ -124,17 +174,23 @@ func (p *program) newLedger() (*ledger.Ledger, error) {
 }
 
 // keepLedger writes the ledger until ctx ends. It begins once the settings are there and the receipt keys are open.
-func (p *program) keepLedger(ctx context.Context) {
+// It gives an error when the bucket is one that Vör must not write to, and the service then ends.
+func (p *program) keepLedger(ctx context.Context) error {
 	for !p.settings.Ready() || !p.tablesReady(ctx) || !p.canSign(ctx) {
 		select {
 		case <-ctx.Done():
-			return
+			return nil
 		case <-time.After(checkEvery):
 		}
 	}
-	l, err := p.newLedger()
+	o := p.objects()
+	if _, err := o.now(ctx); errors.Is(err, errVersions) {
+		return err
+	}
+	l, err := p.newLedger(o)
 	if err != nil {
-		return
+		return err
 	}
 	l.Run(ctx)
+	return nil
 }
