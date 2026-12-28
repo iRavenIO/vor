@@ -268,10 +268,6 @@ func (p *program) serve(ctx context.Context) error {
 		version.Report(background, p.cache, product, p.service, id, func() bool { return ready.Load() && !stopping.Load() })
 	})
 
-	if p.service == ingest {
-		work.Go(func() { p.keepLedger(background) })
-	}
-
 	check := func() {
 		now := p.ready(ctx)
 		if !ready.Swap(now) && now {
@@ -283,7 +279,14 @@ func (p *program) serve(ctx context.Context) error {
 	internal := http.NewServeMux()
 	internal.Handle("/", metrics.Count(rt.Internal()))
 	internal.Handle("GET /metrics", metrics)
-	failed := make(chan error, 2)
+	failed := make(chan error, 3)
+	if p.service == ingest {
+		work.Go(func() {
+			if err := p.keepLedger(background); err != nil {
+				failed <- err
+			}
+		})
+	}
 	var servers []*http.Server
 	defer func() {
 		for _, s := range servers {
