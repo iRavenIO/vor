@@ -5,6 +5,7 @@
 // prev, schema, senders and tenant, and clock only with "held" or "gap". A header with another member is refused, and
 // another form of it needs another schema. The entries are open: a reader takes a kind that it does not know, and a member
 // that it does not know in a kind that it knows. It hashes and counts them, and they are never a fault.
+// What this version writes has the form of the table kinds, which has no place for a text that a person typed.
 //
 // The hash of a block is the value that the member prev of the next block holds: record.HashOf over the canonical header
 // without its signatures, which is SHA-384 over one zero byte and those bytes.
@@ -46,15 +47,6 @@ const (
 	kindIdle  = "idle"
 )
 
-// kinds are those that this version knows, with their members.
-var kinds = map[string][]string{
-	kindEpoch: {"from", "keys", "kind", "previous", "reason"},
-	kindIdle:  {"kind"},
-}
-
-// reserved are the kinds that have a meaning in the form and that nobody writes yet.
-var reserved = []string{"hold", "release", "retention", "timestamp", "renewal", "access", "clock", "writer", "tree", "witness", "repaired"}
-
 // Key is the name of a block's object.
 func Key(n int64) string { return fmt.Sprintf("%s%012d%s", folder, n, suffix) }
 
@@ -83,10 +75,10 @@ type Entry struct {
 	Hash record.Hash
 }
 
-// Known is false when this version does not know the kind, or a member of it. What lies inside a member is not looked at.
+// Known is true when the entry has the form that this version knows for its kind.
 func (e Entry) Known() bool {
-	members, ok := kinds[e.Kind]
-	return ok && !slices.ContainsFunc(e.Value.Members(), func(m record.Member) bool { return !slices.Contains(members, m.Name) })
+	form, ok := kinds[e.Kind]
+	return ok && form.fits(e.Value)
 }
 
 // NewEntry makes the entry of a value.

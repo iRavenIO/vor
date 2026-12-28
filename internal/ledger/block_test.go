@@ -57,9 +57,9 @@ func TestVectors_StoredBlocksAreRead(t *testing.T) {
 func TestVectors_TheSameBytesAreWritten(t *testing.T) {
 	first, err := firstEntry(testSigners(t))
 	require.NoError(t, err)
-	one, err := NewEntry(note("one"))
+	one, err := NewEntry(rawNote("one"))
 	require.NoError(t, err)
-	two, err := NewEntry(note("two"))
+	two, err := NewEntry(rawNote("two"))
 	require.NoError(t, err)
 	h := Header{At: start.UnixMicro(), Epoch: 1, N: 1, Origin: "https://odin.test", Tenant: "tnt_one", Senders: noSenders(nil)}
 	for i, entries := range [][]Entry{{first}, {one, two}} {
