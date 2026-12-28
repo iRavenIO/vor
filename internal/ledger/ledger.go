@@ -140,6 +140,9 @@ func (l *Ledger) Append(ctx context.Context, entries ...record.Value) (*Receipt,
 		if e.Kind == kindEpoch || e.Kind == kindIdle {
 			return nil, fmt.Errorf("%w: only the ledger writes the kind %s", ErrRefused, e.Kind)
 		}
+		if slices.Contains(reserved, e.Kind) {
+			return nil, fmt.Errorf("%w: the kind %s is reserved", ErrRefused, e.Kind)
+		}
 		c.entries, c.size = append(c.entries, e), c.size+len(e.Line)+1
 	}
 	if len(c.entries) == 0 || len(c.entries) > maxEntries || c.size > maxBytes {
@@ -364,7 +367,7 @@ func (l *Ledger) read(ctx context.Context) error {
 				return &damaged{n, err}
 			}
 		}
-		l.take(b)
+		l.take(ctx, b)
 		next++
 		return nil
 	})
@@ -432,7 +435,10 @@ func (l *Ledger) compare(ctx context.Context, m domain.Mark) error {
 	return nil
 }
 
-func (l *Ledger) take(b *Block) {
+func (l *Ledger) take(ctx context.Context, b *Block) {
+	if n := b.Unknown(); n > 0 {
+		logx.Event(ctx, "ledger.entries_not_known", logx.Count(n))
+	}
 	l.head, l.hash = b.Header, b.Hash
 	l.o.Seen(b)
 }
@@ -495,7 +501,7 @@ func (l *Ledger) put(ctx context.Context, entries []Entry) (*Block, bool, error)
 		}
 		return nil, false, nil
 	}
-	l.take(b)
+	l.take(ctx, b)
 	l.mark(ctx)
 	return b, true, nil
 }

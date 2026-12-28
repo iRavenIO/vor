@@ -2,6 +2,8 @@ package ledger
 
 import (
 	"bytes"
+	"crypto/sha512"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"slices"
@@ -42,6 +44,9 @@ func TestVectors_StoredBlocksAreRead(t *testing.T) {
 		require.Equal(t, v.Hash, b.Hash.String())
 		require.Equal(t, v.Prev, b.Prev.String())
 		require.Equal(t, v.Entries, b.Header.Entries.String())
+		// Any tool for SHA-384 gives the same: one zero byte, then the header without its signatures.
+		plain := sha512.Sum384(append([]byte{0}, v.Header...))
+		require.Equal(t, v.Hash, "sha384:"+hex.EncodeToString(plain[:]))
 		if last != nil {
 			require.NoError(t, b.Follows(last.Header, last.Hash))
 		}
@@ -178,6 +183,35 @@ func TestKey(t *testing.T) {
 		_, ok := numberOf(bad)
 		require.False(t, ok, bad)
 	}
+}
+
+// The entries stand behind the signatures, where chance never comes. So this target signs what it is given.
+func FuzzEntries(f *testing.F) {
+	keys, signers := testKeys(f), testSigners(f)
+	f.Add([]byte(`{"kind":"idle"}`))
+	f.Add([]byte(`{"id":"one","kind":"note"}` + "\n" + `{"kind":"witness","n":[1,{"a":true}]}`))
+	f.Fuzz(func(t *testing.T, lines []byte) {
+		var entries []Entry
+		for line := range bytes.SplitSeq(lines, []byte("\n")) {
+			e, err := readEntry(line)
+			if err != nil {
+				return
+			}
+			entries = append(entries, e)
+		}
+		h := Header{At: start.UnixMicro(), Epoch: 1, N: 2, Origin: "https://odin.test", Tenant: "tnt_one"}
+		data, err := seal(h, entries, signers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := OpenBlock(2, data, keys)
+		if err != nil {
+			t.Fatal("entries that are taken alone are refused in a block: ", err)
+		}
+		if _, rest, _ := firstLine(data); string(rest) != string(lines)+"\n" || len(b.Entries) != len(entries) {
+			t.Fatal("the entries are not what was given")
+		}
+	})
 }
 
 func FuzzOpenBlock(f *testing.F) {
