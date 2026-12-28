@@ -210,6 +210,36 @@ func TestMigrate_ASecondRunChangesNothing(t *testing.T) {
 	s.noSecretIn(t, log+again+strings.Join(keys, "\n"))
 }
 
+// Services that are newer than this program have subjects in the shared stream that it does not know.
+func TestMigrate_KeepsTheSubjectsOfNewerServices(t *testing.T) {
+	s := prepare(t)
+	s.migrate(t)
+	nc, err := nats.Connect(s.stack.Var("ODIN_QUEUE_URL"))
+	require.NoError(t, err)
+	t.Cleanup(nc.Close)
+	js, err := jetstream.New(nc)
+	require.NoError(t, err)
+	config := func() jetstream.StreamConfig {
+		stream, err := js.Stream(context.Background(), "EVENTS")
+		require.NoError(t, err)
+		return stream.CachedInfo().Config
+	}
+	const newer = "odin.tomorrow.>"
+	with := config()
+	require.NotContains(t, with.Subjects, newer)
+	with.Subjects = append(slices.Clone(with.Subjects), newer)
+	_, err = js.UpdateStream(t.Context(), with)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		without := config()
+		without.Subjects = slices.DeleteFunc(slices.Clone(without.Subjects), func(s string) bool { return s == newer })
+		_, err := js.UpdateStream(context.Background(), without)
+		require.NoError(t, err)
+	})
+	s.migrate(t)
+	require.ElementsMatch(t, with.Subjects, config().Subjects)
+}
+
 func TestMigrate_TwoAtOnceMakeOnePair(t *testing.T) {
 	s := prepare(t)
 	s.migrate(t)
