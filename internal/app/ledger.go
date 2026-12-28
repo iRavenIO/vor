@@ -13,6 +13,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/clock"
 	"github.com/iRavenIO/odin/pkg/logx"
 	"github.com/iRavenIO/vor/internal/ledger"
+	"github.com/iRavenIO/vor/internal/persons"
 	"github.com/iRavenIO/vor/internal/store"
 )
 
@@ -139,6 +140,15 @@ func (o *objects) PutIfAbsent(ctx context.Context, key string, r io.Reader, size
 	return s.PutIfAbsent(ctx, key, r, size)
 }
 
+// Delete removes an object. One that is not there is success.
+func (o *objects) Delete(ctx context.Context, key string) error {
+	s, err := o.now(ctx)
+	if err != nil {
+		return err
+	}
+	return s.Delete(ctx, key)
+}
+
 // epochKeys gives the public receipt keys of an epoch.
 func (p *program) epochKeys(ctx context.Context, epoch int64) (record.Keys, error) {
 	all, err := p.keys.All(ctx)
@@ -173,7 +183,15 @@ func (p *program) newLedger(o *objects) (*ledger.Ledger, error) {
 	}), nil
 }
 
-// keepLedger writes the ledger until ctx ends. It begins once the settings are there and the receipt keys are open.
+// newPersons makes what gives the persons their references.
+func (p *program) newPersons(o *objects, l *ledger.Ledger) *persons.Persons {
+	return persons.New(persons.Options{Objects: o, Sealer: p.sealer,
+		Rows:  &store.Persons{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
+		Chain: ledger.Reader{Objects: o, Keys: p.epochKeys}, Ledger: l,
+		Alerts: Alerts{Queue: p.queue}, Clock: clock.System{}, Tenant: p.tenant})
+}
+
+// keepLedger writes the ledger, and sweeps the openings of the persons, until ctx ends. It begins once the settings are there and the receipt keys are open.
 // It gives an error when the bucket is one that Vör must not write to, and the service then ends.
 func (p *program) keepLedger(ctx context.Context) error {
 	for !p.settings.Ready() || !p.tablesReady(ctx) || !p.canSign(ctx) {
@@ -191,6 +209,9 @@ func (p *program) keepLedger(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var sweeps sync.WaitGroup
+	sweeps.Go(func() { p.newPersons(o, l).Run(ctx) })
 	l.Run(ctx)
+	sweeps.Wait()
 	return nil
 }

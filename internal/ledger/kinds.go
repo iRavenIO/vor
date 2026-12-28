@@ -104,8 +104,13 @@ var kinds = map[string]object{
 		}}},
 	},
 	kindIdle: {"kind": {form: words{kindIdle}}},
+	KindPerson: {
+		"kind":   {form: words{KindPerson}},
+		"ref":    {form: id("vp")},
+		"commit": {form: hashed{}},
+	},
 }
 
 // reserved are the kinds that have a meaning in the form and that this version does not write yet.
-var reserved = []string{"person", "retention", "hold", "release", "clock", "timestamp", "access", "review", "alert", "setting",
+var reserved = []string{"retention", "hold", "release", "clock", "timestamp", "access", "review", "alert", "setting",
 	"writer", "copy", "witness", "tree", "renewal", "repaired"}

@@ -210,8 +210,8 @@ func TestReceiptKey_OpensInItsOwnPlaceOnly(t *testing.T) {
 func TestMigrate_ASecondRunChangesNothing(t *testing.T) {
 	s := prepare(t)
 	log := s.migrate(t)
-	require.Equal(t, []string{"vor_deletion", "vor_export", "vor_mark", "vor_receipt_key", "vor_schema_migration", "vor_sender",
-		"vor_sender_key"}, s.read(t, tablesOfVor))
+	require.Equal(t, []string{"vor_deletion", "vor_export", "vor_mark", "vor_person", "vor_person_applied", "vor_person_erased", "vor_person_key",
+		"vor_person_lookup", "vor_receipt_key", "vor_schema_migration", "vor_sender", "vor_sender_key"}, s.read(t, tablesOfVor))
 	keys := s.read(t, everyKey)
 	require.Len(t, keys, 2)
 	require.Contains(t, log, "receipt_keys.made")

@@ -70,6 +70,21 @@ The bucket must be one that never had versions switched on. Vör deletes a strea
 
 Each stream has a data key for each month, sealed by the key service under `odin-vor-streams`. A key object names its owner, its ledger, its stream and its month, and opens under its own name only. A segment names its own path and that of its key object.
 
+## The persons
+
+The ledger can never forget, so it holds no id and no name of a person. A person or a key stands in it as a reference, `vp_` and 26 random characters, with a commitment: the hash of the id, the kind, the name as shown that day and 32 random bytes. The commitment stands in the ledger before the first act of the reference, and there is a new one when the name changes.
+
+What was hashed is the opening. It lies beside the ledger, sealed by the key service under `odin-vor-persons`, as `<tenant>/vor/who/<ref>/<number>-<first 16 characters of the hash>.who`. Vör writes it before the commitment and never changes it. The hash is that of a block: SHA-384 over one zero byte and the opening, so an ordinary tool can check it.
+
+A person is erased by an entry `tombstone` with the reference. Vör then destroys the openings and the row that finds the person, and `ingest` does it again at its start and each minute, so that an older copy of the store or of the database brings nobody back. It destroys nothing because a table says so: it reads the tombstone in the ledger first. When the same person acts again, there is a new reference, and nothing joins the two. Nothing but a tombstone ends a reference: when an older database has lost the row that finds a person, `ingest` makes it again from the opening. An opening whose commitment never came into the ledger is removed after a day, once the whole ledger was read for it. Without an opening the ledger is still whole: the actor is only not opened.
+
+| Alert | What it says |
+|---|---|
+| `vor.persons.differ` | An opening does not match its commitment |
+| `vor.persons.missing` | An opening is gone and its reference has no tombstone: somebody removed it outside Vör |
+
+An opening proves the name that Vör committed to on the day of the act, and that nobody changed it since. It does not prove who it was: Vör wrote the entry from the token that it was shown, and whoever holds the receipt keys of Vör can write an entry with any name. Only records outside Vör stand against that.
+
 ## The receipt keys
 
 Vör signs with two keys, ML-DSA-87 and ECDSA P-384. `migrate` makes them. The private parts are kept in the database, sealed by the key service under `odin-vor-receipt`, and `ingest` opens them into its memory. Each names its ledger, its epoch and its algorithm, and opens for nothing else. They are never in a file, a variable of the environment or a log. If the key service loses its key, they cannot be opened again.

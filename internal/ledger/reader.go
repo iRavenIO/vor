@@ -111,6 +111,27 @@ func (r Reader) open(ctx context.Context, n int64, data []byte) (*Block, error) 
 	return b, nil
 }
 
+// Blocks calls each with every block after n, in order and checked against the one before it.
+func (r Reader) Blocks(ctx context.Context, n int64, each func(b *Block) error) error {
+	var last *Block
+	return r.after(ctx, n, func(found int64) error {
+		if found != n+1 {
+			return &damaged{n + 1, errMissing}
+		}
+		b, err := r.Block(ctx, found)
+		if err != nil {
+			return err
+		}
+		if last != nil {
+			if err := b.Follows(last.Header, last.Hash); err != nil {
+				return &damaged{found, err}
+			}
+		}
+		n, last = found, b
+		return each(b)
+	})
+}
+
 // hash reads the header of a block alone and gives its hash.
 func (r Reader) hash(ctx context.Context, n int64) (record.Hash, error) {
 	body, err := r.Objects.Get(ctx, Key(n))
