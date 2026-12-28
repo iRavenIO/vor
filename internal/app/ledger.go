@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -40,10 +41,17 @@ const (
 // opened together: when one of them breaks a rule, nothing is written into the other either.
 type areas struct {
 	open func(ctx context.Context) (map[area]*blob.Store, error)
+	// checking is held by the one check that runs. Two at once would take each other's probe for their own.
+	checking chan struct{}
 
 	mu      sync.Mutex
 	stores  map[area]*blob.Store
 	changes int
+	// stop ends the check that runs, and nil says that none does.
+	stop context.CancelFunc
+	// overwrites is set while the settings name a store that writes over objects. It is not asked again, because each check
+	// of it uses a new name, and a store that also keeps what is removed would fill up.
+	overwrites error
 }
 
 // objects is one area.
@@ -54,18 +62,14 @@ type objects struct {
 
 func (o *areas) of(a area) *objects { return &objects{o, a} }
 
+func newAreas(open func(ctx context.Context) (map[area]*blob.Store, error)) *areas {
+	return &areas{open: open, checking: make(chan struct{}, 1)}
+}
+
 func (p *program) areas() *areas {
-	// One name for each process: a probe that could not be removed is met again, and there is never more than one.
+	// One name for each process: a probe that could not be removed is met again.
 	probe := ids.New("probe")
-	checking := make(chan struct{}, 1)
-	o := &areas{open: func(ctx context.Context) (map[area]*blob.Store, error) {
-		// Two checks at once would take each other's probe for their own.
-		select {
-		case checking <- struct{}{}:
-			defer func() { <-checking }()
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
+	o := newAreas(func(ctx context.Context) (map[area]*blob.Store, error) {
 		stores := map[area]*blob.Store{}
 		for _, a := range []area{sealed, working} {
 			s, err := p.openObjects(ctx, a, probe)
@@ -75,7 +79,7 @@ func (p *program) areas() *areas {
 			stores[a] = s
 		}
 		return stores, nil
-	}}
+	})
 	for _, name := range []string{"endpoint", "region", "bucket", "access_key", "secret_key", "path_style"} {
 		p.settings.OnChange(objectStore+name, o.forget)
 	}
@@ -94,28 +98,53 @@ func bucket(text func(name string) string, a area) string {
 func (p *program) openObjects(ctx context.Context, a area, probe string) (*blob.Store, error) {
 	secret, err := p.settings.Secret(ctx, objectStore+"secret_key")
 	if err != nil {
-		return nil, err
+		return nil, notReady(ctx, a, "secret", err)
 	}
 	defer clear(secret)
-	name := bucket(p.settings.Text, a)
 	s, err := blob.Open(blob.Config{Endpoint: p.settings.Text(objectStore + "endpoint"), Region: p.settings.Text(objectStore + "region"),
-		Bucket: name, AccessKey: p.settings.Text(objectStore + "access_key"),
+		Bucket: bucket(p.settings.Text, a), AccessKey: p.settings.Text(objectStore + "access_key"),
 		SecretKey: string(secret), VirtualHost: !p.settings.Bool(objectStore + "path_style"), Tenant: p.tenant, Product: product})
-	if err == nil {
-		err = checkBucket(ctx, s, probe)
+	if err != nil {
+		return nil, notReady(ctx, a, "settings", err)
 	}
-	if err == nil {
-		return s, nil
+	if err := checkBucket(ctx, s, probe); err != nil {
+		return nil, notReady(ctx, a, "no_answer", err)
 	}
+	return s, nil
+}
+
+// codeForm is the form of the codes of S3, such as NoSuchBucket. A bucket has no capital letters and an access key has more
+// of them at its beginning, so neither passes for a code.
+var codeForm = regexp.MustCompile(`^[A-Z]{1,2}[a-z][A-Za-z0-9]{1,60}$`)
+
+// notReady says in the log what is wrong with an area, and names the area in the error. Neither holds a name that a person
+// typed: the error ends in the log too. The kind counts when the store gave no answer.
+func notReady(ctx context.Context, a area, kind logx.Word, err error) error {
+	told := fmt.Errorf("object store, %s area: %w", a, err)
 	what := logx.Word("object_store.not_ready")
 	switch {
 	case errors.Is(err, errVersions):
 		what = "object_store.keeps_versions"
 	case errors.Is(err, errOverwrites):
 		what = "object_store.overwrites"
+	case errors.Is(err, context.Canceled):
+		return told // nobody waits any more, and that is no fault of the store
 	}
-	logx.Event(ctx, what, logx.Code(logx.Word(a)))
-	return nil, fmt.Errorf("object store, %s area, bucket %q: %w", a, name, err)
+	if broken(err) {
+		logx.Event(ctx, what, logx.Code(logx.Word(a)))
+		return told
+	}
+	code, status := blob.Refusal(err)
+	if status == 0 {
+		logx.Event(ctx, what, logx.Code(logx.Word(a)), logx.ErrorKind(kind))
+		return told
+	}
+	kind = "unknown"
+	if codeForm.MatchString(code) {
+		kind = logx.Word(code)
+	}
+	logx.Event(ctx, what, logx.Code(logx.Word(a)), logx.ErrorKind(kind), logx.Status(status))
+	return told
 }
 
 var (
@@ -141,6 +170,16 @@ const probeFor = 10 * time.Second
 // how Vör deletes, and a plain delete would leave the old one behind. And a second write of one name must be refused. The
 // versions are asked first, so that nothing is written into a bucket that keeps them.
 func checkBucket(ctx context.Context, s bucketRules, probe string) error {
+	err := tryBucket(ctx, s, probe)
+	if !errors.Is(err, errOverwrites) {
+		return err
+	}
+	// The store may have been late with the removal of an earlier probe, and have done it between the two writes. No removal
+	// of a name that was never used can be on its way.
+	return tryBucket(ctx, s, ids.New("probe"))
+}
+
+func tryBucket(ctx context.Context, s bucketRules, probe string) error {
 	kept, err := s.Versions(ctx)
 	if err != nil {
 		return err
@@ -174,38 +213,69 @@ func checkBucket(ctx context.Context, s bucketRules, probe string) error {
 func (o *areas) forget() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.stores = nil
+	o.stores, o.overwrites = nil, nil
 	o.changes++
-}
-
-func (o *areas) now(ctx context.Context) (map[area]*blob.Store, error) {
-	for {
-		o.mu.Lock()
-		stores, changes := o.stores, o.changes
-		o.mu.Unlock()
-		if stores != nil {
-			return stores, nil
-		}
-		// Opening asks the store, which may not answer for minutes. So it is done without the lock.
-		stores, err := o.open(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if o.keep(stores, changes) {
-			return stores, nil
-		}
+	if o.stop != nil {
+		o.stop() // what it would find is about the settings of before
 	}
 }
 
-// keep tells whether the settings are still those that the stores were opened with.
-func (o *areas) keep(stores map[area]*blob.Store, changes int) bool {
+// opened gives the stores when both areas have passed with the settings of now, and else nil. It never waits for a store.
+func (o *areas) opened() (map[area]*blob.Store, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	return o.stores, o.overwrites
+}
+
+// checkFor is how long one check may take. A store that takes a connection and says nothing would hold it for ten minutes.
+const checkFor = time.Minute
+
+// now gives the stores, and checks them first when that is due.
+func (o *areas) now(ctx context.Context) (map[area]*blob.Store, error) {
+	if stores, err := o.opened(); stores != nil || err != nil {
+		return stores, err
+	}
+	select {
+	case o.checking <- struct{}{}:
+		defer func() { <-o.checking }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	for {
+		// The check that this one waited for may have passed.
+		if stores, err := o.opened(); stores != nil || err != nil {
+			return stores, err
+		}
+		stores, changed, err := o.check(ctx)
+		if !changed || ctx.Err() != nil {
+			return stores, err
+		}
+	}
+}
+
+// check asks the stores, without the lock. It tells whether the settings changed meanwhile: its answer does not count then.
+func (o *areas) check(ctx context.Context) (stores map[area]*blob.Store, changed bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, checkFor)
+	defer cancel()
+	o.mu.Lock()
+	changes := o.changes
+	o.stop = cancel
+	o.mu.Unlock()
+	stores, err = o.open(ctx)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.stop = nil
 	if changes != o.changes {
-		return false
+		return nil, true, context.Canceled
+	}
+	if err != nil {
+		if errors.Is(err, errOverwrites) {
+			o.overwrites = err
+		}
+		return nil, false, err
 	}
 	o.stores = stores
-	return true
+	return stores, false, nil
 }
 
 func (o *objects) store(ctx context.Context) (*blob.Store, error) {
@@ -317,6 +387,33 @@ func (o *areas) checked(ctx context.Context, again func() <-chan time.Time) erro
 	}
 }
 
+// stayOpen checks the areas again after a change of the settings, until ctx ends. No request may come to do it: a service that
+// is not ready gets none.
+func (o *areas) stayOpen(ctx context.Context, again func() <-chan time.Time) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-again():
+			if _, err := o.opened(); err != nil {
+				logx.Event(ctx, "object_store.overwrites") // it is said again, and not asked again
+				continue
+			}
+			_, _ = o.now(ctx) // what is wrong is in the log
+		}
+	}
+}
+
+// storesOpen tells whether both areas have passed with the settings of now.
+func (p *program) storesOpen() bool {
+	o := p.objects.Load()
+	if o == nil {
+		return false
+	}
+	stores, _ := o.opened()
+	return stores != nil
+}
+
 // keepLedger writes the ledger, and sweeps the openings of the persons, until ctx ends. It begins once the settings are
 // there and the receipt keys are open. It gives an error when a bucket is one that Vör must not write to, and the service
 // then ends.
@@ -329,7 +426,9 @@ func (p *program) keepLedger(ctx context.Context) error {
 		}
 	}
 	o := p.areas()
-	if err := o.checked(ctx, func() <-chan time.Time { return time.After(checkEvery) }); err != nil || ctx.Err() != nil {
+	p.objects.Store(o)
+	soon := func() <-chan time.Time { return time.After(checkEvery) }
+	if err := o.checked(ctx, soon); err != nil || ctx.Err() != nil {
 		return err
 	}
 	senders := p.newRegistry(o.of(sealed))
@@ -339,6 +438,7 @@ func (p *program) keepLedger(ctx context.Context) error {
 	}
 	who := p.newPersons(o, l)
 	var sweeps sync.WaitGroup
+	sweeps.Go(func() { o.stayOpen(ctx, soon) })
 	sweeps.Go(func() { who.Run(ctx) })
 	sweeps.Go(func() { senders.Run(ctx) })
 	p.senders.Store(&ingestion.Service{Registry: senders, Ledger: l, People: who, Labels: p.senderRows(),
