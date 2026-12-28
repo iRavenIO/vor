@@ -1,5 +1,17 @@
 // Package ledger is Vör's own chain: numbered, signed blocks in the object store, each written once and naming the one
 // before it. Everything that Vör accepts is an entry of a block.
+//
+// The form of a block. The header is closed: its members under vor-receipt/v1 are at, count, entries, epoch, n, origin,
+// prev, schema, senders and tenant, and clock only with "held" or "gap". A header with another member is refused, and
+// another form of it needs another schema. The entries are open: a reader takes a kind that it does not know, and a member
+// that it does not know in a kind that it knows. It hashes and counts them, and they are never a fault.
+//
+// The hash of a block is the value that the member prev of the next block holds: record.HashOf over the canonical header
+// without its signatures, which is SHA-384 over one zero byte and those bytes.
+//
+// A new kind may add evidence and never take any away. What changes whether an older block, key or record counts stays
+// with the kinds epoch and tombstone, or needs a new schema of the header. A form is read by one release and written from
+// the next one: a kind that changes what a writer may do is obeyed by release N and written from N+1.
 package ledger
 
 import (
@@ -18,8 +30,7 @@ import (
 const (
 	folder = "ledger/"
 	suffix = ".jsonl"
-	// schema names the form of the header that this file writes and reads. Until the first release that form may still
-	// change under this name.
+	// schema names the form of the header that this file writes and reads.
 	schema = family + "1"
 	family = "vor-receipt/v"
 
@@ -34,6 +45,15 @@ const (
 	kindEpoch = "epoch"
 	kindIdle  = "idle"
 )
+
+// kinds are those that this version knows, with their members.
+var kinds = map[string][]string{
+	kindEpoch: {"from", "keys", "kind", "previous", "reason"},
+	kindIdle:  {"kind"},
+}
+
+// reserved are the kinds that have a meaning in the form and that nobody writes yet.
+var reserved = []string{"hold", "release", "retention", "timestamp", "renewal", "access", "clock", "writer", "tree", "witness", "repaired"}
 
 // Key is the name of a block's object.
 func Key(n int64) string { return fmt.Sprintf("%s%012d%s", folder, n, suffix) }
@@ -61,6 +81,12 @@ type Entry struct {
 	// Line is the canonical JSON, without the line feed.
 	Line []byte
 	Hash record.Hash
+}
+
+// Known is false when this version does not know the kind, or a member of it. What lies inside a member is not looked at.
+func (e Entry) Known() bool {
+	members, ok := kinds[e.Kind]
+	return ok && !slices.ContainsFunc(e.Value.Members(), func(m record.Member) bool { return !slices.Contains(members, m.Name) })
 }
 
 // NewEntry makes the entry of a value.
@@ -174,11 +200,22 @@ func readHeader(v record.Value) (Header, error) {
 // Block is a block that was read and checked.
 type Block struct {
 	Header
-	// Hash is over the canonical header without its signatures. The next block names it.
+	// Hash is the value that the member prev of the next block holds.
 	Hash record.Hash
 	// Signed is the header with its signatures, as it is stored and as a receipt gives it.
 	Signed  []byte
 	Entries []Entry
+}
+
+// Unknown is how many entries this version does not know.
+func (b *Block) Unknown() int {
+	n := 0
+	for _, e := range b.Entries {
+		if !e.Known() {
+			n++
+		}
+	}
+	return n
 }
 
 // seal makes the bytes of a block.

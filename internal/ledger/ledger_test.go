@@ -331,6 +331,48 @@ func TestAppend_ABlockOfANewerVersionStopsEveryWriter(t *testing.T) {
 	require.NotContains(t, w.alerts.all(), "raised "+DamagedAlert)
 }
 
+// A later version writes entries that this one does not know. This one reads them and builds on them.
+func TestAppend_EntriesOfALaterVersion(t *testing.T) {
+	w := newWorld(t)
+	text := func(name, value string) record.Member { return record.Field(name, record.TextValue(value)) }
+	var later []Entry
+	for _, v := range []record.Value{
+		record.ObjectValue(text("kind", "witness"), text("seen", "by another")),
+		record.ObjectValue(text("kind", kindIdle)),
+		record.ObjectValue(text("kind", kindIdle), text("why", "a member that is new")),
+	} {
+		e, err := NewEntry(v)
+		require.NoError(t, err)
+		later = append(later, e)
+	}
+	first := New(w.options())
+	first.Look(t.Context())
+	_, ours, err := first.put(t.Context(), later)
+	require.NoError(t, err)
+	require.True(t, ours)
+
+	var seen []int
+	judged := 0
+	o := w.options()
+	o.Seen = func(b *Block) { seen = append(seen, b.Unknown()) }
+	o.Judge = func(calls [][]Entry) []error {
+		judged++
+		return make([]error, len(calls))
+	}
+	l := New(o)
+	ctx, stop := context.WithCancel(t.Context())
+	go l.Run(ctx)
+	got, err := l.Append(t.Context(), note("a"))
+	stop()
+	<-l.done
+	require.NoError(t, err)
+	require.EqualValues(t, 3, got.Block)
+	require.Equal(t, []int{0, 2, 1}, seen)
+	require.Equal(t, 1, judged)
+	require.Len(t, chain(t, w.options().Reader), 3)
+	require.NotContains(t, w.alerts.all(), "raised "+DamagedAlert)
+}
+
 func TestAppend_AJudgeThatForgetsACall(t *testing.T) {
 	w := newWorld(t)
 	o := w.options()
@@ -392,6 +434,11 @@ func TestAppend_RefusesWhatIsNotForCallers(t *testing.T) {
 	} {
 		_, err := l.Append(t.Context(), entries...)
 		require.ErrorIs(t, err, ErrRefused, name)
+	}
+	// Written out, so that a kind that falls out of the list is noticed.
+	for _, k := range []string{"hold", "release", "retention", "timestamp", "renewal", "access", "clock", "writer", "tree", "witness", "repaired"} {
+		_, err := l.Append(t.Context(), kind(k))
+		require.ErrorIs(t, err, ErrRefused, k)
 	}
 }
 
