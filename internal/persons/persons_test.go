@@ -327,6 +327,21 @@ func (r *tables) Same(_ context.Context, ref string) (out []string, _ error) {
 	return out, nil
 }
 
+func (r *tables) Refs(_ context.Context, lookup string) (out []string, _ error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if ref, ok := r.lookups[lookup]; ok {
+		out = append(out, ref)
+	}
+	for ref, is := range r.others {
+		if is == lookup {
+			out = append(out, ref)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
 func (r *tables) Key(context.Context) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -473,14 +488,16 @@ func (w *world) copy() *Persons {
 func field(name, text string) record.Member { return record.Field(name, record.TextValue(text)) }
 
 // act is an entry that names a reference.
-func act(refs []string) []record.Value {
+func acted(refs []string) []record.Value {
 	return []record.Value{record.ObjectValue(field("kind", "act"), field("ref", refs[0]))}
 }
+
+func act(refs []string) ([]record.Value, error) { return acted(refs), nil }
 
 func (w *world) acts(s *Persons, p Person) string {
 	w.t.Helper()
 	var ref string
-	_, err := s.Append(w.t.Context(), []Person{p}, func(refs []string) []record.Value { ref = refs[0]; return act(refs) })
+	_, err := s.Append(w.t.Context(), []Person{p}, func(refs []string) ([]record.Value, error) { ref = refs[0]; return act(refs) })
 	require.NoError(w.t, err)
 	return ref
 }
@@ -522,7 +539,7 @@ func TestAppend_TheFirstActCommitsAndTheSecondDoesNot(t *testing.T) {
 
 func TestAppend_TwoPeopleAndOneTwice(t *testing.T) {
 	w := newWorld(t)
-	_, err := w.copy().Append(t.Context(), []Person{anna, robot, anna}, func(refs []string) []record.Value {
+	_, err := w.copy().Append(t.Context(), []Person{anna, robot, anna}, func(refs []string) ([]record.Value, error) {
 		require.Len(t, refs, 3)
 		require.Equal(t, refs[0], refs[2])
 		require.NotEqual(t, refs[0], refs[1])
@@ -607,7 +624,7 @@ func TestAppend_ManyAtOnceGiveOneReference(t *testing.T) {
 	for i := range refs {
 		s := w.copy()
 		all.Go(func() {
-			_, err := s.Append(context.Background(), []Person{anna}, func(r []string) []record.Value { refs[i] = r[0]; return act(r) })
+			_, err := s.Append(context.Background(), []Person{anna}, func(r []string) ([]record.Value, error) { refs[i] = r[0]; return act(r) })
 			if err != nil {
 				refs[i] = err.Error()
 			}
@@ -818,7 +835,7 @@ func TestApply_ManyBlocksAndAFault(t *testing.T) {
 	s := w.copy()
 	ref := w.acts(s, anna)
 	for range applyBlocks * 2 {
-		_, err := w.chain.Append(t.Context(), act([]string{ref})...)
+		_, err := w.chain.Append(t.Context(), acted([]string{ref})...)
 		require.NoError(t, err)
 	}
 	w.tombstone(ref)
@@ -921,7 +938,7 @@ func TestSweep_TheTablesAreWrong(t *testing.T) {
 	require.Len(t, w.rows.lookups, 1)
 
 	for range scanBlocks {
-		_, err := w.chain.Append(t.Context(), act([]string{ref})...)
+		_, err := w.chain.Append(t.Context(), acted([]string{ref})...)
 		require.NoError(t, err)
 	}
 	last := w.acts(s, robot)

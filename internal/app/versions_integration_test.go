@@ -132,10 +132,10 @@ func TestIngest_TwoBuckets(t *testing.T) {
 	require.Empty(t, everything(t, c, north), "a look leaves nothing behind")
 	require.Empty(t, everything(t, c, south))
 
-	l, err := p.newLedger(both.of(sealed))
+	l, err := p.newLedger(both.of(sealed), p.newRegistry(both.of(sealed)))
 	require.NoError(t, err)
 	running.Go(func() { l.Run(ctx) })
-	_, err = p.newPersons(both, l).Append(ctx, []persons.Person{anna}, func([]string) []record.Value { return nil })
+	_, err = p.newPersons(both, l).Append(ctx, []persons.Person{anna}, func([]string) ([]record.Value, error) { return nil, nil })
 	require.NoError(t, err)
 	segments := segment.New(segment.Options{Sealed: both.of(sealed), Working: both.of(working), Sealer: p.sealer, Clock: clock.System{}, Tenant: p.tenant})
 	stream := segment.Stream{Owner: "vp_01kdhs8c4e2v7m9qxw3tzr5b6n", Device: "0b7e1c52-7d0b-4c39-9a51-2f6f1f0a7c11", ID: segment.Installation}

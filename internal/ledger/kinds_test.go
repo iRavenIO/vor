@@ -25,7 +25,7 @@ func noText(t *testing.T, at string, f form) {
 		for _, w := range f {
 			require.Regexp(t, regexp.MustCompile(`^[a-z][a-z0-9_-]*$`), w, at)
 		}
-	case whole, hashed, encoded, id:
+	case whole, hashed, encoded, id, device:
 	case list:
 		noText(t, at+"[]", f.of)
 		return
@@ -80,6 +80,9 @@ func TestForms(t *testing.T) {
 		"id without a prefix":    {id("vp"), text("01kdhs8c4e2v7m9qxw3tzr5b6n"), false},
 		"id in capitals":         {id("vp"), text("vp_01KDHS8C4E2V7M9QXW3TZR5B6N"), false},
 		"id too long":            {id("vp"), text("vp_01kdhs8c4e2v7m9qxw3tzr5b6n0"), false},
+		"device":                 {device{}, text("0192f0c4-0000-7000-8000-00000000000a"), true},
+		"device in capitals":     {device{}, text("0192F0C4-0000-7000-8000-00000000000A"), false},
+		"device with a name":     {device{}, text("anna0000-0000-7000-8000-00000000000a"), false},
 		"list":                   {list{whole{}}, record.ArrayValue(record.WholeValue(1), record.WholeValue(2)), true},
 		"empty list":             {list{whole{}}, record.ArrayValue(), true},
 		"list with another":      {list{whole{}}, record.ArrayValue(record.WholeValue(1), text("a")), false},

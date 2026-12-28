@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -207,6 +208,18 @@ func TestAppend_ACopyThatKnowsLessSeesTheMark(t *testing.T) {
 	require.ErrorIs(t, slow.follow(t.Context()), ErrBehind)
 }
 
+func TestLook_WritesALostMarkAgain(t *testing.T) {
+	w := newWorld(t)
+	l := New(w.options())
+	l.Look(t.Context())
+	was := *w.marks.mark
+	w.marks.mark = nil
+	w.clock.Add(time.Second)
+	l.Look(t.Context())
+	require.Equal(t, was, *w.marks.mark)
+	require.Equal(t, 1, w.store.count())
+}
+
 func TestAppend_ABlockInTheMiddleIsMissing(t *testing.T) {
 	w := newWorld(t)
 	l := run(t, New(w.options()))
@@ -358,7 +371,7 @@ func TestAppend_EntriesOfALaterVersion(t *testing.T) {
 	var seen []int
 	judged := 0
 	o := w.options()
-	o.Seen = func(b *Block) { seen = append(seen, b.Unknown()) }
+	o.Seen = func(_ context.Context, b *Block) error { seen = append(seen, b.Unknown()); return nil }
 	o.Judge = func(calls [][]Entry) []error {
 		judged++
 		return make([]error, len(calls))
@@ -391,10 +404,11 @@ func TestAppend_WhatNoLongerFitsIsDropped(t *testing.T) {
 	var mu sync.Mutex
 	var seen []int64
 	o := w.options()
-	o.Seen = func(b *Block) {
+	o.Seen = func(_ context.Context, b *Block) error {
 		mu.Lock()
 		defer mu.Unlock()
 		seen = append(seen, b.N)
+		return nil
 	}
 	o.Judge = func(calls [][]Entry) []error {
 		out := make([]error, len(calls))
@@ -422,6 +436,42 @@ func TestAppend_WhatNoLongerFitsIsDropped(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	require.Equal(t, []int64{1, 2, 3, 4}, seen)
+}
+
+func TestFollow_AnswersWhenTheBlocksOfOthersAreRead(t *testing.T) {
+	w := newWorld(t)
+	var newest atomic.Int64
+	fail := atomic.Bool{}
+	o := w.options()
+	o.Seen = func(_ context.Context, b *Block) error {
+		if fail.Load() {
+			return errDown
+		}
+		newest.Store(b.N)
+		return nil
+	}
+	l := run(t, New(o))
+	require.NoError(t, l.Follow(t.Context()))
+	require.EqualValues(t, 1, newest.Load())
+	fail.Store(true)
+	_, err := run(t, New(w.options())).Append(t.Context(), note("x"))
+	require.NoError(t, err)
+	require.ErrorIs(t, l.Follow(t.Context()), errDown)
+	_, err = l.Append(t.Context(), note("g"))
+	require.ErrorIs(t, err, errDown, "nothing is written over a block that was not taken up")
+	require.Equal(t, 2, w.store.count())
+	fail.Store(false)
+	require.NoError(t, l.Follow(t.Context()))
+	require.EqualValues(t, 2, newest.Load(), "the block is given again")
+}
+
+func TestAppend_WithoutTheDigestOfTheSendersNothingIsWritten(t *testing.T) {
+	w := newWorld(t)
+	o := w.options()
+	o.Senders = func([]Entry) (record.Hash, error) { return record.Hash{}, errDown }
+	_, err := run(t, New(o)).Append(t.Context(), note("a"))
+	require.ErrorIs(t, err, errDown)
+	require.Zero(t, w.store.count())
 }
 
 func TestAppend_RefusesWhatIsNotForCallers(t *testing.T) {

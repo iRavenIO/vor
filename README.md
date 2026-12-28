@@ -2,7 +2,7 @@
 
 The ledger of Odin: it will keep the records of devices and of agent runs, sealed so that later changes can be found.
 
-**It is being built. It takes no records yet.** The program starts, makes its tables and its receipt keys, begins the ledger, and shows the public keys. The rest of this page says what it is going to do.
+**It is being built. It takes no records yet.** The program starts, makes its tables and its receipt keys, begins the ledger, shows the public keys, and enrols, approves and retires senders. The rest of this page says what it is going to do.
 
 ## What it will do
 
@@ -98,6 +98,19 @@ A person is erased by an entry `tombstone` with the reference. Vör then destroy
 | `vor.persons.missing` | An opening is gone and its reference has no tombstone: somebody removed it outside Vör |
 
 An opening proves the name that Vör committed to on the day of the act, and that nobody changed it since. It does not prove who it was: Vör wrote the entry from the token that it was shown, and whoever holds the receipt keys of Vör can write an entry with any name. Only records outside Vör stand against that.
+
+## The senders
+
+A sender is one writer of records: a device of a user, or a service. Before Vör takes a record, the sender shows that it holds its two keys, and a member approves it.
+
+1. `POST /vor/v1/ingest/challenges` gives a nonce.
+2. The sender signs a key statement with both keys. It names the installation, the device, the keys and the nonce. `POST /vor/v1/ingest/senders` takes it, and the sender is `pending`.
+3. A member with `vor.senders.write` compares the key ids and approves: `POST /vor/v1/acts/senders/{id}/approve`. With `vor.senders.auto_approve` this happens at once.
+4. `POST /vor/v1/acts/senders/{id}/retire` ends a sender for good. The reason is kept sealed beside the ledger, as `note/<id>.note`, and the entry holds only its hash with a salt.
+
+Each act is an entry `sender` in the ledger. The tables are a copy of these entries. Each header names the digest `senders`: SHA-384 over one zero byte and a canonical JSON list, sorted by `device_id`, with `device_id`, `id`, `owner`, `sort`, `state`, `key_ids` (sorted), `block` (of the enrolment), and `class` and `previous` where there is one. `ingest` begins with the tables only when they have the digest of the header that they stand at. Each minute it compares every row. When a row differs, it raises `vor.senders.differ`, takes no request that needs a sender, and writes the tables again from the whole ledger. When the tables know a block that the store does not hold, it raises the same alert, answers `503 ledger_behind` and writes nothing, neither the ledger nor the tables: a block may be lost, and a person has to look.
+
+The events `odin.vor.sender.enrolled`, `.approved` and `.retired` hold ids only. An event can come more than once, always with the same id. A sender that waits a day for its approval raises `vor.sender.pending`.
 
 ## The receipt keys
 

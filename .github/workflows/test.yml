@@ -47,7 +47,12 @@ jobs:
           git clone -q https://github.com/iRavenIO/odin ../odin
           git -C ../odin checkout -q "${version##*-}"
           ../odin/dev/up.sh
-      - run: make itest
+      # A test that finds no stack is skipped. Here the stack is there, so a skipped test is a failure.
+      - name: make itest
+        shell: bash
+        run: |
+          make itest 2>&1 | tee ../itest.log
+          if grep -e '--- SKIP' ../itest.log; then exit 1; fi
       - name: What the stack said
         if: failure()
         run: docker compose -f ../odin/dev/compose.yaml logs --tail 200

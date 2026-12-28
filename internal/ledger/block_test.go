@@ -61,7 +61,7 @@ func TestVectors_TheSameBytesAreWritten(t *testing.T) {
 	require.NoError(t, err)
 	two, err := NewEntry(rawNote("two"))
 	require.NoError(t, err)
-	h := Header{At: start.UnixMicro(), Epoch: 1, N: 1, Origin: "https://odin.test", Tenant: "tnt_one", Senders: noSenders(nil)}
+	h := Header{At: start.UnixMicro(), Epoch: 1, N: 1, Origin: "https://odin.test", Tenant: "tnt_one", Senders: record.HashOf([]byte("[]"))}
 	for i, entries := range [][]Entry{{first}, {one, two}} {
 		v := vectors(t)[i]
 		data, err := seal(h, entries, testSigners(t))

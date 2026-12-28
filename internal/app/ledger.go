@@ -15,7 +15,9 @@ import (
 	"github.com/iRavenIO/odin/pkg/clock"
 	"github.com/iRavenIO/odin/pkg/ids"
 	"github.com/iRavenIO/odin/pkg/logx"
+	ingestion "github.com/iRavenIO/vor/internal/ingest"
 	"github.com/iRavenIO/vor/internal/ledger"
+	"github.com/iRavenIO/vor/internal/note"
 	"github.com/iRavenIO/vor/internal/persons"
 	"github.com/iRavenIO/vor/internal/store"
 )
@@ -266,8 +268,18 @@ func (p *program) epochKeys(ctx context.Context, epoch int64) (record.Keys, erro
 	return record.KeysOf(keys...), nil
 }
 
+// newRegistry makes what knows the senders.
+func (p *program) newRegistry(o *objects) *ingestion.Registry {
+	return ingestion.NewRegistry(ingestion.RegistryOptions{Rows: p.senderRows(), Chain: ledger.Reader{Objects: o, Keys: p.epochKeys},
+		Events: p.queue, Alerts: Alerts{Queue: p.queue}, Clock: clock.System{}})
+}
+
+func (p *program) senderRows() *store.Senders {
+	return &store.Senders{DB: p.db, Tenant: p.tenant, Clock: clock.System{}}
+}
+
 // newLedger makes the ledger of the ingest service. Its receipt keys are open.
-func (p *program) newLedger(o *objects) (*ledger.Ledger, error) {
+func (p *program) newLedger(o *objects, senders *ingestion.Registry) (*ledger.Ledger, error) {
 	pair := p.signers.Load()
 	if pair == nil {
 		return nil, errors.New("the receipt keys are not open")
@@ -278,6 +290,7 @@ func (p *program) newLedger(o *objects) (*ledger.Ledger, error) {
 		Alerts: Alerts{Queue: p.queue}, Queue: p.queue, Clock: clock.System{},
 		Epoch: pair.epoch, Signers: pair.signers, Tenant: p.tenant, Origin: p.baseURL,
 		Gather: func() time.Duration { return time.Duration(p.settings.Int("vor.ledger.block_ms")) * time.Millisecond },
+		Judge:  senders.Judge, Seen: senders.Seen, Senders: senders.Senders,
 	}), nil
 }
 
@@ -319,12 +332,18 @@ func (p *program) keepLedger(ctx context.Context) error {
 	if err := o.checked(ctx, func() <-chan time.Time { return time.After(checkEvery) }); err != nil || ctx.Err() != nil {
 		return err
 	}
-	l, err := p.newLedger(o.of(sealed))
+	senders := p.newRegistry(o.of(sealed))
+	l, err := p.newLedger(o.of(sealed), senders)
 	if err != nil {
 		return err
 	}
+	who := p.newPersons(o, l)
 	var sweeps sync.WaitGroup
-	sweeps.Go(func() { p.newPersons(o, l).Run(ctx) })
+	sweeps.Go(func() { who.Run(ctx) })
+	sweeps.Go(func() { senders.Run(ctx) })
+	p.senders.Store(&ingestion.Service{Registry: senders, Ledger: l, People: who, Labels: p.senderRows(),
+		Notes: &note.Notes{Objects: o.of(working), Sealer: p.sealer, Clock: clock.System{}, Tenant: p.tenant}, Cache: p.cache, Clock: clock.System{},
+		Origin: p.baseURL, AutoApprove: func() bool { return p.settings.Bool("vor.senders.auto_approve") }})
 	l.Run(ctx)
 	sweeps.Wait()
 	return nil

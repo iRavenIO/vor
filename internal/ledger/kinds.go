@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"encoding/base64"
+	"regexp"
 	"slices"
 
 	"github.com/iRavenIO/aviary/go/record"
@@ -82,6 +83,16 @@ func (o object) fits(v record.Value) bool {
 	return true
 }
 
+// device is the id that a device made for itself: a UUID in lower case.
+type device struct{}
+
+var deviceForm = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+
+func (device) fits(v record.Value) bool {
+	text, ok := v.Text()
+	return ok && deviceForm.MatchString(text)
+}
+
 // id is an id made by a machine, or a reference: the prefix that the member expects, and a ULID.
 type id string
 
@@ -90,6 +101,20 @@ func (p id) fits(v record.Value) bool {
 	return ok && ids.Valid(text, string(p))
 }
 
+// actor is who did something: a person or a key by its reference, and the person that a key acted for; or Vör itself.
+var actor = object{
+	"kind": {form: words{"person", "key", "system"}},
+	"ref":  {form: id("vp"), optional: true},
+	"for":  {form: id("vp"), optional: true},
+}
+
+// publicKeys are public keys in full, each with its digest.
+var publicKeys = list{object{
+	"alg":        {form: words{record.AlgMLDSA87, record.AlgECDSAP384}},
+	"key_id":     {form: hashed{}},
+	"public_key": {form: encoded{}},
+}}
+
 // kinds are the entries that this version writes, each with the form of every member.
 var kinds = map[string]object{
 	kindEpoch: {
@@ -97,17 +122,31 @@ var kinds = map[string]object{
 		"reason":   {form: words{"first"}},
 		"from":     {form: whole{}},
 		"previous": {form: list{hashed{}}},
-		"keys": {form: list{object{
-			"alg":        {form: words{record.AlgMLDSA87, record.AlgECDSAP384}},
-			"key_id":     {form: hashed{}},
-			"public_key": {form: encoded{}},
-		}}},
+		"keys":     {form: publicKeys},
 	},
 	kindIdle: {"kind": {form: words{kindIdle}}},
 	KindPerson: {
 		"kind":   {form: words{KindPerson}},
 		"ref":    {form: id("vp")},
 		"commit": {form: hashed{}},
+	},
+	// Which members an act has is for package ingest to ask.
+	KindSender: {
+		"kind":      {form: words{KindSender}},
+		"act":       {form: words{"enrolled", "approved", "retired", "linked"}},
+		"id":        {form: id("snd")},
+		"device_id": {form: device{}},
+		"by":        {form: actor},
+		"owner":     {form: id("vp"), optional: true},
+		"sort":      {form: words{"device", "core", "service", "collector"}, optional: true},
+		"keys":      {form: publicKeys, optional: true},
+		// The statement has no member but those that package domain takes.
+		"statement": {form: encoded{}, optional: true},
+		// No other class can be made yet.
+		"class":    {form: words{"default"}, optional: true},
+		"previous": {form: id("snd"), optional: true},
+		"said":     {form: hashed{}, optional: true},
+		"note":     {form: id("vnt"), optional: true},
 	},
 }
 

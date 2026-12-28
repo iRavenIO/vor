@@ -48,6 +48,8 @@ const (
 
 	// KindPerson is the entry that ties a reference to the hash of who it is.
 	KindPerson = "person"
+	// KindSender is the entry of an act on a sender.
+	KindSender = "sender"
 )
 
 // Key is the name of a block's object.
