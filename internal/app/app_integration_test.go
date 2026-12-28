@@ -157,7 +157,7 @@ func (s *setup) inside(t *testing.T) *program {
 	t.Helper()
 	seal, err := sealer.OpenWithTokenFile(s.stack.Var("ODIN_KEYSERVICE_URL"), s.stack.KeyServiceTokenFile(), s.stack.Name())
 	require.NoError(t, err)
-	return &program{db: s.db, sealer: seal, keys: &store.ReceiptKeys{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}}}
+	return &program{tenant: s.stack.Tenant, db: s.db, sealer: seal, keys: &store.ReceiptKeys{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}}}
 }
 
 const everyKey = `SELECT epoch || ' ' || alg || ' ' || key_id || ' ' || public_key || ' ' || sealed_private || ' ' || from_block || ' ' ||
@@ -172,7 +172,7 @@ func (s *setup) secrets(t *testing.T) []string {
 	require.Len(t, keys, 2)
 	var out []string
 	for _, k := range keys {
-		private, err := p.sealer.Open(t.Context(), sealKey, k.SealedPrivate, place(k))
+		private, err := p.sealer.Open(t.Context(), sealKey, k.SealedPrivate, place(p.tenant, k))
 		require.NoError(t, err)
 		out = append(out, string(private), hex.EncodeToString(private), base64.StdEncoding.EncodeToString(private),
 			base64.RawURLEncoding.EncodeToString(private), fmt.Sprint(private))
@@ -184,6 +184,26 @@ func (s *setup) noSecretIn(t *testing.T, text string) {
 	t.Helper()
 	for _, secret := range s.secrets(t) {
 		require.False(t, strings.Contains(text, secret), "a private key is written in clear")
+	}
+}
+
+func TestReceiptKey_OpensInItsOwnPlaceOnly(t *testing.T) {
+	s := prepare(t)
+	s.migrate(t)
+	p := s.inside(t)
+	keys, err := p.keys.All(t.Context())
+	require.NoError(t, err)
+	require.Len(t, keys, 2)
+	for i, k := range keys {
+		_, err := p.sealer.Open(t.Context(), sealKey, k.SealedPrivate, place(p.tenant, k))
+		require.NoError(t, err)
+		epoch, alg := k, k
+		epoch.Epoch++
+		alg.Alg = keys[1-i].Alg
+		for _, other := range []string{place("tnt_other", k), place(p.tenant, epoch), place(p.tenant, alg)} {
+			_, err := p.sealer.Open(t.Context(), sealKey, k.SealedPrivate, other)
+			require.ErrorIs(t, err, sealer.ErrOpen, other)
+		}
 	}
 }
 

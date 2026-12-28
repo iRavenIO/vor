@@ -68,9 +68,11 @@ When an object stands in the ledger that is not the block it should be, or the n
 
 The bucket must be one that never had versions switched on. Vör deletes a stream by destroying its data keys, and a bucket with versions would keep the old keys. `ingest` looks when it starts and when the settings of the store change. At the start it ends with an error on such a bucket. When it learns of it later, it writes nothing more. Object Lock needs versions, so it is not supported yet.
 
+Each stream has a data key for each month, sealed by the key service under `odin-vor-streams`. A key object names its owner, its ledger, its stream and its month, and opens under its own name only. A segment names its own path and that of its key object.
+
 ## The receipt keys
 
-Vör signs with two keys, ML-DSA-87 and ECDSA P-384. `migrate` makes them. The private parts are kept in the database, sealed by the key service under `odin-vor-receipt`, and `ingest` opens them into its memory. They are never in a file, a variable of the environment or a log. If the key service loses its key, they cannot be opened again.
+Vör signs with two keys, ML-DSA-87 and ECDSA P-384. `migrate` makes them. The private parts are kept in the database, sealed by the key service under `odin-vor-receipt`, and `ingest` opens them into its memory. Each names its ledger, its epoch and its algorithm, and opens for nothing else. They are never in a file, a variable of the environment or a log. If the key service loses its key, they cannot be opened again.
 
 ## Part of Odin
 

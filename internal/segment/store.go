@@ -49,8 +49,8 @@ type Options struct {
 	Sealed, Working Objects
 	Sealer          Sealer
 	Clock           clock.Clock
-	// Root is the path of Vör in the bucket, "<tenant>/vor/". It is bound into every segment.
-	Root string
+	// Tenant names the ledger, as the header of each block does. It is bound into every data key and every segment.
+	Tenant string
 }
 
 // Store writes and reads segments.
@@ -75,6 +75,20 @@ func (k *Store) area(a Area) (Objects, bool) {
 // New makes a store of segments.
 func New(o Options) *Store { return &Store{o: o, keys: map[string]*opened{}} }
 
+// path is the full name of an object in the bucket.
+func (k *Store) path(name string) string { return k.o.Tenant + "/vor/" + name }
+
+// check refuses a stream that is no name, and a store that does not know its ledger.
+func (k *Store) check(s Stream) error {
+	if k.o.Tenant == "" || strings.ContainsAny(k.o.Tenant, "/\n") {
+		return fmt.Errorf("%w: the ledger has no name", ErrRefused)
+	}
+	return s.check()
+}
+
+// place is where a segment belongs: its own path and that of its key object, which names the month.
+func (k *Store) place(object, keyName string) string { return k.path(object) + "\n" + k.path(keyName) }
+
 // Written is a segment that was written and read back.
 type Written struct {
 	// Object is its name, without the root.
@@ -92,7 +106,7 @@ func (k *Store) Write(ctx context.Context, area Area, s Stream, at time.Time, c 
 	if !ok {
 		return Written{}, fmt.Errorf("%w: the area is not known", ErrRefused)
 	}
-	if err := s.check(); err != nil {
+	if err := k.check(s); err != nil {
 		return Written{}, err
 	}
 	if at.IsZero() {
@@ -109,7 +123,7 @@ func (k *Store) Write(ctx context.Context, area Area, s Stream, at time.Time, c 
 	}
 	for range draws {
 		w.Object = fmt.Sprintf("%s/%s%012d-%012d-%s.seg", area, s.folder(), c.First, c.Last, random())
-		data := encrypt(key, k.o.Root+w.Object, clearForm)
+		data := encrypt(key, k.place(w.Object, w.Key), clearForm)
 		_, putErr := objects.PutIfAbsent(ctx, w.Object, bytes.NewReader(data), int64(len(data)))
 		// The answer to the write can be lost, or be that of a second try. What stands in the store decides.
 		back, err := get(ctx, objects, w.Object, len(data))
@@ -130,7 +144,7 @@ func (k *Store) Write(ctx context.Context, area Area, s Stream, at time.Time, c 
 
 // Read opens a segment with the key that its entry names.
 func (k *Store) Read(ctx context.Context, s Stream, object, keyName string) (Content, error) {
-	if err := s.check(); err != nil {
+	if err := k.check(s); err != nil {
 		return Content{}, err
 	}
 	area, first, last, err := numbersOf(s, object)
@@ -155,7 +169,7 @@ func (k *Store) Read(ctx context.Context, s Stream, object, keyName string) (Con
 	if err != nil {
 		return Content{}, err
 	}
-	clearForm, err := decrypt(key, k.o.Root+object, data)
+	clearForm, err := decrypt(key, k.place(object, keyName), data)
 	if err != nil {
 		return Content{}, err
 	}

@@ -42,8 +42,11 @@ type opened struct {
 	until time.Time
 }
 
-// bound is what the wrapped data keys of a stream belong to. They open for nothing else.
-func (s Stream) bound() string { return "vor/" + s.Owner + "/" + s.Device + "/" + s.ID }
+// bound is what the data key of that name belongs to: the owner of the stream, and the full path of the key object, which
+// names the ledger, the purpose, the stream and the month. It opens for nothing else.
+func (k *Store) bound(s Stream, name string) string {
+	return "vor_stream_key/" + s.Owner + "/" + k.path(name)
+}
 
 // ofStream tells whether the name is that of a key of the stream.
 func (s Stream) ofStream(name string) bool {
@@ -119,7 +122,7 @@ func (k *Store) key(ctx context.Context, s Stream, name string) (cipher.AEAD, er
 	if err != nil {
 		return nil, err
 	}
-	raw, err := k.o.Sealer.Open(ctx, sealKey, string(wrapped), s.bound())
+	raw, err := k.o.Sealer.Open(ctx, sealKey, string(wrapped), k.bound(s, name))
 	if errors.Is(err, sealer.ErrOpen) {
 		return nil, fmt.Errorf("%w: the data key was changed or moved, or belongs to another owner", ErrDamaged)
 	}
@@ -143,7 +146,7 @@ func (k *Store) makeKey(ctx context.Context, s Stream, name string) (cipher.AEAD
 	}
 	raw := make([]byte, 32)
 	_, _ = rand.Read(raw) // never fails
-	wrapped, err := k.o.Sealer.Seal(ctx, sealKey, raw, s.bound())
+	wrapped, err := k.o.Sealer.Seal(ctx, sealKey, raw, k.bound(s, name))
 	clear(raw)
 	if err != nil {
 		return nil, unavailable(err)
