@@ -16,8 +16,95 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ReceiptKeys" }
         "default": { $ref: "#/components/responses/Error" }
+  /vor/v1/ingest/challenges:
+    post:
+      summary: A nonce for one key statement of the caller (vor.send; every signed-in user).
+      responses:
+        "200":
+          description: the nonce, which holds for 5 minutes and for one statement
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [nonce, expires_at]
+                properties:
+                  nonce: { type: string, contentEncoding: base64, description: "32 random bytes" }
+                  expires_at: { type: string, format: date-time }
+        "default": { $ref: "#/components/responses/Error" }
+  /vor/v1/ingest/senders:
+    post:
+      summary: Enrols a sender (vor.send; every signed-in user). Six in an hour for each caller.
+      description: "The same statement again, or a new one of the same owner with the same keys, answers the same sender. Errors: 422 statement_refused, 409 sender_exists, 503 ledger_behind."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [label, statement]
+              properties:
+                label: { type: string, minLength: 1, maxLength: 100, description: "what the owner calls it; it is never in the ledger" }
+                sort: { type: string, enum: [device, core, service, collector], default: device }
+                statement: { type: string, contentEncoding: base64, description: "canonical JSON under aviary-key-change/v1 with audience, device_id, keys, nonce, previous (empty), schema and ts, signed by both keys" }
+      responses:
+        "201": { $ref: "#/components/responses/Sender" }
+        "default": { $ref: "#/components/responses/Error" }
+  /vor/v1/ingest/senders/{device_id}:
+    get:
+      summary: A sender of the caller (vor.send; every signed-in user).
+      description: "Another caller gets 404 sender_not_found."
+      parameters:
+        - { name: device_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { $ref: "#/components/responses/Sender" }
+        "default": { $ref: "#/components/responses/Error" }
+  /vor/v1/acts/senders/{id}/approve:
+    post:
+      summary: Lets a sender send, and links an older sender to it (vor.senders.write).
+      description: "Takes Idempotency-Key. A sender that is approved already is only linked. Errors: 404 sender_not_found, 409 sender_retired, 409 version_conflict for another class or another link."
+      parameters:
+        - { name: id, in: path, required: true, schema: { $ref: "#/components/schemas/SenderID" } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                class: { type: string, enum: [default], description: "the retention class" }
+                previous: { $ref: "#/components/schemas/SenderID" }
+      responses:
+        "200": { $ref: "#/components/responses/Sender" }
+        "default": { $ref: "#/components/responses/Error" }
+  /vor/v1/acts/senders/{id}/retire:
+    post:
+      summary: Ends a sender for good (vor.senders.write).
+      description: "Takes Idempotency-Key. The ledger holds the hash of the reason, never its text. Errors: 404 sender_not_found."
+      parameters:
+        - { name: id, in: path, required: true, schema: { $ref: "#/components/schemas/SenderID" } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 1, maxLength: 2000 }
+      responses:
+        "200": { $ref: "#/components/responses/Sender" }
+        "default": { $ref: "#/components/responses/Error" }
 components:
   responses:
+    Sender:
+      description: the sender, as the ledger says
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Sender" }
     Error:
       description: an error in the common form
       content:
@@ -35,6 +122,19 @@ components:
                   request_id: { type: string }
                   details: { type: object }
   schemas:
+    SenderID: { type: string, pattern: "^snd_[0-7][0-9a-hjkmnp-tv-z]{25}$" }
+    Sender:
+      type: object
+      additionalProperties: false
+      required: [id, device_id, sort, state, key_ids]
+      properties:
+        id: { $ref: "#/components/schemas/SenderID" }
+        device_id: { type: string, format: uuid }
+        sort: { type: string, enum: [device, core, service, collector] }
+        state: { type: string, enum: [pending, active, retired] }
+        class: { type: string, description: "the retention class, from the approval on" }
+        previous: { $ref: "#/components/schemas/SenderID" }
+        key_ids: { type: array, items: { type: string }, description: "the key of ecdsa-p384-sha384 first, then that of ml-dsa-87" }
     ReceiptKeys:
       type: object
       additionalProperties: false

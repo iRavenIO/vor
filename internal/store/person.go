@@ -185,6 +185,11 @@ func (s *Persons) Same(ctx context.Context, ref string) ([]string, error) {
 		" WHERE tenant_id = ? AND ref = ?) ORDER BY ref", s.Tenant, s.Tenant, ref)
 }
 
+// Refs gives every reference that a lookup finds.
+func (s *Persons) Refs(ctx context.Context, lookup string) ([]string, error) {
+	return s.refs(ctx, "SELECT ref FROM vor_person_lookup WHERE tenant_id = ? AND lookup = ? ORDER BY ref", s.Tenant, lookup)
+}
+
 // Untie removes what finds the person of a reference.
 func (s *Persons) Untie(ctx context.Context, ref string) error {
 	_, err := s.DB.Exec(ctx, rq.Stmt{SQL: "DELETE FROM vor_person_lookup WHERE tenant_id = ? AND ref = ?", Args: []any{s.Tenant, ref}})

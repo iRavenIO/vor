@@ -36,7 +36,7 @@ func TestMigrate_NoTableHoldsAPerson(t *testing.T) {
 	s.migrate(t)
 	columns, personal := s.personal(t)
 	// The label leaves the table when the owner of the sender is erased.
-	require.Equal(t, []string{"vor_sender.label"}, personal)
+	require.Equal(t, []string{"vor_sender_label.label"}, personal)
 	for _, want := range []string{"vor_export.by_ref", "vor_sender.owner_ref", "vor_deletion.by_ref", "vor_deletion.said", "vor_deletion.note"} {
 		require.Contains(t, columns, want)
 	}
@@ -47,5 +47,5 @@ func TestMigrate_NoTableHoldsAPerson(t *testing.T) {
 	_, err := s.db.Exec(t.Context(), rq.Stmt{SQL: "CREATE TABLE vor_trial (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL) STRICT"})
 	require.NoError(t, err)
 	_, personal = s.personal(t)
-	require.Equal(t, []string{"vor_sender.label", "vor_trial.owner_id"}, personal, "the test finds one")
+	require.Equal(t, []string{"vor_sender_label.label", "vor_trial.owner_id"}, personal, "the test finds one")
 }

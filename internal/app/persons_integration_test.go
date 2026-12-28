@@ -28,14 +28,16 @@ var anna = persons.Person{ID: "usr_01kdhs8c4e2v7m9qxw3tzr5b6n", Kind: persons.Ki
 
 // alerted keeps the alerts that are on.
 type alerted struct {
-	mu sync.Mutex
-	on map[string]any
+	mu   sync.Mutex
+	on   map[string]any
+	seen []string
 }
 
 func (a *alerted) Raise(_ context.Context, key string, data map[string]any) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.on[key] = data["refs"]
+	a.seen = append(a.seen, key)
 	return nil
 }
 
@@ -101,7 +103,7 @@ func TestPersons_TwoCopiesAndTheRealLedger(t *testing.T) {
 	var both sync.WaitGroup
 	for i, c := range copies {
 		both.Go(func() {
-			_, faults[i] = c.Append(ctx, []persons.Person{anna}, func(r []string) []record.Value { refs[i] = r[0]; return nil })
+			_, faults[i] = c.Append(ctx, []persons.Person{anna}, func(r []string) ([]record.Value, error) { refs[i] = r[0]; return nil, nil })
 			// The entry of the other copy may have been there already. Then there is nothing to write.
 			if faults[i] != nil && refs[i] != "" && strings.Contains(faults[i].Error(), "there are none") {
 				faults[i] = nil
@@ -113,7 +115,7 @@ func TestPersons_TwoCopiesAndTheRealLedger(t *testing.T) {
 	require.NoError(t, faults[1])
 	require.Equal(t, refs[0], refs[1])
 
-	_, err = copies[0].Append(ctx, []persons.Person{anna}, func([]string) []record.Value { return nil })
+	_, err = copies[0].Append(ctx, []persons.Person{anna}, func([]string) ([]record.Value, error) { return nil, nil })
 	require.ErrorIs(t, err, ledger.ErrRefused, "the second act needs no commitment")
 	count := 0
 	require.NoError(t, reader.Blocks(t.Context(), 0, func(b *ledger.Block) error {
@@ -186,9 +188,9 @@ func TestPersons_AnErasureHoldsWhenOlderCopiesArePutBack(t *testing.T) {
 		Chain: chain, Ledger: chain, Alerts: alerts, Clock: clock.System{}, Tenant: s.stack.Tenant})
 	acts := func() (ref string) {
 		t.Helper()
-		_, err := who.Append(t.Context(), []persons.Person{anna}, func(refs []string) []record.Value {
+		_, err := who.Append(t.Context(), []persons.Person{anna}, func(refs []string) ([]record.Value, error) {
 			ref = refs[0]
-			return []record.Value{record.ObjectValue(record.Field("kind", record.TextValue("act")), record.Field("ref", record.TextValue(ref)))}
+			return []record.Value{record.ObjectValue(record.Field("kind", record.TextValue("act")), record.Field("ref", record.TextValue(ref)))}, nil
 		})
 		require.NoError(t, err)
 		return ref

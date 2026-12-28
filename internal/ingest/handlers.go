@@ -1,0 +1,139 @@
+package ingest
+
+import (
+	"encoding/base64"
+	"net/http"
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/iRavenIO/odin/pkg/authz"
+	"github.com/iRavenIO/odin/pkg/credential"
+	"github.com/iRavenIO/odin/pkg/errs"
+	"github.com/iRavenIO/odin/pkg/httpx"
+	"github.com/iRavenIO/odin/pkg/ids"
+	"github.com/iRavenIO/vor/internal/domain"
+	"github.com/iRavenIO/vor/internal/note"
+)
+
+const maxLabel = 100
+
+// Register adds the routes. service gives nil until the ledger is followed.
+func Register(rt *authz.Router, service func() *Service) {
+	with := func(h func(s *Service, w http.ResponseWriter, r *http.Request) error) httpx.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) error {
+			s := service()
+			if s == nil {
+				return errs.New("store_unavailable")
+			}
+			return fault(r.Context(), h(s, w, r))
+		}
+	}
+	send := authz.Rule{Permission: "vor.send", AllowUser: true, UserScope: "vor.send"}
+	act := authz.Rule{Permission: "vor.senders.write"}
+	rt.Handle("POST /vor/v1/ingest/challenges", with(challenge), send)
+	rt.Handle("POST /vor/v1/ingest/senders", with(enrol), send)
+	rt.Handle("GET /vor/v1/ingest/senders/{device_id}", with(own), send)
+	rt.Handle("POST /vor/v1/acts/senders/{id}/approve", with(approve), act, httpx.Idempotent())
+	rt.Handle("POST /vor/v1/acts/senders/{id}/retire", with(retire), act, httpx.Idempotent())
+}
+
+func answer(w http.ResponseWriter, status int, is domain.Sender) error {
+	out := map[string]any{"id": is.ID, "device_id": is.DeviceID, "sort": is.Sort, "state": is.State, "key_ids": is.KeyIDs()}
+	if is.Class != "" {
+		out["class"] = is.Class
+	}
+	if is.Previous != "" {
+		out["previous"] = is.Previous
+	}
+	return httpx.JSON(w, status, out)
+}
+
+func by(r *http.Request) caller { return callerOf(credential.From(r.Context())) }
+
+func challenge(s *Service, w http.ResponseWriter, r *http.Request) error {
+	nonce, ends, err := s.Challenge(r.Context(), by(r))
+	if err != nil {
+		return err
+	}
+	return httpx.JSON(w, http.StatusOK, map[string]any{"nonce": nonce, "expires_at": ends.UTC().Format("2006-01-02T15:04:05.000Z")})
+}
+
+func enrol(s *Service, w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Label     string `json:"label"`
+		Sort      string `json:"sort"`
+		Statement string `json:"statement"`
+	}
+	if err := httpx.Decode(r, &in, 2*domain.MaxStatement); err != nil {
+		return err
+	}
+	if strings.TrimSpace(in.Label) == "" || utf8.RuneCountInString(in.Label) > maxLabel || strings.ContainsFunc(in.Label, unicode.IsControl) {
+		return httpx.Invalid("label")
+	}
+	if in.Sort == "" {
+		in.Sort = domain.SenderSorts[0]
+	}
+	if !slices.Contains(domain.SenderSorts, in.Sort) {
+		return httpx.Invalid("sort")
+	}
+	signed, err := base64.StdEncoding.DecodeString(in.Statement)
+	if err != nil {
+		return httpx.Invalid("statement")
+	}
+	is, err := s.Enrol(r.Context(), by(r), in.Label, in.Sort, signed)
+	if err != nil {
+		return err
+	}
+	return answer(w, http.StatusCreated, is)
+}
+
+func own(s *Service, w http.ResponseWriter, r *http.Request) error {
+	is, err := s.Own(r.Context(), by(r), r.PathValue("device_id"))
+	if err != nil {
+		return err
+	}
+	return answer(w, http.StatusOK, is)
+}
+
+func approve(s *Service, w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Class    string `json:"class"`
+		Previous string `json:"previous"`
+	}
+	if r.ContentLength != 0 {
+		if err := httpx.Decode(r, &in, 0); err != nil {
+			return err
+		}
+	}
+	// The classes come with the entries that make them. Until then there is one.
+	if in.Class != "" && in.Class != domain.DefaultClass {
+		return httpx.Invalid("class")
+	}
+	if in.Previous != "" && !ids.Valid(in.Previous, "snd") {
+		return httpx.Invalid("previous")
+	}
+	is, err := s.Approve(r.Context(), by(r), r.PathValue("id"), in.Class, in.Previous)
+	if err != nil {
+		return err
+	}
+	return answer(w, http.StatusOK, is)
+}
+
+func retire(s *Service, w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Reason string `json:"reason"`
+	}
+	if err := httpx.Decode(r, &in, 0); err != nil {
+		return err
+	}
+	if note.Check(in.Reason) != nil {
+		return httpx.Invalid("reason")
+	}
+	is, err := s.Retire(r.Context(), by(r), r.PathValue("id"), in.Reason)
+	if err != nil {
+		return err
+	}
+	return answer(w, http.StatusOK, is)
+}

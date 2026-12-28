@@ -76,20 +76,22 @@ type Options struct {
 	// the calls before it. Nil means that they fit.
 	Judge func(calls [][]Entry) []error
 	// Seen is called with each block in order, before anything is judged against it. The first one is the block of the
-	// mark, or block 1 where there is no mark.
-	Seen func(b *Block)
+	// mark, or block 1 where there is no mark. After an error the block is not taken up, and Seen gets it again.
+	Seen func(ctx context.Context, b *Block) error
 	// Senders is the digest of all senders after the newest block and these entries.
-	Senders func(entries []Entry) record.Hash
+	Senders func(entries []Entry) (record.Hash, error)
 }
 
 // noSenders is the digest of an empty list.
-func noSenders([]Entry) record.Hash { return record.HashOf([]byte("[]")) }
+func noSenders([]Entry) (record.Hash, error) { return record.HashOf([]byte("[]")), nil }
 
 // Ledger appends blocks. Many copies may write to one store.
 type Ledger struct {
 	o     Options
 	calls chan *call
-	done  chan struct{}
+	// asks are the callers that wait until every block was read.
+	asks chan *call
+	done chan struct{}
 
 	// What follows belongs to the goroutine of Run.
 	head     Header
@@ -120,12 +122,12 @@ func New(o Options) *Ledger {
 		o.Judge = func(calls [][]Entry) []error { return make([]error, len(calls)) }
 	}
 	if o.Seen == nil {
-		o.Seen = func(*Block) {}
+		o.Seen = func(context.Context, *Block) error { return nil }
 	}
 	if o.Senders == nil {
 		o.Senders = noSenders
 	}
-	return &Ledger{o: o, calls: make(chan *call), done: make(chan struct{}), clear: true}
+	return &Ledger{o: o, calls: make(chan *call), asks: make(chan *call), done: make(chan struct{}), clear: true}
 }
 
 // Append puts the entries of one call into one block and answers when that block was read back. After any error but
@@ -151,8 +153,18 @@ func (l *Ledger) Append(ctx context.Context, entries ...record.Value) (*Receipt,
 	if len(c.entries) == 0 || len(c.entries) > maxEntries || c.size > maxBytes {
 		return nil, fmt.Errorf("%w: there are none, or more than one block takes", ErrRefused)
 	}
+	return l.wait(ctx, l.calls, c)
+}
+
+// Follow answers when this copy has read every block that was in the store when it was called.
+func (l *Ledger) Follow(ctx context.Context) error {
+	_, err := l.wait(ctx, l.asks, &call{ctx: ctx, answer: make(chan answer, 1)})
+	return err
+}
+
+func (l *Ledger) wait(ctx context.Context, to chan<- *call, c *call) (*Receipt, error) {
 	select {
-	case l.calls <- c:
+	case to <- c:
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-l.done:
@@ -182,10 +194,19 @@ func (l *Ledger) Run(ctx context.Context) {
 			return
 		case <-look.C:
 			l.Look(ctx)
+		case c := <-l.asks:
+			l.reply(ctx, c)
 		case c := <-l.calls:
 			l.over = c
 		}
 	}
+}
+
+// reply reads what is new for a caller that waits for it.
+func (l *Ledger) reply(ctx context.Context, c *call) {
+	err := l.follow(ctx)
+	l.tell(ctx, err)
+	c.answer <- answer{err: err}
 }
 
 // gather begins with the call that waits and takes others until the time is over or the block is full.
@@ -201,6 +222,8 @@ func (l *Ledger) gather(ctx context.Context) []*call {
 			return calls
 		case <-end.C:
 			return calls
+		case c := <-l.asks:
+			l.reply(ctx, c)
 		case c := <-l.calls:
 			if count+len(c.entries) > maxEntries || size+c.size > maxBytes {
 				l.over = c
@@ -342,6 +365,10 @@ func (l *Ledger) read(ctx context.Context) error {
 	if err != nil {
 		return unavailable(err)
 	}
+	if !marked {
+		// The row is gone, or was never written: the head is noted at the next look, and not only with the next block.
+		l.checked, l.markedAt = domain.Mark{}, time.Time{}
+	}
 	if l.head.N > 0 {
 		if err := l.standing(ctx); err != nil {
 			return err
@@ -370,7 +397,9 @@ func (l *Ledger) read(ctx context.Context) error {
 				return &damaged{n, err}
 			}
 		}
-		l.take(ctx, b)
+		if err := l.take(ctx, b); err != nil {
+			return err
+		}
 		next++
 		return nil
 	})
@@ -438,12 +467,15 @@ func (l *Ledger) compare(ctx context.Context, m domain.Mark) error {
 	return nil
 }
 
-func (l *Ledger) take(ctx context.Context, b *Block) {
+func (l *Ledger) take(ctx context.Context, b *Block) error {
+	if err := l.o.Seen(ctx, b); err != nil {
+		return err
+	}
 	if n := b.Unknown(); n > 0 {
 		logx.Event(ctx, "ledger.entries_not_known", logx.Count(n))
 	}
 	l.head, l.hash = b.Header, b.Hash
-	l.o.Seen(b)
+	return nil
 }
 
 // mark notes the head, at most once a minute.
@@ -463,8 +495,12 @@ func (l *Ledger) mark(ctx context.Context) {
 // put writes the next block and reads it back. It gives false when another copy wrote that number first.
 func (l *Ledger) put(ctx context.Context, entries []Entry) (*Block, bool, error) {
 	n := l.head.N + 1
+	senders, err := l.o.Senders(entries)
+	if err != nil {
+		return nil, false, err
+	}
 	h := Header{At: l.o.Clock.Now().UnixMicro(), Epoch: l.o.Epoch, N: n, Origin: l.o.Origin, Prev: l.hash,
-		Senders: l.o.Senders(entries), Tenant: l.o.Tenant}
+		Senders: senders, Tenant: l.o.Tenant}
 	if l.head.N > 0 {
 		switch {
 		case h.At < l.head.At:
@@ -504,7 +540,9 @@ func (l *Ledger) put(ctx context.Context, entries []Entry) (*Block, bool, error)
 		}
 		return nil, false, nil
 	}
-	l.take(ctx, b)
+	if err := l.take(ctx, b); err != nil {
+		return nil, false, err
+	}
 	l.mark(ctx)
 	return b, true, nil
 }

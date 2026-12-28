@@ -33,6 +33,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/settings"
 	"github.com/iRavenIO/odin/pkg/version"
 	root "github.com/iRavenIO/vor"
+	ingestion "github.com/iRavenIO/vor/internal/ingest"
 	"github.com/iRavenIO/vor/internal/store"
 )
 
@@ -131,6 +132,8 @@ type program struct {
 	keys     *store.ReceiptKeys
 	// signers are the receipt keys of the newest epoch, in the ingest service, once they are opened.
 	signers atomic.Pointer[pair]
+	// senders does the acts on senders, in the ingest service, once the ledger is followed.
+	senders atomic.Pointer[ingestion.Service]
 }
 
 // open makes the connections. The caller closes the program also when open fails.
@@ -230,6 +233,9 @@ func (p *program) router() *authz.Router {
 	})
 	if p.service == query {
 		rt.Handle("GET /vor/v1/keys", p.listKeys, authz.Rule{AllowAnonymous: true})
+	}
+	if p.service == ingest {
+		ingestion.Register(rt, p.senders.Load)
 	}
 	return rt
 }

@@ -70,6 +70,7 @@ type Rows interface {
 	TieAgain(ctx context.Context, lookup, ref string) error
 	Untied(ctx context.Context) ([]string, error)
 	Same(ctx context.Context, ref string) ([]string, error)
+	Refs(ctx context.Context, lookup string) ([]string, error)
 	Untie(ctx context.Context, ref string) error
 	Key(ctx context.Context) (string, error)
 	AddKey(ctx context.Context, sealed string) error
@@ -120,8 +121,9 @@ func New(o Options) *Persons {
 }
 
 // Append writes the entries of an act that names people. entries is given their references, in the order of people. The
-// commitment of each stands in the ledger before the act, or before it in the same block.
-func (s *Persons) Append(ctx context.Context, people []Person, entries func(refs []string) []record.Value) (*ledger.Receipt, error) {
+// commitment of each stands in the ledger before the act, or before it in the same block. After an error of entries nothing
+// is written.
+func (s *Persons) Append(ctx context.Context, people []Person, entries func(refs []string) ([]record.Value, error)) (*ledger.Receipt, error) {
 	for _, p := range people {
 		if err := p.check(); err != nil {
 			return nil, err
@@ -151,7 +153,11 @@ func (s *Persons) Append(ctx context.Context, people []Person, entries func(refs
 		}
 		refs = append(refs, ref)
 	}
-	return s.o.Ledger.Append(ctx, append(all, entries(refs)...)...)
+	act, err := entries(refs)
+	if err != nil {
+		return nil, err
+	}
+	return s.o.Ledger.Append(ctx, append(all, act...)...)
 }
 
 // reference gives the reference of a person, and a commitment when the ledger does not have the one of today.
@@ -403,6 +409,25 @@ func (s *Persons) References(ctx context.Context, ref string) ([]string, error) 
 		return nil, err
 	}
 	refs, err := s.o.Rows.Same(ctx, ref)
+	if err != nil {
+		return nil, unavailable(err)
+	}
+	return refs, nil
+}
+
+// Find gives every reference that a person or a key has now, and none for one that never acted. It makes none.
+func (s *Persons) Find(ctx context.Context, p Person) ([]string, error) {
+	if err := p.check(); err != nil {
+		return nil, err
+	}
+	if err := s.catchUp(ctx); err != nil {
+		return nil, err
+	}
+	lookup, err := s.lookup(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	refs, err := s.o.Rows.Refs(ctx, lookup)
 	if err != nil {
 		return nil, unavailable(err)
 	}
