@@ -80,7 +80,7 @@ func TestSetting_OneEntryForAChange(t *testing.T) {
 	changes = s.changes(t)
 	require.Len(t, changes, 3)
 	require.Equal(t, entryOf(45, 50, bySystem), changes[2])
-	require.Equal(t, []string{keepDays + " 50"}, s.read(t, "SELECT name || ' ' || value FROM vor_setting_entered"))
+	require.Equal(t, []string{keepDays + " 50"}, s.read(t, "SELECT setting || ' ' || value FROM vor_setting_entered"))
 }
 
 // The rows keep the newest entry of each setting: an older block changes nothing.
