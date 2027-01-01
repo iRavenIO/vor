@@ -373,7 +373,7 @@ func TestBatches_TwoCopiesAtOnce(t *testing.T) {
 	}
 	require.Equal(t, 200, statuses[won], answers[won])
 	require.Equal(t, 503, statuses[1-won], answers[1-won])
-	require.Equal(t, "store_unavailable", answers[1-won]["code"], "the stretch is held already: a later version answers it as a repeat")
+	require.Equal(t, "store_unavailable", answers[1-won]["code"], "the stretch is held already, and this copy has no index that says so")
 	require.NotContains(t, answers[1-won], "receipt")
 	require.Len(t, s.segments(t, run), 1)
 	require.EqualValues(t, last, one.stands(t, owner, deviceOne, run))

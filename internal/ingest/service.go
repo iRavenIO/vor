@@ -85,8 +85,8 @@ type Service struct {
 	// Index, when set, tells which block names a stream last. It only spares reading: the ledger says what the
 	// head is.
 	Index Index
-	// Between, when set, is called while a batch brings waiting records into the ledger: with "found" when the waiting
-	// segments were found, and with "copied" before the block is written. Tests set it.
+	// Between, when set, is called while a batch is taken: with "found" when the waiting segments were found, and with
+	// "copied" when the segments are written and the block is not yet. Tests set it.
 	Between func(step string)
 
 	counters

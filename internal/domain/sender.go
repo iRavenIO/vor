@@ -5,6 +5,8 @@ const (
 	SenderPending = "pending"
 	SenderActive  = "active"
 	SenderRetired = "retired"
+	// SenderForked is an active sender of which one stream or more showed a second history. Its other streams go on.
+	SenderForked = "forked"
 )
 
 // DefaultClass is the retention class that always exists.

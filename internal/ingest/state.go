@@ -20,6 +20,8 @@ const (
 	actRetired  = "retired"
 	actLinked   = "linked"
 	actClassed  = "classed"
+	// actForked says that a stream of the sender showed a second history. The entry fork beside it says which.
+	actForked = "forked"
 )
 
 var (
@@ -122,12 +124,20 @@ func (s state) fold(e ledger.Entry, n int64) (string, error) {
 		if (act == actApproved) != (is.State == domain.SenderPending) {
 			return "", errMoved
 		}
-		is.State, is.Class = domain.SenderActive, text("class")
+		if act == actApproved {
+			is.State = domain.SenderActive
+		}
+		is.Class = text("class")
 	case actRetired:
 		if _, ok := record.ParseHash(text("said")); !ok {
 			return "", errForm
 		}
 		is.State = domain.SenderRetired
+	case actForked:
+		if is.State != domain.SenderActive {
+			return "", errMoved
+		}
+		is.State = domain.SenderForked
 	case actLinked:
 		// Only an older one can be linked, so that no chain of links comes back to where it began.
 		older, ok := s.senders[text("previous")]

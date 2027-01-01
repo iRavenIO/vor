@@ -54,6 +54,8 @@ const (
 	KindSender = "sender"
 	// KindSegment is the entry of a stretch of a stream that is held.
 	KindSegment = "segment"
+	// KindFork is the entry of a second history that a sender showed for a place that is held.
+	KindFork = "fork"
 	// KindClock is the entry of what the clock of a copy was worth.
 	KindClock = "clock"
 	// KindSetting is the entry of a change of a setting of the list Settings.
@@ -380,6 +382,17 @@ func (b *Block) receipt(hashes []string, own []Entry) *Receipt {
 		r.Entries = append(r.Entries, string(e.Line))
 	}
 	return r
+}
+
+// ReceiptOf gives the receipt of a block that is in the ledger, for the entries of it that own names.
+func (b *Block) ReceiptOf(own func(e Entry) bool) *Receipt {
+	var mine []Entry
+	for _, e := range b.Entries {
+		if own(e) {
+			mine = append(mine, e)
+		}
+	}
+	return b.receipt(b.hashes(), mine)
 }
 
 func (b *Block) hashes() []string {

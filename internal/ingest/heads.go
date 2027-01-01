@@ -49,9 +49,17 @@ type head struct {
 	loose bool
 	// saved tells that the cache has it.
 	saved bool
+	// forked is set after an entry fork: the sender showed another record for the place forkSeq, which is held with the
+	// hash forkHeld. The stream takes nothing more.
+	forked   bool
+	forkSeq  int64
+	forkHeld record.Hash
 }
 
 func (h head) usable() error {
+	if h.forked {
+		return errs.New("stream_fork", map[string]any{"seq": h.forkSeq, "held": h.forkHeld.String()})
+	}
 	if h.unclear || h.closed {
 		return errUnclear
 	}
@@ -77,7 +85,7 @@ func stretchOf(e ledger.Entry) (streamID, stretch) {
 func headsOf(ctx context.Context, b *ledger.Block, before func(id streamID) (head, bool)) map[streamID]head {
 	out := map[streamID]head{}
 	for _, e := range b.Entries {
-		if e.Kind != ledger.KindSegment && e.Kind != kindTombstone {
+		if e.Kind != ledger.KindSegment && e.Kind != kindTombstone && e.Kind != ledger.KindFork {
 			continue
 		}
 		id, s := stretchOf(e)
@@ -86,6 +94,12 @@ func headsOf(ctx context.Context, b *ledger.Block, before func(id streamID) (hea
 			is, known = before(id)
 		}
 		switch {
+		case e.Kind == ledger.KindFork:
+			// What is held stays as it is. Where the stream stood is not needed again: it takes nothing more.
+			text, _ := e.Value.Get("held").Text()
+			is.forked, is.saved = true, false
+			is.forkSeq, _ = e.Value.Get("seq").Whole()
+			is.forkHeld, _ = record.ParseHash(text)
 		case e.Kind == kindTombstone:
 			is.closed, is.saved, is.loose = true, false, is.loose || !known
 		case !s.ok || is.unclear || (known && !is.loose && s.first != is.seq+1):
@@ -205,7 +219,7 @@ func (h *heads) judge(now state, before map[streamID]head, entries []ledger.Entr
 	defer h.mu.Unlock()
 	after := map[streamID]head{}
 	for _, e := range entries {
-		if e.Kind != ledger.KindSegment {
+		if e.Kind != ledger.KindSegment && e.Kind != ledger.KindFork {
 			continue
 		}
 		text := func(name string) string { t, _ := e.Value.Get(name).Text(); return t }
@@ -216,10 +230,15 @@ func (h *heads) judge(now state, before map[streamID]head, entries []ledger.Entr
 			class = domain.DefaultClass
 		}
 		place := id.device + "/" + id.stream + "/"
-		if !s.ok || !strings.HasPrefix(text("object"), "seg/"+place) || !strings.HasPrefix(text("key"), "key/"+place) {
+		fork := e.Kind == ledger.KindFork
+		switch {
+		case fork && !strings.HasPrefix(text("object"), "fork/"+place):
+			return nil, errOwn
+		case !fork && (!s.ok || !strings.HasPrefix(text("object"), "seg/"+place) || !strings.HasPrefix(text("key"), "key/"+place)):
 			return nil, errOwn
 		}
-		if !there || is.State != domain.SenderActive || is.Class != class {
+		// A sender of which one stream forked still sends its other streams.
+		if !there || (is.State != domain.SenderActive && is.State != domain.SenderForked) || (!fork && is.Class != class) {
 			return nil, errMoved
 		}
 		last, known := after[id]
@@ -234,6 +253,17 @@ func (h *heads) judge(now state, before map[streamID]head, entries []ledger.Entr
 		}
 		if err := last.usable(); err != nil {
 			return nil, err
+		}
+		if fork {
+			// A fork is of a place that is held, and a stream has one entry of it.
+			seq, _ := e.Value.Get("seq").Whole()
+			held, ok := record.ParseHash(text("held"))
+			if !ok || seq < 1 || seq > last.seq || (seq == last.seq && held != last.hash) {
+				return nil, errMoved
+			}
+			last.forked, last.forkSeq, last.forkHeld, last.saved = true, seq, held, false
+			after[id] = last
+			continue
 		}
 		if s.first != last.seq+1 {
 			return nil, errMoved
@@ -378,6 +408,11 @@ func (s *Service) hinted(ctx context.Context, id streamID, is domain.Sender) (hi
 // Index tells which is the newest block with an entry that names a stream. *store.Index is one.
 type Index interface {
 	Newest(ctx context.Context, device, stream string) (block, reached int64, found bool, err error)
+	// Held gives the first 16 bytes of the hash of each record from first to last that the index has, by its sequence, and
+	// how far the index has reached.
+	Held(ctx context.Context, device, stream string, first, last int64) (hashes map[int64][16]byte, reached int64, err error)
+	// Covering gives the block and the object of the segment that holds a record.
+	Covering(ctx context.Context, device, stream string, seq int64) (block int64, object string, found bool, err error)
 }
 
 // indexed gives what the index knows of a stream as a hint: the newest block with an entry that names it, and how far the
@@ -454,6 +489,8 @@ type Head struct {
 	Block  int64
 	// Waiting is how far the records reach that wait for a seal, by the names of their segments, or 0 when none waits.
 	Waiting int64
+	// Forked says that the sender showed a second history for the stream: it takes nothing more.
+	Forked bool
 }
 
 // Heads gives the heads of streams of a sender of the caller, and the number and the hash of a block. No head is older than
@@ -471,6 +508,11 @@ func (s *Service) Heads(ctx context.Context, by caller, device string, streams [
 	var out []Head
 	for _, stream := range streams {
 		h, err := s.head(ctx, is, stream)
+		if known := (*errs.Error)(nil); errors.As(err, &known) && known.Code == "stream_fork" {
+			// The other streams of the sender go on, so one that forked does not hide them.
+			out = append(out, Head{Stream: stream, Forked: true})
+			continue
+		}
 		if err != nil {
 			return nil, 0, record.Hash{}, err
 		}

@@ -144,7 +144,8 @@ func TestBatch_LinksAndSeals(t *testing.T) {
 	// The seal of the record before the batch alone: it covers what waits, and it must name the hash that the batch names.
 	newest, err = sealed(read(2, records[1:], [][]byte{sealOf(t, s.Signers, s.Device, run, first, 1)}), keys, first)
 	require.NoError(t, err)
-	require.Equal(t, covering{seq: 1, ts: newest.ts, found: true}, newest)
+	require.Equal(t, covering{seq: 1, ts: newest.ts, found: true, line: newest.line}, newest)
+	require.NotEmpty(t, newest.line)
 	_, err = sealed(read(2, records[1:], [][]byte{sealOf(t, s.Signers, s.Device, run, head5, 1)}), keys, first)
 	require.Equal(t, "batch_refused hash", reasonIn(err), "a seal of the record before, with another hash")
 	_, err = sealed(read(3, records[2:], [][]byte{sealOf(t, s.Signers, s.Device, run, first, 1), seals[len(seals)-1]}), keys, record.HashOf(records[1]))
@@ -267,24 +268,11 @@ func TestTake(t *testing.T) {
 
 	// The same stretch again, a stretch that is not the next, and the next.
 	_, err = c.Take(ctx, anna, batch(1, 5))
-	require.Equal(t, "store_unavailable", codeOf(err), "a repeat is for a later version")
+	require.Equal(t, "store_unavailable", codeOf(err), "without an index nobody can say that it is held")
 	_, err = c.Take(ctx, anna, batch(7, 8))
 	require.Equal(t, "stream_gap", codeOf(err))
 	require.ErrorAs(t, err, &gap)
 	require.Equal(t, map[string]any{"have": map[string]any{"seq": int64(5), "hash": took.Hash.String(), "waiting": int64(0)}}, gap.Details)
-	// Another log of the same device and the same run: its stretch is whole and sealed, and it follows another record 5
-	// than the one that is held.
-	other := apitest.NewSender(t, is.DeviceID, 11)
-	other.Run(t, run)
-	other.Add(t, run, 3)
-	other.Seal(t, run)
-	other.Add(t, run, 2)
-	require.EqualValues(t, 8, other.Seal(t, run))
-	forked, err := ReadBatch(other.Batch(t, run, 6, 8), mostBytes)
-	require.NoError(t, err)
-	_, err = c.Take(ctx, anna, forked)
-	require.Equal(t, "batch_refused link", reasonIn(err))
-	require.Len(t, segments(), 1)
 
 	// The ledger does not answer at all: the segment that was written is an orphan.
 	chain.fails = true

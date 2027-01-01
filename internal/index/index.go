@@ -161,6 +161,10 @@ func (x *Indexer) read(ctx context.Context, b *ledger.Block) (domain.IndexedBloc
 				if r, err := record.Read(line); err == nil {
 					row.Ts, _ = r.Get("ts").Whole()
 					row.Kind, row.Origin, row.Outcome = closed(r.Get("kind")), closed(r.Get("origin")), closed(r.Get("outcome"))
+				} else if entry, err := record.Parse(line, record.MaxLine); err == nil && stream == record.StreamInstall {
+					// An entry of the installation log is kept as its body.
+					row.Ts, _ = entry.Get("ts").Whole()
+					row.Kind = closed(entry.Get("kind"))
 				}
 				out.Records = append(out.Records, row)
 			}

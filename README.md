@@ -113,13 +113,13 @@ A sender is one writer of records: a device of a user, or a service. Before Vör
 
 Each act is an entry `sender` in the ledger. The tables are a copy of these entries. Each header names the digest `senders`: SHA-384 over one zero byte and a canonical JSON list, sorted by `device_id`, with `device_id`, `id`, `owner`, `sort`, `state`, `key_ids` (sorted), `block` (of the enrolment), and `class` and `previous` where there is one. `ingest` begins with the tables only when they have the digest of the header that they stand at. Each minute it compares every row. When a row differs, it raises `vor.senders.differ`, takes no request that needs a sender, and writes the tables again from the whole ledger. When the tables know a block that the store does not hold, it raises the same alert, answers `503 ledger_behind` and writes nothing, neither the ledger nor the tables: a block may be lost, and a person has to look.
 
-The events `odin.vor.sender.enrolled`, `.approved` and `.retired` hold ids only. An event can come more than once, always with the same id. A sender that waits a day for its approval raises `vor.sender.pending`.
+The events `odin.vor.sender.enrolled`, `.approved`, `.retired` and `.forked` hold ids only. An event can come more than once, always with the same id. A sender that waits a day for its approval raises `vor.sender.pending`.
 
 `POST /vor/v1/ingest/senders/{device_id}/heads` says where streams stand: the last record that an entry `segment` names. The ledger alone decides it. `ingest` holds the heads of the blocks that it has read, and reads older blocks when somebody asks for a stream that they do not name, down to the block that enrolled the sender. The cache keeps, for 30 days, in which block a head stands, so that a start reads less. Such a hint counts only with the tag of a copy of Vör, and only when its blocks are those of the ledger. The key of the tags is sealed by the key service under `odin-vor-streams`. When an old block that is needed cannot be read, `ingest` raises `vor.ledger.unreadable`.
 
 ## The batches
 
-`POST /vor/v1/ingest/batches` takes one stretch of one run, and answers with a receipt for the records that a seal covers. A record counts as held only when a receipt names it. After any other answer the sender keeps the record and sends it again.
+`POST /vor/v1/ingest/batches` takes one stretch of one run, or of the installation log of a device, and answers with a receipt for the records that a seal covers. A record counts as held only when a receipt names it. After any other answer the sender keeps the record and sends it again.
 
 The body is `application/x-ndjson`, read as bytes and never repaired. Every line ends with one line feed.
 
@@ -132,13 +132,15 @@ What Vör checks, in this order, and what it answers:
 | Check | Answer |
 |---|---|
 | The body is at most `vor.ingest.max_batch_mb` (8 MiB), with at most 5,000 records of 32,768 bytes and 16 seals of 65,536 bytes | `413 batch_too_large`, before a record is read |
-| The body has the form above, and the stream is a run | `422 batch_refused`, reason `form` or `schema` |
+| The body has the form above, and the stream is a run or the installation log | `422 batch_refused`, reason `form` or `schema`; for a line of an installation log `envelope` |
 | The caller owns the sender | `404 sender_not_found` |
 | The sender is approved | `409 sender_pending`, `409 sender_retired` |
 | At most 120 batches a minute for a sender | `429 rate_limited` |
 | Each record names the sender, the run, its number and the hash of the record before it | `422 batch_refused`, reason `form`, `envelope` or `link`, with `seq` |
 | Each seal has both signatures of the sender's keys, names the sender and the run, and the record at its number has its hash. A seal may be that of the record before the batch | `422 batch_refused`, reason `seal` or `hash` |
-| The first record follows the held head, or the end of a stretch that waits | `409 stream_gap` with `details.have`, or `422 batch_refused`, reason `link` |
+| The stream has no fork | `409 stream_fork` with `details.seq` and `details.held` |
+| The first record follows the held head, or the end of a stretch that waits, or the batch begins in what is held | `409 stream_gap` with `details.have`, or `422 batch_refused`, reason `link` |
+| The records at or below the held head are the held ones | `409 stream_fork`, or `422 batch_refused`, reason `link` or `hash` |
 | What waits stays within the limits of the stream and of the sender | `413 batch_too_large`, reason `waiting` |
 
 Then Vör writes the records up to the newest seal of the batch as one sealed segment, enters it in the ledger as an entry `segment`, and answers `200` with `held` (the held head of the stream now) and `receipt`: the signed header of the block, the hashes of all its entries and the caller's own entries. After `422` nothing of the batch is held.
@@ -156,9 +158,38 @@ The stretch between two seals can be longer than one batch. So the records behin
 
 The entry names the sender, the stream, `first`, `last`, the `head`, the object and its two hashes, the `key` object that opens it, and the number and the time of the seal. It has `ahead` when the time of the seal is more than 10 minutes before that of Vör, and `class` when the class of the sender is not `default`.
 
-When a store is away the answer is `503 store_unavailable` with `Retry-After`, or `503 key_service_unavailable`. After 5 minutes of it `vor.ingest.refusing` is raised, and the next held batch ends it. This version does not take a stretch that begins at or below the held head: it answers `503 store_unavailable` with `details.store` `repeats`.
+When a store is away the answer is `503 store_unavailable` with `Retry-After`, or `503 key_service_unavailable`. After 5 minutes of it `vor.ingest.refusing` is raised, and the next held batch ends it.
 
 Two copies can take the same stretch at once. The ledger enters one. The object of the other stays in the store, and no entry names it. The same is so for a segment that was written anew when its waiting stretch was removed in that moment: the gauge `vor_segments_orphaned_total` counts these, and 100 of one day raise `vor.segments.orphaned`.
+
+### The same records again
+
+A sender sends things twice: an answer was lost, or it starts again from an older place. So a batch may begin at or below the held head.
+
+- Vör holds each such record against the index, by the first 16 bytes of its hash, and the record at the head against the ledger. The same record counts in `repeated`. Only the records behind the head are taken.
+- A batch of nothing but repeats answers `200` with the receipt of the block of the stream's head. So the same batch after a lost answer gets its receipt again.
+- When the index does not answer, lacks a record, or has not reached the block of the stream's head: `503 store_unavailable` with `details.store` `index`. Vör never says `repeated` on a guess.
+- A batch that stopped between its segment and its block left no entry. The same batch again is taken as new, and every record is held once.
+
+### Another history
+
+A device that comes back from a backup can send a second history for a place that is held. Vör never tells it that this history is held.
+
+- A record that differs from the held one, in a stretch that a valid seal of the sender covers, is a **fork**: `409 stream_fork`, with `details.seq`, the first place that differs, and `details.held`, the hash that is held there. A batch that follows the head and names another record there is the same case.
+- Vör keeps what the sender showed: the records from that place to the sealed one, and the seal, as one sealed object `fork/<device_id>/<stream>/<seq>-<16 hex>.seg`, with the key of the stream. An entry `fork` names the `device_id`, the `stream`, the `seq`, the hashes `held` and `seen`, and the `object`. The held history stays as it is.
+- The sender's state is `forked` from then on (an entry `sender` with the act `forked`, and the event `odin.vor.sender.forked`), and `vor.sender.forked` is raised. The stream takes nothing more and answers `409 stream_fork` each time. The other streams of the sender go on. The heads route shows the stream with `forked`.
+- Without a seal that covers the place nothing proves that the sender itself said so. Then the answer is `422 batch_refused`, reason `link` for the place before the batch and `hash` for a place in it, and nothing is a fork.
+
+`stream_fork`, `batch_refused` and `sender_retired` are final for the sender: it stops sending that stream and tells its person. Three `batch_refused` in a day for one stream of a sender raise `vor.sender.refused`. A record that arrives weeks late is taken: there is no limit of age.
+
+### The installation log
+
+Beside its runs a device has one more chain: its installation log, with its keys, the heads of its runs and its deletions. Its stream is `install`, its `record_schema` is `aviary-install/v1`, and its seals are those of the installation log.
+
+- Each record line is the installation line of Aviary's export file: `{"schema":"aviary-install/v1","id","kind","ts","body":"<base64>","hash","prev_hash","run_id"}`. `first` is the `id` of the first line.
+- Only the body is hashed. Vör holds `id`, `kind`, `ts`, `run_id`, `hash` and `prev_hash` of the line against the body and the place, and a difference is `422 batch_refused`, reason `envelope`. A record of a run in the place of an entry, and an entry in the place of a record, is refused the same way. Vör keeps the bodies, which say all of it.
+- The entry that a seal names is checked with that seal, and the entries below it through their links. Entries behind the newest seal wait, as records do.
+- A tombstone of the device for one of its runs is an entry like any other. It deletes nothing in Vör.
 
 ## The index
 

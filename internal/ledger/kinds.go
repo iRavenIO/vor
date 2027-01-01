@@ -124,6 +124,7 @@ const streamFolder = `/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/(?:install|ru
 var (
 	segmentName = objectName{regexp.MustCompile(`^seg` + streamFolder + `[0-9]{12}-[0-9]{12}-[0-9a-f]{16}\.seg$`)}
 	keyName     = objectName{regexp.MustCompile(`^key` + streamFolder + `[0-9]{6}\.key$`)}
+	forkName    = objectName{regexp.MustCompile(`^fork` + streamFolder + `[0-9]{12}-[0-9a-f]{16}\.seg$`)}
 )
 
 func (o objectName) fits(v record.Value) bool {
@@ -179,7 +180,7 @@ var kinds = map[string]object{
 	// Which members an act has is for package ingest to ask.
 	KindSender: {
 		"kind":      {form: words{KindSender}},
-		"act":       {form: words{"enrolled", "approved", "retired", "linked"}},
+		"act":       {form: words{"enrolled", "approved", "retired", "linked", "forked"}},
 		"id":        {form: id("snd")},
 		"device_id": {form: device{}},
 		"by":        {form: actor},
@@ -213,6 +214,17 @@ var kinds = map[string]object{
 		// It is left out for the class default, and no other can be made yet.
 		"class": {form: words{"default"}, optional: true},
 	},
+	// A sender showed, under a seal, another record for a place that is held. The object holds what it showed. That the
+	// place is held, and with that hash, is for package ingest to ask.
+	KindFork: {
+		"kind":      {form: words{KindFork}},
+		"device_id": {form: device{}},
+		"stream":    {form: stream{}},
+		"seq":       {form: whole{}},
+		"held":      {form: hashed{}},
+		"seen":      {form: hashed{}},
+		"object":    {form: forkName},
+	},
 	// What the clock of this copy was worth against the sources of time: the ones that answered, at most four.
 	KindClock: {
 		"kind":  {form: words{KindClock}},
@@ -239,10 +251,10 @@ var reserved = []string{"retention", "hold", "release", "timestamp", "access", "
 	"writer", "copy", "witness", "tree", "renewal", "repaired"}
 
 // numbers has the number of the form of each kind, as forms.txt lists it.
-var numbers = map[string]int{kindEpoch: 1, kindIdle: 1, KindPerson: 1, KindSender: 1, KindSegment: 1, KindSetting: 1, KindClock: 1}
+var numbers = map[string]int{kindEpoch: 1, kindIdle: 1, KindPerson: 1, KindSender: 1, KindSegment: 1, KindSetting: 1, KindClock: 1, KindFork: 1}
 
 // written are the kinds that this version writes.
-var written = []string{kindEpoch, kindIdle, KindPerson, KindSender, KindSegment, KindSetting, KindClock}
+var written = []string{kindEpoch, kindIdle, KindPerson, KindSender, KindSegment, KindSetting, KindClock, KindFork}
 
 // Forms gives every kind of entry that this version knows, as the name of its line in forms.txt, with its number. A kind
 // without a number has 0, which no line can say.
