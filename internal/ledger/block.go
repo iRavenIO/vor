@@ -34,6 +34,8 @@ const (
 	// schema names the form of the header that this file writes and reads.
 	schema = family + "1"
 	family = "vor-receipt/v"
+	// Form is the number of that form in forms.txt. The schema ends with it.
+	Form = 1
 
 	// lastNumber is the highest that the twelve digits of a name hold.
 	lastNumber = 999_999_999_999

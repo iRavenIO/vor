@@ -13,10 +13,14 @@ import (
 // The limits of a batch. A batch over one of them is refused before a record or a seal is read.
 const (
 	batchSchema = "vor-batch/v1"
-	sealSchema  = "aviary-seal/v1"
-	maxRecords  = 5000
-	maxRecord   = 32768
-	maxSeals    = 16
+	// BatchForm is the number of the form of a batch in forms.txt. The schema ends with it. HintForm is that of what the
+	// cache keeps of a head.
+	BatchForm  = 1
+	HintForm   = 1
+	sealSchema = "aviary-seal/v1"
+	maxRecords = 5000
+	maxRecord  = 32768
+	maxSeals   = 16
 	// maxSealLine is the longest line that can hold a seal of record.MaxSeal bytes.
 	maxSealLine = 4*((record.MaxSeal+2)/3) + 64
 	maxHeader   = 4096

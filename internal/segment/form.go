@@ -22,6 +22,10 @@ const (
 	// The form of a segment before it is encrypted: a header with this schema, the records, the seals, one to a line.
 	family = "vor-segment/v"
 	schema = family + "1"
+	// Form is the number of the form of a segment in forms.txt. The schema ends with it. KeyForm is that of the object
+	// of a data key.
+	Form    = 1
+	KeyForm = 1
 	// magic begins the encrypted form. The nonce and the sealed bytes follow it.
 	magic = "VOR1"
 

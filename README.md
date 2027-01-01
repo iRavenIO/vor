@@ -56,6 +56,8 @@ make itest
 
 `make test` needs nothing else. `make itest` needs the development stack, with no tables of Vör in it: the tests make them and remove them. A workflow of its own feeds the reader of blocks with chance input: `go test -run "^$" -fuzz FuzzOpenBlock -fuzztime 60s -fuzzminimizetime 1x ./internal/ledger`, and the same with `FuzzEntries`.
 
+`forms.txt` lists every form that Vör stores, with its number: the block, each kind of entry, each object, what the cache keeps of a head, and the batch. `writes.txt` lists the kinds of entry that this release writes. `make test` compares both with the code, and the release check of Odin compares them between two tags.
+
 ## The ledger
 
 `ingest` writes the ledger: numbered blocks in the object store, `<tenant>/vor/ledger/000000000001.jsonl` and so on. The first line of a block is its header, signed with both receipt keys, and it names the block before it. The other lines are the entries. A block is written once, and only when its number is free, so several copies of `ingest` can run at once. After an hour without an entry there is a block with the entry `idle`.

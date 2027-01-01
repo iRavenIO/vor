@@ -1,0 +1,12 @@
+batch 1
+block 1
+cache.vor.head 1
+entry.epoch 1
+entry.idle 1
+entry.person 1
+entry.segment 1
+entry.sender 1
+object.key 1
+object.note 1
+object.opening 1
+object.segment 1

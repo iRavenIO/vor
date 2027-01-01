@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -554,4 +555,9 @@ func TestErrors_HoldNoKeyAndNoRecord(t *testing.T) {
 			require.False(t, strings.Contains(all, form), "a data key is in an error")
 		}
 	}
+}
+
+// The number of the form of a segment is what its schema ends with.
+func TestForm_Number(t *testing.T) {
+	require.Equal(t, family+strconv.Itoa(Form), schema)
 }

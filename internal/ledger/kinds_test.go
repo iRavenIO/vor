@@ -3,6 +3,7 @@ package ledger
 import (
 	"encoding/base64"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -114,4 +115,18 @@ func TestKinds_WhatTheLedgerWritesItself(t *testing.T) {
 	idle, err := idleEntry()
 	require.NoError(t, err)
 	require.True(t, idle.Known())
+}
+
+// The number of a form is what its schema ends with, and every kind has a number.
+func TestForms_Numbers(t *testing.T) {
+	require.Equal(t, family+strconv.Itoa(Form), schema)
+	for name, number := range Forms() {
+		if name == "entry.note" || name == "entry.load" {
+			continue // the two kinds that the tests of this package add
+		}
+		require.Positive(t, number, name)
+	}
+	for _, name := range Writes() {
+		require.Contains(t, Forms(), name)
+	}
 }
