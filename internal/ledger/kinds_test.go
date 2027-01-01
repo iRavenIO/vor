@@ -27,7 +27,7 @@ func noText(t *testing.T, at string, f form) {
 			// A dot is for the name of a setting, which is a word of the code as the others are.
 			require.Regexp(t, regexp.MustCompile(`^[a-z][a-z0-9_.-]*$`), w, at)
 		}
-	case whole, hashed, encoded, id, device, stream, objectName, flag:
+	case whole, signed, host, hashed, encoded, id, device, stream, objectName, flag:
 	case list:
 		noText(t, at+"[]", f.of)
 		return

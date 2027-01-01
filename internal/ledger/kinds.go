@@ -7,6 +7,7 @@ import (
 
 	"github.com/iRavenIO/aviary/go/record"
 	"github.com/iRavenIO/odin/pkg/ids"
+	"github.com/iRavenIO/vor/internal/clock"
 )
 
 // form is the type of a member. No form takes a text that a person typed: what is in the ledger can never be taken out.
@@ -24,6 +25,10 @@ type (
 	// encoded is base64 of a key, a signed statement or a token. It cannot tell what the bytes are: who gives a member
 	// this form answers for that.
 	encoded struct{}
+	// signed is a whole number of either sign.
+	signed struct{}
+	// host is the name of a host: labels of small letters, digits and hyphens. It is a word of a setting, not a text.
+	host struct{}
 	// list is a list of one form.
 	list struct{ of form }
 	// object has exactly these members, but for the ones that may be absent.
@@ -46,6 +51,16 @@ func (w words) fits(v record.Value) bool {
 func (whole) fits(v record.Value) bool {
 	n, ok := v.Whole()
 	return ok && n >= 0
+}
+
+func (signed) fits(v record.Value) bool {
+	_, ok := v.Whole()
+	return ok
+}
+
+func (host) fits(v record.Value) bool {
+	text, ok := v.Text()
+	return ok && clock.IsHost(text)
 }
 
 func (hashed) fits(v record.Value) bool {
@@ -198,6 +213,15 @@ var kinds = map[string]object{
 		// It is left out for the class default, and no other can be made yet.
 		"class": {form: words{"default"}, optional: true},
 	},
+	// What the clock of this copy was worth against the sources of time: the ones that answered, at most four.
+	KindClock: {
+		"kind":  {form: words{KindClock}},
+		"state": {form: words{clock.Synced, clock.Off, clock.Unknown}},
+		"sources": {form: list{object{
+			"name":      {form: host{}},
+			"offset_us": {form: signed{}},
+		}}},
+	},
 	KindSetting: {
 		"kind": {form: words{KindSetting}},
 		"name": {form: words(Settings)},
@@ -211,14 +235,14 @@ var kinds = map[string]object{
 var Settings = []string{"vor.backup.keep_days"}
 
 // reserved are the kinds that have a meaning in the form and that this version does not write yet.
-var reserved = []string{"retention", "hold", "release", "clock", "timestamp", "access", "review", "alert",
+var reserved = []string{"retention", "hold", "release", "timestamp", "access", "review", "alert",
 	"writer", "copy", "witness", "tree", "renewal", "repaired"}
 
 // numbers has the number of the form of each kind, as forms.txt lists it.
-var numbers = map[string]int{kindEpoch: 1, kindIdle: 1, KindPerson: 1, KindSender: 1, KindSegment: 1, KindSetting: 1}
+var numbers = map[string]int{kindEpoch: 1, kindIdle: 1, KindPerson: 1, KindSender: 1, KindSegment: 1, KindSetting: 1, KindClock: 1}
 
 // written are the kinds that this version writes.
-var written = []string{kindEpoch, kindIdle, KindPerson, KindSender, KindSegment, KindSetting}
+var written = []string{kindEpoch, kindIdle, KindPerson, KindSender, KindSegment, KindSetting, KindClock}
 
 // Forms gives every kind of entry that this version knows, as the name of its line in forms.txt, with its number. A kind
 // without a number has 0, which no line can say.

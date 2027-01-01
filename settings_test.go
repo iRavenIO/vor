@@ -29,6 +29,7 @@ func TestSettings_AWrongValueIsRefused(t *testing.T) {
 		"vor.ledger.block_ms":              {200, 10000, 1000},
 		"vor.check.hours":                  {1, 168, 24},
 		"vor.backup.keep_days":             {1, 3650, 35},
+		"vor.time.max_offset_ms":           {10, 60000, 1000},
 		"vor.export.keep_hours":            {1, 168, 24},
 	}
 	for name, n := range numbers {
@@ -56,11 +57,17 @@ func TestSettings_AWrongValueIsRefused(t *testing.T) {
 	require.Equal(t, "owner", d.WriteRole)
 	taken(d, "ledger")
 	refused(d, 1)
+	d = all["vor.time.sources"]
+	require.Equal(t, []string{}, d.Default)
+	require.Equal(t, 4, d.MaxItems)
+	require.Equal(t, "admin", d.WriteRole)
+	taken(d, []string{"time.example.org"})
+	refused(d, "time.example.org")
 	own := 0
 	for name := range all {
 		if len(name) > 4 && name[:4] == "vor." {
 			own++
 		}
 	}
-	require.Equal(t, len(numbers)+2, own)
+	require.Equal(t, len(numbers)+3, own)
 }

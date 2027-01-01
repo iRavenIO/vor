@@ -1,3 +1,4 @@
+entry.clock
 entry.epoch
 entry.idle
 entry.person
