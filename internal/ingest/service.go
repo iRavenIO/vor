@@ -75,6 +75,14 @@ type Service struct {
 	Origin string
 	// AutoApprove tells whether an enrolment is approved at once.
 	AutoApprove func() bool
+	// Segments and Chain hold a batch: the one writes its stretch, the other its entry. Alerts may be nil.
+	Segments Segments
+	Chain    Appender
+	Alerts   ledger.Alerts
+	// MaxBatch gives the most bytes of a batch.
+	MaxBatch func() int64
+
+	counters
 }
 
 // caller is who calls: the owner of what it enrols, and who acts in the entries.

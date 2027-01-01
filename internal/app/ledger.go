@@ -20,6 +20,7 @@ import (
 	"github.com/iRavenIO/vor/internal/ledger"
 	"github.com/iRavenIO/vor/internal/note"
 	"github.com/iRavenIO/vor/internal/persons"
+	"github.com/iRavenIO/vor/internal/segment"
 	"github.com/iRavenIO/vor/internal/store"
 )
 
@@ -457,7 +458,10 @@ func (p *program) keepLedger(ctx context.Context) error {
 	p.senders.Store(&ingestion.Service{Registry: senders, Ledger: l, People: who, Labels: p.senderRows(),
 		Notes: &note.Notes{Objects: o.of(working), Sealer: p.sealer, Clock: clock.System{}, Tenant: p.tenant}, Cache: p.cache, Clock: clock.System{},
 		Hints:  &ingestion.Hints{Cache: p.cache, Sealer: p.sealer, Clock: clock.System{}, Tenant: p.tenant},
-		Origin: p.baseURL, AutoApprove: func() bool { return p.settings.Bool("vor.senders.auto_approve") }})
+		Origin: p.baseURL, AutoApprove: func() bool { return p.settings.Bool("vor.senders.auto_approve") },
+		Segments: segment.New(segment.Options{Sealed: o.of(sealed), Working: o.of(working), Sealer: p.sealer, Clock: clock.System{}, Tenant: p.tenant}),
+		Chain:    l, Alerts: Alerts{Queue: p.queue},
+		MaxBatch: func() int64 { return p.settings.Int("vor.ingest.max_batch_mb") << 20 }})
 	l.Run(ctx)
 	sweeps.Wait()
 	return nil

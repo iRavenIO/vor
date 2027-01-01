@@ -286,6 +286,12 @@ func (p *program) serve(ctx context.Context) error {
 	}
 	rt := p.router()
 	metrics := &httpx.Metrics{}
+	metrics.Gauge("vor_segments_orphaned_total", func() float64 {
+		if s := p.senders.Load(); s != nil {
+			return s.Orphans()
+		}
+		return 0
+	})
 	internal := http.NewServeMux()
 	internal.Handle("/", metrics.Count(rt.Internal()))
 	internal.Handle("GET /metrics", metrics)

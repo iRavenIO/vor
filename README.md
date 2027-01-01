@@ -114,6 +114,37 @@ The events `odin.vor.sender.enrolled`, `.approved` and `.retired` hold ids only.
 
 `POST /vor/v1/ingest/senders/{device_id}/heads` says where streams stand: the last record that an entry `segment` names. The ledger alone decides it. `ingest` holds the heads of the blocks that it has read, and reads older blocks when somebody asks for a stream that they do not name, down to the block that enrolled the sender. The cache keeps, for 30 days, in which block a head stands, so that a start reads less. Such a hint counts only with the tag of a copy of Vör, and only when its blocks are those of the ledger. The key of the tags is sealed by the key service under `odin-vor-streams`. When an old block that is needed cannot be read, `ingest` raises `vor.ledger.unreadable`.
 
+## The batches
+
+`POST /vor/v1/ingest/batches` takes one stretch of one run with the seal that covers its last record, and answers with a receipt. A record counts as held only when a receipt names it. After any other answer the sender keeps the record and sends it again.
+
+The body is `application/x-ndjson`, read as bytes and never repaired. Every line ends with one line feed.
+
+1. The header: `{"schema":"vor-batch/v1","device_id","stream","record_schema":"aviary-event/v1","first","records","seals"}`.
+2. `records` lines, each the stored bytes of one record, in order from `first`.
+3. `seals` lines, each `{"schema":"aviary-seal/v1","bytes":"<base64>"}`.
+
+What Vör checks, in this order, and what it answers:
+
+| Check | Answer |
+|---|---|
+| The body is at most `vor.ingest.max_batch_mb` (8 MiB), with at most 5,000 records of 32,768 bytes and 16 seals of 65,536 bytes | `413 batch_too_large`, before a record is read |
+| The body has the form above, and the stream is a run | `422 batch_refused`, reason `form` or `schema` |
+| The caller owns the sender | `404 sender_not_found` |
+| The sender is approved | `409 sender_pending`, `409 sender_retired` |
+| At most 120 batches a minute for a sender | `429 rate_limited` |
+| Each record names the sender, the run, its number and the hash of the record before it | `422 batch_refused`, reason `form`, `envelope` or `link`, with `seq` |
+| Each seal has both signatures of the sender's keys, names the sender and the run, and the record at its number has its hash. One seal covers the last record | `422 batch_refused`, reason `seal` or `hash` |
+| The first record is the one after the held head, and follows it | `409 stream_gap` with `details.have`, or `422 batch_refused`, reason `link` |
+
+Then Vör writes the stretch as one sealed segment, enters it in the ledger as an entry `segment`, and answers `200` with `held` (the head of the stream now) and `receipt`: the signed header of the block, the hashes of all its entries and the caller's own entry. After `422` nothing of the batch is held.
+
+The entry names the sender, the stream, `first`, `last`, the `head`, the object and its two hashes, the `key` object that opens it, and the number and the time of the seal. It has `ahead` when the time of the seal is more than 10 minutes before that of Vör, and `class` when the class of the sender is not `default`.
+
+When a store is away the answer is `503 store_unavailable` with `Retry-After`, or `503 key_service_unavailable`. After 5 minutes of it `vor.ingest.refusing` is raised, and the next held batch ends it. This version does not take a stretch that begins at or below the held head: it answers `503 store_unavailable` with `details.store` `repeats`.
+
+Two copies can take the same stretch at once. The ledger enters one. The object of the other stays in the store, and no entry names it: the gauge `vor_segments_orphaned_total` counts these, and 100 of one day raise `vor.segments.orphaned`.
+
 ## The receipt keys
 
 Vör signs with two keys, ML-DSA-87 and ECDSA P-384. `migrate` makes them. The private parts are kept in the database, sealed by the key service under `odin-vor-receipt`, and `ingest` opens them into its memory. Each names its ledger, its epoch and its algorithm, and opens for nothing else. They are never in a file, a variable of the environment or a log. If the key service loses its key, they cannot be opened again.

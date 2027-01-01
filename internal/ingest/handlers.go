@@ -2,6 +2,9 @@ package ingest
 
 import (
 	"encoding/base64"
+	"errors"
+	"io"
+	"mime"
 	"net/http"
 	"slices"
 	"strings"
@@ -40,6 +43,7 @@ func Register(rt *authz.Router, service func() *Service) {
 	rt.Handle("POST /vor/v1/ingest/senders", with(enrol), send)
 	rt.Handle("GET /vor/v1/ingest/senders/{device_id}", with(own), send)
 	rt.Handle("POST /vor/v1/ingest/senders/{device_id}/heads", with(showHeads), send)
+	rt.Handle("POST /vor/v1/ingest/batches", with(takeBatch), send)
 	rt.Handle("POST /vor/v1/acts/senders/{id}/approve", with(approve), act, httpx.Idempotent())
 	rt.Handle("POST /vor/v1/acts/senders/{id}/retire", with(retire), act, httpx.Idempotent())
 }
@@ -100,6 +104,31 @@ func own(s *Service, w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	return answer(w, http.StatusOK, is)
+}
+
+// takeBatch is POST /vor/v1/ingest/batches. A record counts as held only when the receipt of the answer names it.
+func takeBatch(s *Service, w http.ResponseWriter, r *http.Request) error {
+	if kind, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); kind != "application/x-ndjson" {
+		return httpx.Invalid("content_type")
+	}
+	most := s.MaxBatch()
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, most+1))
+	if tooLarge := (*http.MaxBytesError)(nil); errors.As(err, &tooLarge) {
+		return errs.New("batch_too_large")
+	}
+	if err != nil {
+		return httpx.Invalid("body")
+	}
+	b, err := ReadBatch(body, most)
+	if err != nil {
+		return err
+	}
+	took, err := s.Take(r.Context(), by(r), b)
+	if err != nil {
+		return err
+	}
+	return httpx.JSON(w, http.StatusOK, map[string]any{"stream": took.Stream, "accepted": took.Accepted, "repeated": 0, "waiting": 0,
+		"held": map[string]any{"seq": took.Seq, "hash": took.Hash.String(), "block": took.Block}, "receipt": took.Receipt})
 }
 
 func showHeads(s *Service, w http.ResponseWriter, r *http.Request) error {

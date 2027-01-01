@@ -2,6 +2,7 @@ GET /vor/v1/ingest/senders/{device_id} getSender
 GET /vor/v1/keys listKeys
 POST /vor/v1/acts/senders/{id}/approve approveSender
 POST /vor/v1/acts/senders/{id}/retire retireSender
+POST /vor/v1/ingest/batches sendBatch
 POST /vor/v1/ingest/challenges createChallenge
 POST /vor/v1/ingest/senders createSender
 POST /vor/v1/ingest/senders/{device_id}/heads listHeads
