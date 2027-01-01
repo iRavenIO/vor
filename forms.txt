@@ -4,6 +4,7 @@ cache.vor.head 1
 cmd.vor.index 1
 entry.clock 1
 entry.epoch 1
+entry.fork 1
 entry.idle 1
 entry.person 1
 entry.segment 1

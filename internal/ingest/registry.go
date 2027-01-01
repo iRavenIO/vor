@@ -289,7 +289,7 @@ func (r *Registry) Judge(calls [][]ledger.Entry) []error {
 	out := make([]error, len(calls))
 	now, streams := r.now, map[streamID]head{}
 	for i, entries := range calls {
-		segments := has(entries, ledger.KindSegment)
+		segments := has(entries, ledger.KindSegment) || has(entries, ledger.KindFork)
 		if !acts(entries) && !segments {
 			continue
 		}
@@ -459,7 +459,7 @@ func (r *Registry) kept(n int64, wrong bool) {
 
 // tell sends the event of an act. An act that has no event of its own is passed over.
 func (r *Registry) tell(ctx context.Context, w change) error {
-	if w.act != actEnrolled && w.act != actApproved && w.act != actRetired {
+	if w.act != actEnrolled && w.act != actApproved && w.act != actRetired && w.act != actForked {
 		return nil
 	}
 	return r.o.Events.PublishAs(ctx, "odin.vor.sender."+w.act, w.e, queue.Actor{}, map[string]any{"sender_id": w.id, "device_id": w.device, "block": w.block})

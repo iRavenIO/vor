@@ -69,6 +69,8 @@ func (k *Store) area(a Area) (Objects, bool) {
 		return k.o.Sealed, true
 	case Waiting:
 		return k.o.Working, true
+	case Fork:
+		return k.o.Sealed, true
 	}
 	return nil, false
 }
@@ -156,6 +158,18 @@ func (k *Store) Read(ctx context.Context, s Stream, object, keyName string) (Con
 	if !ok {
 		return Content{}, fmt.Errorf("%w: the area is not known", ErrDamaged)
 	}
+	c, err := k.open(ctx, objects, s, object, keyName)
+	if err != nil {
+		return Content{}, err
+	}
+	if c.First != first || c.Last != last {
+		return Content{}, fmt.Errorf("%w: its numbers are not those of its name", ErrDamaged)
+	}
+	return c, nil
+}
+
+// open reads an object of the stream and opens it with the key of that name.
+func (k *Store) open(ctx context.Context, objects Objects, s Stream, object, keyName string) (Content, error) {
 	key, err := k.key(ctx, s, keyName)
 	if err != nil {
 		return Content{}, err
@@ -174,14 +188,7 @@ func (k *Store) Read(ctx context.Context, s Stream, object, keyName string) (Con
 	if err != nil {
 		return Content{}, err
 	}
-	c, err := read(s, clearForm)
-	if err != nil {
-		return Content{}, err
-	}
-	if c.First != first || c.Last != last {
-		return Content{}, fmt.Errorf("%w: its numbers are not those of its name", ErrDamaged)
-	}
-	return c, nil
+	return read(s, clearForm)
 }
 
 var nameForm = regexp.MustCompile(`^([0-9]{12})-([0-9]{12})-[0-9a-f]{16}\.seg$`)

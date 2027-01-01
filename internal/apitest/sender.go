@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -161,11 +162,85 @@ func (s *Sender) Batch(t testing.TB, run string, first, last int64) []byte {
 	return Body(s.Device, run, first, records, seals)
 }
 
-// Body puts a batch together as it is posted: the header, the records, the seals, each on a line.
+// Delete ends a run and writes its tombstone into the installation log of the device.
+func (s *Sender) Delete(t testing.TB, run string) {
+	t.Helper()
+	if _, err := s.writer.End(context.Background(), run, record.End{State: "completed"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.writer.Delete(context.Background(), run, "a test"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Entries gives the entries of the installation log from first to last, or to the newest with last 0, and the seals that
+// claim one of them.
+func (s *Sender) Entries(t testing.TB, first, last int64) (entries []record.InstallEntry, seals [][]byte) {
+	t.Helper()
+	err := s.store.View(context.Background(), func(r record.Reader) error {
+		for one, err := range r.Entries(record.EntryQuery{From: first}) {
+			if err != nil {
+				return err
+			}
+			if last > 0 && one.ID > last {
+				break
+			}
+			one.Body = bytes.Clone(one.Body)
+			entries = append(entries, one)
+		}
+		if len(entries) == 0 {
+			return nil
+		}
+		for seal, err := range r.SealsBetween("", first-1, entries[len(entries)-1].ID) {
+			if err != nil {
+				return err
+			}
+			seals = append(seals, bytes.Clone(seal))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return entries, seals
+}
+
+// EntryLine gives the line of an entry as Aviary's export file has it.
+func EntryLine(e record.InstallEntry) []byte {
+	line := map[string]any{"schema": InstallSchema, "id": e.ID, "kind": e.Kind, "ts": e.Ts,
+		"body": base64.StdEncoding.EncodeToString(e.Body), "hash": e.Hash, "prev_hash": e.Prev}
+	if e.RunID != nil {
+		line["run_id"] = *e.RunID
+	}
+	out, _ := json.Marshal(line)
+	return out
+}
+
+// InstallBatch gives the body of a batch with the entries of the installation log from first to last, or to the newest
+// with last 0, and their seals.
+func (s *Sender) InstallBatch(t testing.TB, first, last int64) []byte {
+	t.Helper()
+	entries, seals := s.Entries(t, first, last)
+	lines := make([][]byte, len(entries))
+	for i, e := range entries {
+		lines[i] = EntryLine(e)
+	}
+	return BodyOf(s.Device, record.StreamInstall, InstallSchema, first, lines, seals)
+}
+
+// InstallSchema is the record schema of an installation log.
+const InstallSchema = "aviary-install/v1"
+
+// Body puts a batch of a run together as it is posted: the header, the records, the seals, each on a line.
 func Body(device, stream string, first int64, records, seals [][]byte) []byte {
+	return BodyOf(device, stream, record.Schema, first, records, seals)
+}
+
+// BodyOf is Body for the records of any schema.
+func BodyOf(device, stream, schema string, first int64, records, seals [][]byte) []byte {
 	var out bytes.Buffer
 	fmt.Fprintf(&out, `{"schema":"vor-batch/v1","device_id":"%s","stream":"%s","record_schema":"%s","first":%d,"records":%d,"seals":%d}`+"\n",
-		device, stream, record.Schema, first, len(records), len(seals))
+		device, stream, schema, first, len(records), len(seals))
 	for _, r := range records {
 		out.Write(r)
 		out.WriteByte('\n')

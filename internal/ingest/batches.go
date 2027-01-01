@@ -40,6 +40,8 @@ type Segments interface {
 	Remove(ctx context.Context, object string) error
 	RemoveOld(ctx context.Context, before time.Time) (int, error)
 	Beyond(ctx context.Context, s segment.Stream, seq int64) (bool, error)
+	Read(ctx context.Context, s segment.Stream, object, keyName string) (segment.Content, error)
+	WriteFork(ctx context.Context, s segment.Stream, at time.Time, seq int64, seen record.Hash, c segment.Content) (string, error)
 }
 
 // Appender takes the entry of a segment. *ledger.Ledger is one.
@@ -50,8 +52,9 @@ type Appender interface {
 // Taken is what a batch is answered with.
 type Taken struct {
 	Stream string
-	// Accepted are the records of the batch that the receipt covers, and Waiting those that wait for a seal.
-	Accepted, Waiting int
+	// Accepted are the records of the batch that the receipt covers, Waiting those that wait for a seal, and Repeated
+	// those that were held already.
+	Accepted, Waiting, Repeated int
 	// Seq and Hash are the held head of the stream after the batch, and Block the block of its entry. Receipt is nil when
 	// the batch brought nothing into the ledger.
 	Seq     int64
@@ -62,8 +65,17 @@ type Taken struct {
 
 // reasonOf says why a record is not the one that its place asks for.
 func reasonOf(line []byte, want record.Envelope) string {
+	if want.Schema == installSchema {
+		return reasonLink // the line was held against the body when it was read
+	}
 	r, err := record.Read(line)
 	if err != nil {
+		// An entry of an installation log in the place of a record is well formed, and it is not of this stream.
+		if other, err := record.Parse(line, record.MaxLine); err == nil {
+			if schema, ok := other.Get("schema").Text(); ok && schema != want.Schema {
+				return reasonEnvelope
+			}
+		}
 		return reasonForm
 	}
 	text := func(name string) string { t, _ := r.Get(name).Text(); return t }
@@ -78,12 +90,10 @@ func reasonOf(line []byte, want record.Envelope) string {
 func links(b Batch) (prev, head record.Hash, err error) {
 	before := ""
 	if b.First > 1 {
-		first, err := record.Read(b.Records[0])
-		if err != nil {
+		var ok bool
+		if before, ok = prevOf(b.RecordSchema, b.Records[0]); !ok {
 			return prev, head, refusal(reasonForm, b.First)
 		}
-		before, _ = first.Get("prev_hash").Text()
-		var ok bool
 		if prev, ok = record.ParseHash(before); !ok {
 			return prev, head, refusal(reasonLink, b.First)
 		}
@@ -91,7 +101,14 @@ func links(b Batch) (prev, head record.Hash, err error) {
 	for i, line := range b.Records {
 		seq := b.First + int64(i)
 		want := record.Envelope{Schema: b.RecordSchema, Sender: b.Device, Stream: b.Stream, Sequence: seq, Prev: before}
+		if b.RecordSchema == installSchema {
+			// Only a seal says whose entry it is: without one the body is held against its place and its link alone.
+			want.Sender = ""
+		}
 		hash, err := want.Check(line, nil)
+		if errors.Is(err, record.ErrNoSender) {
+			err = nil
+		}
 		if err != nil {
 			return prev, head, refusal(reasonOf(line, want), seq)
 		}
@@ -105,15 +122,30 @@ type covering struct {
 	// seq is the record that it covers, which can be the one before the batch, and ts the time that it says.
 	seq, ts int64
 	found   bool
+	// line is the seal as it was sent.
+	line []byte
 }
 
-// sealed opens every seal with the keys of the sender and gives the newest. A seal is of this sender and this run, and
-// the record at its number has its hash. One of the record before the batch must name the hash that the first record
+// sealed opens every seal with the keys of the sender and gives the newest. A seal is of this sender and this run, or of
+// its installation log, and the record at its number has its hash. One of the record before the batch must name the hash that the first record
 // names: it covers what waits. A batch without a seal is no fault: its records wait.
 func sealed(b Batch, keys record.Keys, prev record.Hash) (newest covering, err error) {
+	scope, run := record.ScopeRun, b.Stream
+	if b.RecordSchema == installSchema {
+		scope, run = record.ScopeInstall, ""
+	}
+	var opened record.Seal
+	defer func() {
+		if err != nil || !newest.found || scope != record.ScopeInstall || newest.seq < b.First {
+			return
+		}
+		if at, ok := below(b, &opened); !ok {
+			newest, err = covering{}, refusal(reasonEnvelope, at)
+		}
+	}()
 	for _, signed := range b.Seals {
 		seal, err := record.OpenSeal(signed, record.PolicyHybrid, keys)
-		if err != nil || seal.DeviceID != b.Device || seal.Scope != record.ScopeRun || seal.RunID != b.Stream ||
+		if err != nil || seal.DeviceID != b.Device || seal.Scope != scope || seal.RunID != run ||
 			seal.Seq > b.Last() || seal.Seq < b.First-1 || seal.Seq < 1 {
 			return covering{}, refusal(reasonSeal, 0)
 		}
@@ -125,7 +157,7 @@ func sealed(b Batch, keys record.Keys, prev record.Hash) (newest covering, err e
 			return covering{}, refusal(reasonHash, seal.Seq)
 		}
 		if !newest.found || seal.Seq > newest.seq {
-			newest = covering{seal.Seq, seal.Ts, true}
+			newest, opened = covering{seal.Seq, seal.Ts, true, signed}, seal
 		}
 	}
 	return newest, nil
@@ -264,9 +296,23 @@ func (s *Service) hold(ctx context.Context, is domain.Sender, stream segment.Str
 // in the ledger, together with the records that waited for that seal, and the one receipt covers all of them. The records
 // behind that seal, and a batch without a seal, wait: they have no receipt. After any error nothing of the batch is
 // entered.
+//
+// A record at or below the held head is held against what is held. The same record counts as repeated, and a batch of
+// nothing but repeats is answered with the receipt of the block that holds the head. Another record there, under a seal
+// of the sender, is a fork: it is entered, and the stream takes nothing more.
 func (s *Service) Take(ctx context.Context, by caller, b Batch) (Taken, error) {
+	var owned bool
+	took, err := s.take(ctx, by, b, &owned)
+	if known := (*errs.Error)(nil); owned && errors.As(err, &known) && known.Code == "batch_refused" {
+		s.refused(ctx, b)
+	}
+	return took, err
+}
+
+// take is Take. owned is set once the caller is known to own the sender.
+func (s *Service) take(ctx context.Context, by caller, whole Batch, owned *bool) (Taken, error) {
 	var (
-		prev, last      record.Hash
+		before, last    record.Hash
 		wrote           *written
 		tailed, entered bool
 	)
@@ -277,6 +323,7 @@ func (s *Service) Take(ctx context.Context, by caller, b Batch) (Taken, error) {
 		}
 	}()
 	for round := range tries {
+		b, prev := whole, before
 		now, err := s.current(ctx)
 		if err != nil {
 			return Taken{}, err
@@ -291,6 +338,7 @@ func (s *Service) Take(ctx context.Context, by caller, b Batch) (Taken, error) {
 		if !ok {
 			return Taken{}, errs.New("sender_not_found")
 		}
+		*owned = true
 		switch is.State {
 		case domain.SenderPending:
 			return Taken{}, errs.New("sender_pending")
@@ -306,9 +354,10 @@ func (s *Service) Take(ctx context.Context, by caller, b Batch) (Taken, error) {
 				return Taken{}, errs.New("rate_limited", map[string]any{"retry_after": 60})
 			}
 			// Nothing of the body is worked on before the caller is known to own a sender that may send.
-			if prev, last, err = links(b); err != nil {
+			if before, last, err = links(b); err != nil {
 				return Taken{}, err
 			}
+			prev = before
 		}
 		keys, err := keysOf(is)
 		if err != nil {
@@ -322,9 +371,54 @@ func (s *Service) Take(ctx context.Context, by caller, b Batch) (Taken, error) {
 		if err != nil {
 			return Taken{}, err
 		}
+		var (
+			differs int64
+			seen    record.Hash
+		)
+		switch {
+		case b.First <= held.seq:
+			if differs, seen, err = s.against(ctx, b, prev, held); err != nil {
+				return Taken{}, err
+			}
+		case b.First == held.seq+1 && prev != held.hash:
+			differs, seen = held.seq, prev
+		}
+		if differs > 0 {
+			if !seal.found || seal.seq < differs {
+				// No seal of the sender covers what differs: nothing proves that the sender itself says so.
+				if differs < b.First {
+					return Taken{}, refusal(reasonLink, b.First)
+				}
+				return Taken{}, refusal(reasonHash, differs)
+			}
+			was, err := s.heldAt(ctx, is, b.Stream, differs, held)
+			if err != nil {
+				return Taken{}, err
+			}
+			if was == seen {
+				return Taken{}, noIndex() // the index is wrong about what is held
+			}
+			err = s.fork(ctx, is, b, prev, seal, differs, was, seen)
+			if errors.Is(err, ledger.ErrDropped) {
+				continue // another copy was first, or the sender changed
+			}
+			if err != nil {
+				return Taken{}, err
+			}
+			return Taken{}, errs.New("stream_fork", map[string]any{"seq": differs, "held": was.String()})
+		}
+		repeated := 0
 		if b.First <= held.seq {
-			// Records that are held already are answered by a later version.
-			return Taken{}, errs.New("store_unavailable", map[string]any{"store": "repeats", "retry_after": storeRetry})
+			repeated = int(min(b.Last(), held.seq) - b.First + 1)
+			if b.Last() <= held.seq {
+				receipt, err := s.receiptOf(ctx, streamID{is.DeviceID, b.Stream}, held)
+				if err != nil {
+					return Taken{}, err
+				}
+				return Taken{Stream: b.Stream, Repeated: repeated, Seq: held.seq, Hash: held.hash, Block: held.block, Receipt: receipt}, nil
+			}
+			// What is left begins behind the held head.
+			b.Records, b.First, prev = b.Records[repeated:], held.seq+1, held.hash
 		}
 		stream, from := segment.Stream{Owner: is.Owner, Device: is.DeviceID, ID: b.Stream}, end{b.First - 1, prev}
 		waits, err := s.Segments.Waiting(ctx, is.DeviceID)
@@ -339,11 +433,8 @@ func (s *Service) Take(ctx context.Context, by caller, b Batch) (Taken, error) {
 				others, count = others+bytesOf(all), count+len(all)
 			}
 		}
-		switch {
-		case b.First > reach(mine, held.seq)+1:
+		if b.First > reach(mine, held.seq)+1 {
 			return Taken{}, gap(held, mine)
-		case from.seq == held.seq && prev != held.hash:
-			return Taken{}, refusal(reasonLink, b.First)
 		}
 		if !seal.found || seal.seq <= held.seq {
 			// No seal covers a record that is not held: the whole batch waits.
@@ -355,7 +446,7 @@ func (s *Service) Take(ctx context.Context, by caller, b Batch) (Taken, error) {
 				return Taken{}, err
 			}
 			s.back(ctx)
-			return Taken{Stream: b.Stream, Waiting: len(b.Records), Seq: held.seq, Hash: held.hash, Block: held.block}, nil
+			return Taken{Stream: b.Stream, Waiting: len(b.Records), Repeated: repeated, Seq: held.seq, Hash: held.hash, Block: held.block}, nil
 		}
 		path, ok, err := s.way(ctx, stream, b.RecordSchema, held, mine, from)
 		if err != nil {
@@ -417,7 +508,7 @@ func (s *Service) Take(ctx context.Context, by caller, b Batch) (Taken, error) {
 			}
 		}
 		s.back(ctx)
-		return Taken{Stream: b.Stream, Accepted: int(cut), Waiting: len(b.Records) - int(cut), Seq: seal.seq, Hash: sealHash,
+		return Taken{Stream: b.Stream, Accepted: int(cut), Waiting: len(b.Records) - int(cut), Repeated: repeated, Seq: seal.seq, Hash: sealHash,
 			Block: receipt.Block, Receipt: receipt}, nil
 	}
 	return Taken{}, errs.New("store_unavailable", map[string]any{"store": "ledger", "retry_after": storeRetry})

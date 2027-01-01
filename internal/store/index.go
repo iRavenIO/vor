@@ -169,6 +169,50 @@ func (x *Index) Newest(ctx context.Context, device, stream string) (block, reach
 	return int64(max(n, later)), reached, found || later > 0, nil
 }
 
+// Held gives the first 16 bytes of the hash of each record of a stream from first to last that the index has, by its
+// sequence, and how far the index has reached.
+func (x *Index) Held(ctx context.Context, device, stream string, first, last int64) (hashes map[int64][16]byte, reached int64, err error) {
+	conn, err := x.Conn(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	if reached, err = x.Reached(ctx); err != nil {
+		return nil, 0, err
+	}
+	rows, err := conn.Query(ctx, x.sql("SELECT seq, hash16 FROM {vor}.records FINAL WHERE tenant = ? AND sender = ? AND stream = ? "+
+		"AND seq >= ? AND seq <= ?"), x.Tenant, device, stream, uint64(max(first, 0)), uint64(max(last, 0)))
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = rows.Close() }()
+	hashes = map[int64][16]byte{}
+	for rows.Next() {
+		var seq uint64
+		var hash string
+		if err := rows.Scan(&seq, &hash); err != nil {
+			return nil, 0, err
+		}
+		var is [16]byte
+		if copy(is[:], hash) != len(is) {
+			return nil, 0, errors.New("store: a hash of the index has not 16 bytes")
+		}
+		hashes[int64(seq)] = is
+	}
+	return hashes, reached, rows.Err()
+}
+
+// Covering gives the block and the object of the segment that holds a record of a stream, as the index has them.
+func (x *Index) Covering(ctx context.Context, device, stream string, seq int64) (block int64, object string, found bool, err error) {
+	conn, err := x.Conn(ctx)
+	if err != nil {
+		return 0, "", false, err
+	}
+	var n uint64
+	found, err = one(ctx, conn, x.sql("SELECT block, object FROM {vor}.segments FINAL WHERE tenant = ? AND sender = ? AND stream = ? "+
+		"AND first <= ? AND last >= ? ORDER BY first DESC LIMIT 1"), []any{x.Tenant, device, stream, uint64(max(seq, 0)), uint64(max(seq, 0))}, &n, &object)
+	return int64(n), object, found, err
+}
+
 // Empty removes every row of this ledger from the four tables, and answers when they are gone.
 func (x *Index) Empty(ctx context.Context) error {
 	conn, err := x.Conn(ctx)

@@ -53,6 +53,7 @@ func refusal(reason string, seq int64) error {
 // Batch is one stretch of one stream, as a sender posts it. Records holds the stored bytes of each record, and Seals the
 // signed bytes of each seal. Nothing in it is checked beyond its form.
 type Batch struct {
+	// Records are the records as they were sent, or for an installation log the bodies of its entries.
 	Device, Stream, RecordSchema string
 	// First is the sequence of the first record.
 	First          int64
@@ -137,8 +138,20 @@ func ReadBatch(body []byte, most int64) (Batch, error) {
 		}
 		out.Seals = append(out.Seals, signed)
 	}
-	// Only the log of a run is taken yet. Every other schema, and the installation log, is for a later version.
-	if out.RecordSchema != record.Schema || !record.IsRunID(out.Stream) {
+	// The log of a run and the installation log are taken. Every other schema is for a later version.
+	switch {
+	case out.RecordSchema == record.Schema && record.IsRunID(out.Stream):
+	case out.RecordSchema == installSchema && out.Stream == record.StreamInstall:
+		bodies := make([][]byte, len(out.Records))
+		for i, line := range out.Records {
+			body, err := entryBody(line, out.First+int64(i))
+			if err != nil {
+				return Batch{}, err
+			}
+			bodies[i] = body
+		}
+		out.Records = bodies
+	default:
 		return Batch{}, refusal(reasonSchema, 0)
 	}
 	return out, nil

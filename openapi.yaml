@@ -101,6 +101,7 @@ paths:
                         hash: { type: string, description: "of the record seq" }
                         block: { type: integer, description: "the block that holds it" }
                         waiting: { type: integer, description: "the sequence that the records reach that wait for a seal, by the names of their stretches, or 0 when none waits" }
+                        forked: { type: boolean, description: "true for a stream that showed a second history: it takes nothing more, and seq is 0" }
                   ledger:
                     type: object
                     required: [n, hash]
@@ -111,7 +112,7 @@ paths:
   /vor/v1/ingest/batches:
     post:
       operationId: sendBatch
-      summary: Post one stretch of one run, and get a signed receipt for what a seal covers (vor.send; the owner of the sender only).
+      summary: Post one stretch of one run or of an installation log, and get a signed receipt for what a seal covers (vor.send; the owner of the sender only).
       description: >-
         A record counts as held only when a receipt names it: after any other answer the sender keeps the record and
         sends it again. The body is read as bytes and never repaired. Line 1 is the header. Then come `records` lines,
@@ -126,13 +127,25 @@ paths:
         for one stream (vor.ingest.max_waiting_mb, 256 MiB, and 900 stretches) and for one sender
         (vor.ingest.max_waiting_sender_mb, 1,024 MiB, and 4,096 stretches); over it: 413 batch_too_large with
         details.reason waiting.
+        A batch may begin at or below the held head. Each such record is held against the index: the same record is
+        counted in repeated, and a batch of nothing but repeats gets the receipt of the block of the head of the stream.
+        A record that differs from the held one under a valid seal is a fork: 409 stream_fork with details.seq, the
+        first place that differs, and details.held, the hash that is held there. The stream takes nothing more and
+        answers 409 stream_fork each time; the other streams of the sender go on. Without a seal that covers the place
+        the answer is 422 batch_refused with the reason link or hash. stream_fork, batch_refused and sender_retired are
+        final: the sender stops sending that stream.
+        The installation log of a device is the stream install with the record_schema aviary-install/v1. Each of its
+        record lines is {"schema":"aviary-install/v1","id","kind","ts","body":"<base64>","hash","prev_hash","run_id"},
+        and first is the id of the first line. A line that is not what its body says is 422 batch_refused with the
+        reason envelope.
         422 batch_refused has details.reason (form, envelope, hash, link, schema, seal) and details.seq, and means that
         nothing of the batch is held. 409 stream_gap has details.have: seq and hash of the held head, and waiting, how
         far the waiting records reach (0 when none waits). Send from the record after the held head.
         409 sender_pending and 409 sender_retired tell the state of the sender. Another caller's sender is 404
-        sender_not_found. 503 store_unavailable has Retry-After and details.store; a batch that begins at or below the
-        held head gets it too in this version. 503 key_service_unavailable: the key service is away. No
-        Idempotency-Key is taken: the same batch sent again after a receipt is answered as one that begins below the head.
+        sender_not_found. 503 store_unavailable has Retry-After and details.store; the store is index when the
+        index cannot say what is held below the head, and nothing is counted as repeated then. 503
+        key_service_unavailable: the key service is away. No Idempotency-Key is taken: the same batch sent again after a
+        receipt is answered with that receipt.
       requestBody:
         required: true
         content:
@@ -140,13 +153,15 @@ paths:
             schema:
               type: string
               description: >-
-                Line 1: {"schema":"vor-batch/v1","device_id","stream","record_schema":"aviary-event/v1","first","records","seals","known"}.
+                Line 1: {"schema":"vor-batch/v1","device_id","stream","record_schema","first","records","seals","known"}.
+                record_schema is aviary-event/v1 for a run and aviary-install/v1 for the stream install.
                 records and seals count the lines that follow. known is optional and not read by this version.
       responses:
         "200":
           description: >-
             The batch is taken. held is the held head of the stream now. receipt is the signed header of the block with
-            the entries of the batch; it is absent when every record of the batch waits.
+            the entries of the batch, or for a batch of nothing but repeats that of the block of the head; it is absent
+            when a record of the batch waits and none is new.
           content:
             application/json:
               schema:
@@ -155,7 +170,7 @@ paths:
                 properties:
                   stream: { type: string }
                   accepted: { type: integer, description: "records of this batch that the receipt covers" }
-                  repeated: { type: integer, description: "always 0 in this version" }
+                  repeated: { type: integer, description: "records of this batch that were held already" }
                   waiting: { type: integer, description: "records of this batch that wait for a seal" }
                   held:
                     type: object
@@ -246,7 +261,7 @@ components:
         id: { $ref: "#/components/schemas/SenderID" }
         device_id: { type: string, format: uuid }
         sort: { type: string, enum: [device, core, service, collector] }
-        state: { type: string, enum: [pending, active, retired] }
+        state: { type: string, enum: [pending, active, forked, retired], description: "forked: a stream of the sender showed a second history; its other streams go on" }
         class: { type: string, description: "the retention class, from the approval on" }
         previous: { $ref: "#/components/schemas/SenderID" }
         key_ids: { type: array, items: { type: string }, description: "the key of ecdsa-p384-sha384 first, then that of ml-dsa-87" }

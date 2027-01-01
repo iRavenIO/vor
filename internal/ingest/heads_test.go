@@ -523,6 +523,14 @@ func following(t *testing.T) (*world, *copyOf) {
 	return w, c
 }
 
+func (p *pointer) Held(context.Context, string, string, int64, int64) (map[int64][16]byte, int64, error) {
+	return nil, 0, errors.New("not asked in these tests")
+}
+
+func (p *pointer) Covering(context.Context, string, string, int64) (int64, string, bool, error) {
+	return 0, "", false, errors.New("not asked in these tests")
+}
+
 // blockWith gives the number of the block that holds the segment of a stream which begins at first.
 func blockWith(t *testing.T, c *copyOf, stream string, first int64) int64 {
 	t.Helper()
