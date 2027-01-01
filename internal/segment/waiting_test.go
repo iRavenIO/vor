@@ -172,3 +172,40 @@ func TestRemoveStream(t *testing.T) {
 	require.Contains(t, w.objects.objects, held.Object)
 	require.ErrorIs(t, k.RemoveStream(ctx, Stream{Owner: one.Owner, Device: one.Device, ID: "../x"}), ErrRefused)
 }
+
+func TestBeyond_ASegmentAboveAPlace(t *testing.T) {
+	w := timed()
+	k := w.store()
+	ctx := t.Context()
+	is := func(s Stream, seq int64) bool {
+		t.Helper()
+		beyond, err := k.Beyond(ctx, s, seq)
+		require.NoError(t, err)
+		return beyond
+	}
+	require.False(t, is(one, 0))
+
+	_, err := k.Write(ctx, Held, one, start, content(1, "a", "b"))
+	require.NoError(t, err)
+	_, err = k.Write(ctx, Held, one, start, content(3, "c", "d", "e"))
+	require.NoError(t, err)
+	// Neither a waiting segment, nor one of another stream, nor the key of the stream is a held segment above the place.
+	_, err = k.Write(ctx, Waiting, one, start, content(6, "f"))
+	require.NoError(t, err)
+	_, err = k.Write(ctx, Held, two, start, content(9, "g"))
+	require.NoError(t, err)
+
+	for seq, want := range map[int64]bool{0: true, 1: true, 2: true, 3: false, 4: false, 5: false, 6: false, 1 << 40: false} {
+		require.Equal(t, want, is(one, seq), seq)
+	}
+	require.True(t, is(two, 8))
+	require.False(t, is(two, 9))
+
+	_, err = k.Beyond(ctx, Stream{Device: "../other", ID: one.ID}, 1)
+	require.ErrorIs(t, err, ErrRefused)
+	_, err = k.Beyond(ctx, one, -1)
+	require.ErrorIs(t, err, ErrRefused)
+	w.objects.down = true
+	_, err = k.Beyond(ctx, one, 1)
+	require.ErrorIs(t, err, ErrUnavailable)
+}

@@ -23,9 +23,9 @@ func main() {
 	case command == "version":
 		fmt.Println(version.Release)
 		return
-	case command == app.Migrate || slices.Contains(app.Services, command):
+	case command == app.Migrate || command == app.Reindex || slices.Contains(app.Services, command):
 	default:
-		fmt.Fprintln(os.Stderr, "usage: vor ingest|query|migrate|version")
+		fmt.Fprintln(os.Stderr, "usage: vor ingest|query|migrate|reindex|version")
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)

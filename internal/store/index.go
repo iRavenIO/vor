@@ -1,0 +1,228 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
+
+	"github.com/iRavenIO/odin/pkg/instance"
+	"github.com/iRavenIO/vor/internal/domain"
+)
+
+// Trace is a connection to the trace store. *ch.Conn is one.
+type Trace interface {
+	Exec(ctx context.Context, query string, args ...any) error
+	Query(ctx context.Context, query string, args ...any) (driver.Rows, error)
+	Insert(ctx context.Context, table string, rows [][]any) error
+}
+
+// Index is the index of one ledger in ClickHouse: four tables that replace a row with the same key.
+type Index struct {
+	// Conn gives the connection to the store that is set now. domain.ErrNoIndex: there is none.
+	Conn   func(ctx context.Context) (Trace, error)
+	In     instance.Name
+	Tenant string
+}
+
+// IndexTables are the tables of the index, in the order in which a block is written.
+var IndexTables = []string{"records", "segments", "streams", "ledger"}
+
+// atOnce is how many rows one insert carries.
+const atOnce = 20000
+
+func (x *Index) table(name string) string { return x.In.Database("vor") + "." + name }
+
+func (x *Index) sql(text string) string {
+	return strings.ReplaceAll(text, "{vor}", x.In.Database("vor"))
+}
+
+func micros(at int64) time.Time { return time.UnixMicro(at).UTC() }
+
+func insert(ctx context.Context, conn Trace, table string, rows [][]any) error {
+	for len(rows) > 0 {
+		n := min(len(rows), atOnce)
+		if err := conn.Insert(ctx, table, rows[:n]); err != nil {
+			return err
+		}
+		rows = rows[n:]
+	}
+	return nil
+}
+
+// one reads the single row of a statement into the targets.
+func one(ctx context.Context, conn Trace, query string, args []any, into ...any) (found bool, err error) {
+	rows, err := conn.Query(ctx, query, args...)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = rows.Close() }()
+	if rows.Next() {
+		if err := rows.Scan(into...); err != nil {
+			return false, err
+		}
+		found = true
+	}
+	return found, rows.Err()
+}
+
+// Reached gives the highest block that is wholly indexed, or 0.
+func (x *Index) Reached(ctx context.Context) (int64, error) {
+	conn, err := x.Conn(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var n uint64
+	_, err = one(ctx, conn, x.sql("SELECT max(n) FROM {vor}.ledger WHERE tenant = ?"), []any{x.Tenant}, &n)
+	return int64(n), err
+}
+
+// Write puts a block into the index: its records, its segments, the streams that it touched, and last its entries, in
+// one insert. Until that insert the block does not count as indexed, and writing it again changes nothing.
+func (x *Index) Write(ctx context.Context, b domain.IndexedBlock) error {
+	conn, err := x.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	at := micros(b.At)
+	var rows [][]any
+	for _, r := range b.Records {
+		rows = append(rows, []any{x.Tenant, r.Sender, r.Stream, uint64(r.Seq), string(r.Hash16[:]), micros(r.Ts), r.Kind, r.Origin,
+			r.Outcome, at, uint64(b.N)})
+	}
+	if err := insert(ctx, conn, x.table("records"), rows); err != nil {
+		return err
+	}
+	rows = nil
+	type stream struct{ sender, id string }
+	var touched []stream
+	for _, s := range b.Segments {
+		ahead := uint8(0)
+		if s.Ahead {
+			ahead = 1
+		}
+		rows = append(rows, []any{x.Tenant, s.Sender, s.Stream, uint64(s.First), uint64(s.Last), s.Head, s.Object, s.ObjectHash,
+			s.PlainHash, s.Key, uint64(s.SealSeq), s.SealTs, ahead, s.Class, uint64(b.N)})
+		if one := (stream{s.Sender, s.Stream}); !contains(touched, one) {
+			touched = append(touched, one)
+		}
+	}
+	if err := insert(ctx, conn, x.table("segments"), rows); err != nil {
+		return err
+	}
+	// A stream's row is counted anew from the rows of its segments and records, so that a second time gives the same.
+	rows = nil
+	for _, s := range touched {
+		var last, count uint64
+		if _, err := one(ctx, conn, x.sql("SELECT max(last), sum(last - first + 1) FROM {vor}.segments FINAL "+
+			"WHERE tenant = ? AND sender = ? AND stream = ?"), []any{x.Tenant, s.sender, s.id}, &last, &count); err != nil {
+			return err
+		}
+		var first, newest time.Time
+		if _, err := one(ctx, conn, x.sql("SELECT minIf(ts, ts > toDateTime64(0, 6, 'UTC')), max(ts) FROM {vor}.records FINAL "+
+			"WHERE tenant = ? AND sender = ? AND stream = ?"), []any{x.Tenant, s.sender, s.id}, &first, &newest); err != nil {
+			return err
+		}
+		rows = append(rows, []any{x.Tenant, s.sender, s.id, first.UTC(), newest.UTC(), last, count, domain.StreamOpen})
+	}
+	if err := insert(ctx, conn, x.table("streams"), rows); err != nil {
+		return err
+	}
+	rows = nil
+	for _, e := range b.Entries {
+		rows = append(rows, []any{x.Tenant, uint64(b.N), uint32(e.I), at, e.Kind, e.Sender, e.Stream})
+	}
+	return insert(ctx, conn, x.table("ledger"), rows)
+}
+
+func contains[T comparable](all []T, one T) bool {
+	for _, is := range all {
+		if is == one {
+			return true
+		}
+	}
+	return false
+}
+
+// Newest gives the newest block with an entry that names a stream, as far as the index knows, and how far the index has
+// reached. It is the block of the newest segment, or a later block with an entry of another kind for the stream.
+func (x *Index) Newest(ctx context.Context, device, stream string) (block, reached int64, found bool, err error) {
+	conn, err := x.Conn(ctx)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	if reached, err = x.Reached(ctx); err != nil {
+		return 0, 0, false, err
+	}
+	var n, later uint64
+	found, err = one(ctx, conn, x.sql("SELECT block FROM {vor}.segments FINAL WHERE tenant = ? AND sender = ? AND stream = ? "+
+		"ORDER BY first DESC LIMIT 1"), []any{x.Tenant, device, stream}, &n)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	if _, err = one(ctx, conn, x.sql("SELECT max(n) FROM {vor}.ledger FINAL WHERE tenant = ? AND n > ? AND sender = ? AND stream = ?"),
+		[]any{x.Tenant, n, device, stream}, &later); err != nil {
+		return 0, 0, false, err
+	}
+	return int64(max(n, later)), reached, found || later > 0, nil
+}
+
+// Empty removes every row of this ledger from the four tables, and answers when they are gone.
+func (x *Index) Empty(ctx context.Context) error {
+	conn, err := x.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	// The entries go first: with them gone the index has reached nothing, whatever else is still there.
+	for _, table := range []string{"ledger", "streams", "segments", "records"} {
+		if err := conn.Exec(ctx, x.sql("ALTER TABLE {vor}."+table+" DELETE WHERE tenant = ? SETTINGS mutations_sync = 2"), x.Tenant); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// dumps are the statements that give a table as text, one line for a row, in the order of its key. A time is given in
+// microseconds and the hash in hex, so that two dumps can be compared as they are.
+var dumps = map[string]string{
+	"records": "SELECT concat(sender, ' ', stream, ' ', toString(seq), ' ', hex(hash16), ' ', toString(toUnixTimestamp64Micro(ts)), ' ', " +
+		"kind, ' ', origin, ' ', outcome, ' ', toString(toUnixTimestamp64Micro(received_at)), ' ', toString(block)) " +
+		"FROM {vor}.records FINAL WHERE tenant = ? ORDER BY sender, stream, seq",
+	"segments": "SELECT concat(sender, ' ', stream, ' ', toString(first), ' ', toString(last), ' ', head, ' ', object, ' ', object_hash, ' ', " +
+		"plain_hash, ' ', key, ' ', toString(seal_seq), ' ', toString(seal_ts), ' ', toString(ahead), ' ', class, ' ', toString(block)) " +
+		"FROM {vor}.segments FINAL WHERE tenant = ? ORDER BY sender, stream, first",
+	"streams": "SELECT concat(sender, ' ', stream, ' ', toString(toUnixTimestamp64Micro(first_ts)), ' ', " +
+		"toString(toUnixTimestamp64Micro(last_ts)), ' ', toString(last_seq), ' ', toString(records), ' ', state) " +
+		"FROM {vor}.streams FINAL WHERE tenant = ? ORDER BY sender, stream",
+	"ledger": "SELECT concat(toString(n), ' ', toString(i), ' ', toString(toUnixTimestamp64Micro(at)), ' ', kind, ' ', sender, ' ', stream) " +
+		"FROM {vor}.ledger FINAL WHERE tenant = ? ORDER BY n, i",
+}
+
+// Dump gives every row of a table of this ledger as text. It is for comparing the index with itself, before and after it
+// is built again.
+func (x *Index) Dump(ctx context.Context, table string) ([]string, error) {
+	query, ok := dumps[table]
+	if !ok {
+		return nil, errors.New("store: not a table of the index")
+	}
+	conn, err := x.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := conn.Query(ctx, x.sql(query), x.Tenant)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			return nil, err
+		}
+		out = append(out, line)
+	}
+	return out, rows.Err()
+}

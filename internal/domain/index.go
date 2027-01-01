@@ -1,0 +1,47 @@
+package domain
+
+import "errors"
+
+// ErrNoIndex says that no trace store is set, so there is no index. Vör works without one.
+var ErrNoIndex = errors.New("vor: there is no index")
+
+// IndexedRecord is what the index holds of one record: where it stands, and members from closed lists. Never content.
+type IndexedRecord struct {
+	Sender, Stream string
+	Seq            int64
+	// Hash16 is the first 16 bytes of the record's hash.
+	Hash16 [16]byte
+	// Ts is the time that the record says, in microseconds, or 0 for a record that says none.
+	Ts                    int64
+	Kind, Origin, Outcome string
+}
+
+// IndexedSegment is what the index holds of one entry of the kind segment.
+type IndexedSegment struct {
+	Sender, Stream                      string
+	First, Last                         int64
+	Head, Object, ObjectHash, PlainHash string
+	Key                                 string
+	SealSeq, SealTs                     int64
+	Ahead                               bool
+	Class                               string
+}
+
+// IndexedEntry is what the index holds of any entry.
+type IndexedEntry struct {
+	// I is the place of the entry in its block, from 0.
+	I                    int
+	Kind, Sender, Stream string
+}
+
+// IndexedBlock is everything that the index holds of one block.
+type IndexedBlock struct {
+	// N is the number of the block, and At its time in microseconds.
+	N, At    int64
+	Records  []IndexedRecord
+	Segments []IndexedSegment
+	Entries  []IndexedEntry
+}
+
+// StreamOpen is the state of a stream that can still take records.
+const StreamOpen = "open"

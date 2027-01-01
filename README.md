@@ -39,7 +39,8 @@ bin/vor query
 |---|---|
 | `ingest` | The one writer. It holds the receipt keys and is ready only when it can open them |
 | `query` | Reads only. `GET /vor/v1/keys` gives the public receipt keys to anybody |
-| `migrate` | Makes the tables, the stream of the queue and the first receipt keys. A second run changes nothing |
+| `migrate` | Makes the tables, the stream of the queue, the first receipt keys and, when a trace store is set, the tables of the index. A second run changes nothing |
+| `reindex` | Empties the index and builds it again from the first block. Run it by hand |
 | `version` | Prints the release |
 
 A service answers on `ODIN_HTTP_ADDR` (`:8080`), and on `ODIN_INTERNAL_ADDR` (`:8081`) with `/healthz`, `/readyz` and `/metrics`. It is ready when Odin's settings service has published the settings of Vör. `ingest` is ready only while its object store has passed its check, too; when it has not, the log says `object_store.not_ready` with the area in `code`, the code of the store in `error_kind` and its answer in `status`.
@@ -158,6 +159,27 @@ The entry names the sender, the stream, `first`, `last`, the `head`, the object 
 When a store is away the answer is `503 store_unavailable` with `Retry-After`, or `503 key_service_unavailable`. After 5 minutes of it `vor.ingest.refusing` is raised, and the next held batch ends it. This version does not take a stretch that begins at or below the held head: it answers `503 store_unavailable` with `details.store` `repeats`.
 
 Two copies can take the same stretch at once. The ledger enters one. The object of the other stays in the store, and no entry names it. The same is so for a segment that was written anew when its waiting stretch was removed in that moment: the gauge `vor_segments_orphaned_total` counts these, and 100 of one day raise `vor.segments.orphaned`.
+
+## The index
+
+Lists and searches need an index. The truth stays in the object store: the index is built from the ledger and the segments, and it can be thrown away and built again. Nothing decides from the index whether an object may be removed.
+
+The index lives in the trace store of the installation (ClickHouse), in the database of Vör. Without a trace store there is no index, and Vör takes batches all the same. It has four tables, and each replaces a row with the same key, so indexing a block twice has the effect of once.
+
+| Table | What a row is |
+|---|---|
+| `records` | A record: sender, stream, sequence, the first 16 bytes of its hash, its time, kind, origin and outcome, and the block that holds its segment |
+| `segments` | An entry `segment` with its members, and its block |
+| `streams` | A stream: first and last time, last sequence, count of records, state |
+| `ledger` | An entry of any kind: block, place in the block, time, kind, sender, stream |
+
+From a record the index takes the time and three words of closed lists. A value that is no such word is left out, so no column holds content. A record of another schema is indexed by its sequence and its hash alone.
+
+`ingest` indexes the blocks in order: when the command `odin.cmd.vor.index` says that a block was written, and each minute without being asked. The entries of a block are written last, so the highest block in `ledger` is the highest block that is wholly indexed. When the index stays behind for five minutes, the alert `vor.index.behind` is raised; it ends when the index has caught up. A segment that cannot be opened, because its key was destroyed or its object is gone, is indexed without its records, and `vor_index_segments_unread_total` counts it.
+
+For the head of a stream that is neither in memory nor in the cache, the index points to the newest block with an entry that names the stream. The head itself is read from that block of the ledger, and it counts only when the object store holds no newer segment of the stream. Otherwise the ledger is read, as without an index.
+
+`vor reindex` empties the four tables and builds them again from block 1. Every table is then what it was.
 
 ## The settings in the ledger
 

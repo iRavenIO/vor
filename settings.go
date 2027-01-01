@@ -9,7 +9,7 @@ import (
 
 // Migrations is here because an embedded folder must lie below the file that embeds it.
 //
-//go:embed migrations/*.sql
+//go:embed migrations/*.sql migrations/clickhouse/*.sql
 var Migrations embed.FS
 
 // Settings declares the settings of Vör.

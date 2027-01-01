@@ -39,6 +39,7 @@ type Segments interface {
 	ReadWaiting(ctx context.Context, s segment.Stream, w segment.Waited) (segment.Content, error)
 	Remove(ctx context.Context, object string) error
 	RemoveOld(ctx context.Context, before time.Time) (int, error)
+	Beyond(ctx context.Context, s segment.Stream, seq int64) (bool, error)
 }
 
 // Appender takes the entry of a segment. *ledger.Ledger is one.

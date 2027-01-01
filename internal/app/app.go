@@ -33,6 +33,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/settings"
 	"github.com/iRavenIO/odin/pkg/version"
 	root "github.com/iRavenIO/vor"
+	"github.com/iRavenIO/vor/internal/index"
 	ingestion "github.com/iRavenIO/vor/internal/ingest"
 	"github.com/iRavenIO/vor/internal/store"
 )
@@ -41,6 +42,8 @@ const (
 	product = "vor"
 	// Migrate is the command that brings the tables up to date.
 	Migrate = "migrate"
+	// Reindex empties the index and builds it again from the ledger.
+	Reindex = "reindex"
 
 	ingest = "ingest"
 	query  = "query"
@@ -136,6 +139,9 @@ type program struct {
 	objects atomic.Pointer[areas]
 	// senders does the acts on senders, in the ingest service, once the ledger is followed.
 	senders atomic.Pointer[ingestion.Service]
+	indexer atomic.Pointer[index.Indexer]
+	// written takes the number of each new block that this copy sees, for the indexer.
+	written chan int64
 }
 
 // open makes the connections. The caller closes the program also when open fails.
@@ -192,8 +198,11 @@ func Run(ctx context.Context, command string) error {
 	if err := version.CheckStart(state.Version, state.UpgradingTo); err != nil {
 		return fmt.Errorf("%w: %w", ErrRefused, err)
 	}
-	if command == Migrate {
+	switch command {
+	case Migrate:
 		return p.migrate(ctx)
+	case Reindex:
+		return p.reindex(ctx)
 	}
 	return p.serve(ctx)
 }
@@ -208,7 +217,26 @@ func (p *program) migrate(ctx context.Context) error {
 	if err := p.queue.EnsureStreams(ctx, product); err != nil {
 		return err
 	}
-	return p.firstKeys(ctx)
+	if err := p.firstKeys(ctx); err != nil {
+		return err
+	}
+	// The tables of the index. Without a trace store there is no index, and Vör works without one.
+	background, stop := context.WithCancel(ctx)
+	defer stop()
+	trace := migrate.NewTraceStore(p.name, product, p.files, p.settings, p.cache, p.db)
+	if err := p.settings.Start(background, p.cache, p.queue); err != nil {
+		return err
+	}
+	applied, err = trace.Apply(ctx)
+	if errors.Is(err, migrate.ErrNoTraceStore) {
+		logx.Event(ctx, "trace_store.not_set")
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("the tables of the index are not all made yet. Each step can be sent twice, so run again: vor migrate: %w", err)
+	}
+	logx.Event(ctx, "migrate.clickhouse", logx.Count(len(applied)))
+	return nil
 }
 
 // tablesReady tells whether the migrations are applied and rqlite answers.
@@ -289,6 +317,12 @@ func (p *program) serve(ctx context.Context) error {
 	metrics.Gauge("vor_segments_orphaned_total", func() float64 {
 		if s := p.senders.Load(); s != nil {
 			return s.Orphans()
+		}
+		return 0
+	})
+	metrics.Gauge("vor_index_segments_unread_total", func() float64 {
+		if x := p.indexer.Load(); x != nil {
+			return x.Unread()
 		}
 		return 0
 	})

@@ -60,7 +60,9 @@ func prepare(t *testing.T) *setup {
 	if found := s.read(t, tablesOfVor); len(found) != 0 {
 		t.Skipf("NOT RUN: the stack already holds %d tables of Vör", len(found))
 	}
+	traced := stack.ClickHouse("default")
 	t.Cleanup(func() {
+		require.NoError(t, traced.Exec(ctx, "DROP DATABASE IF EXISTS "+stack.Name().Database(product)+" SYNC"))
 		var drop []rq.Stmt
 		for _, name := range s.read(t, tablesOfVor) {
 			drop = append(drop, rq.Stmt{SQL: "DROP TABLE " + name})
@@ -100,10 +102,14 @@ func (s *setup) values(t *testing.T) map[string]any {
 		"bucket": "DEV_OBJECT_STORE_BUCKET", "access_key": "DEV_OBJECT_STORE_ACCESS_KEY"} {
 		out[objectStore+name] = value(s.stack.Var(from))
 	}
-	const secret = objectStore + "secret_key"
-	sealed, err := seal.Seal(context.Background(), "odin-vor-settings", []byte(s.stack.Var("DEV_OBJECT_STORE_SECRET_KEY")), "settings/"+secret)
-	require.NoError(t, err)
-	out[secret] = value(map[string]string{"sealed": sealed})
+	for name, from := range map[string]string{objectStore + "secret_key": "DEV_OBJECT_STORE_SECRET_KEY", traceStore + "password": "DEV_TRACE_STORE_PASSWORD"} {
+		sealed, err := seal.Seal(context.Background(), "odin-vor-settings", []byte(s.stack.Var(from)), "settings/"+name)
+		require.NoError(t, err)
+		out[name] = value(map[string]string{"sealed": sealed})
+	}
+	// The trace store holds the index.
+	out[traceStore+"endpoint"], out[traceStore+"user"] = value(s.stack.Var("DEV_TRACE_STORE_NATIVE")), value(s.stack.Var("DEV_TRACE_STORE_USER"))
+	out[traceStore+"secure"] = value(false)
 	return out
 }
 
