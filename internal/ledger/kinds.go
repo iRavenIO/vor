@@ -203,3 +203,28 @@ var kinds = map[string]object{
 // reserved are the kinds that have a meaning in the form and that this version does not write yet.
 var reserved = []string{"retention", "hold", "release", "clock", "timestamp", "access", "review", "alert", "setting",
 	"writer", "copy", "witness", "tree", "renewal", "repaired"}
+
+// numbers has the number of the form of each kind, as forms.txt lists it.
+var numbers = map[string]int{kindEpoch: 1, kindIdle: 1, KindPerson: 1, KindSender: 1, KindSegment: 1}
+
+// written are the kinds that this version writes.
+var written = []string{kindEpoch, kindIdle, KindPerson, KindSender, KindSegment}
+
+// Forms gives every kind of entry that this version knows, as the name of its line in forms.txt, with its number. A kind
+// without a number has 0, which no line can say.
+func Forms() map[string]int {
+	out := map[string]int{}
+	for kind := range kinds {
+		out["entry."+kind] = numbers[kind]
+	}
+	return out
+}
+
+// Writes gives the names of the kinds that this version writes, as writes.txt lists them.
+func Writes() []string {
+	out := make([]string, 0, len(written))
+	for _, kind := range written {
+		out = append(out, "entry."+kind)
+	}
+	return out
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -118,4 +119,9 @@ func FuzzReadBatch(f *testing.F) {
 			}
 		}
 	})
+}
+
+// The number of the form of a batch is what its schema ends with.
+func TestBatchForm_Number(t *testing.T) {
+	require.Equal(t, "vor-batch/v"+strconv.Itoa(BatchForm), batchSchema)
 }

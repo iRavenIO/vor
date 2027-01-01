@@ -36,6 +36,8 @@ const (
 	folder   = "who/"
 	prefix   = "vp"
 	saltSize = 32
+	// OpeningForm is the number of the form of an opening in forms.txt.
+	OpeningForm = 1
 	// commitPart is how much of the commitment is in the name of an opening.
 	commitPart = 16
 	hashPrefix = "sha384:"

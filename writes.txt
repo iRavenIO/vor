@@ -1,0 +1,5 @@
+entry.epoch
+entry.idle
+entry.person
+entry.segment
+entry.sender

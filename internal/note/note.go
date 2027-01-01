@@ -23,6 +23,8 @@ const (
 	MaxText = 2000
 
 	saltSize = 32
+	// Form is the number of the form of a note in forms.txt.
+	Form = 1
 )
 
 // ErrText says that a text cannot be kept: it is empty, too long, or no text.
