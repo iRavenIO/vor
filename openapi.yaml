@@ -7,6 +7,7 @@ info:
 paths:
   /vor/v1/keys:
     get:
+      operationId: listKeys
       summary: The public keys with which Vör signs its receipts, of every epoch, the oldest first (no permission).
       description: "A convenience. Whoever checks a receipt takes the key ids from the owner of the installation by another way."
       responses:
@@ -18,6 +19,7 @@ paths:
         "default": { $ref: "#/components/responses/Error" }
   /vor/v1/ingest/challenges:
     post:
+      operationId: createChallenge
       summary: A nonce for one key statement of the caller (vor.send; every signed-in user).
       responses:
         "200":
@@ -34,6 +36,7 @@ paths:
         "default": { $ref: "#/components/responses/Error" }
   /vor/v1/ingest/senders:
     post:
+      operationId: createSender
       summary: Enrols a sender (vor.send; every signed-in user). Six in an hour for each caller.
       description: "The same statement again, or a new one of the same owner with the same keys, answers the same sender. Errors: 422 statement_refused, 409 sender_exists, 503 ledger_behind."
       requestBody:
@@ -53,6 +56,7 @@ paths:
         "default": { $ref: "#/components/responses/Error" }
   /vor/v1/ingest/senders/{device_id}:
     get:
+      operationId: getSender
       summary: A sender of the caller (vor.send; every signed-in user).
       description: "Another caller gets 404 sender_not_found."
       parameters:
@@ -62,6 +66,7 @@ paths:
         "default": { $ref: "#/components/responses/Error" }
   /vor/v1/ingest/senders/{device_id}/heads:
     post:
+      operationId: listHeads
       summary: Where streams of a sender of the caller stand (vor.send; every signed-in user).
       description: "seq is 0 for a stream of which nothing is held. After a start the older blocks may have to be read first: 503 store_unavailable then, and the same request later. Another caller gets 404 sender_not_found."
       parameters:
@@ -105,6 +110,7 @@ paths:
         "default": { $ref: "#/components/responses/Error" }
   /vor/v1/acts/senders/{id}/approve:
     post:
+      operationId: approveSender
       summary: Lets a sender send, and links an older sender to it (vor.senders.write).
       description: "Takes Idempotency-Key. A sender that is approved already is only linked. Errors: 404 sender_not_found, 409 sender_retired, 409 version_conflict for another class or another link."
       parameters:
@@ -124,6 +130,7 @@ paths:
         "default": { $ref: "#/components/responses/Error" }
   /vor/v1/acts/senders/{id}/retire:
     post:
+      operationId: retireSender
       summary: Ends a sender for good (vor.senders.write).
       description: "Takes Idempotency-Key. The ledger holds the hash of the reason, never its text. Errors: 404 sender_not_found."
       parameters:
