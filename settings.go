@@ -12,6 +12,12 @@ import (
 //go:embed migrations/*.sql migrations/clickhouse/*.sql
 var Migrations embed.FS
 
+// serviceKey is the name of the setting that holds Vör's key for Heimdall.
+const serviceKey = "vor.heimdall.service_key"
+
+// ServiceKey is the name of the setting that holds Vör's key for Heimdall.
+func ServiceKey() string { return serviceKey }
+
 // Settings declares the settings of Vör.
 func Settings() *settings.Set {
 	number := func(name string, def int, low, high float64) settings.Def {
@@ -39,6 +45,9 @@ func Settings() *settings.Set {
 		// The bucket of what is written once. Empty is the bucket of the installation. Another bucket is another ledger, so
 		// this is the owner's.
 		{Name: "vor.store.sealed_bucket", Type: "text", Default: "", WriteRole: "owner"},
+		// The key with which Vör asks Heimdall for the name of a person or a key, when it makes an opening. Without it an
+		// opening has no name.
+		{Name: serviceKey, Type: "secret", WriteRole: "owner"},
 	}).
 		// The ledger lives in the object store, its index in the trace store.
 		Needs("object_store", "trace_store")
