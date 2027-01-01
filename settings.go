@@ -17,6 +17,10 @@ func Settings() *settings.Set {
 	number := func(name string, def int, low, high float64) settings.Def {
 		return settings.Def{Name: name, Type: "number", Default: def, Min: &low, Max: &high, WriteRole: "admin"}
 	}
+	owners := func(d settings.Def) settings.Def {
+		d.WriteRole = "owner"
+		return d
+	}
 	return settings.Declare("vor", []settings.Def{
 		{Name: "vor.senders.auto_approve", Type: "bool", Default: false, WriteRole: "admin"},
 		number("vor.senders.silent_days", 14, 1, 365),
@@ -25,7 +29,9 @@ func Settings() *settings.Set {
 		number("vor.ingest.max_waiting_sender_mb", 1024, 64, 16384),
 		number("vor.ledger.block_ms", 1000, 200, 10000),
 		number("vor.check.hours", 24, 1, 168),
-		number("vor.backup.keep_days", 35, 1, 3650),
+		// How long copies are kept decides how long deleted content can come back, so it is the owner's. Each change of it is
+		// an entry of the ledger.
+		owners(number("vor.backup.keep_days", 35, 1, 3650)),
 		number("vor.export.keep_hours", 24, 1, 168),
 		// The bucket of what is written once. Empty is the bucket of the installation. Another bucket is another ledger, so
 		// this is the owner's.

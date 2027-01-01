@@ -195,7 +195,7 @@ func TestIngest_TwoBuckets(t *testing.T) {
 	require.Empty(t, everything(t, c, north), "a look leaves nothing behind")
 	require.Empty(t, everything(t, c, south))
 
-	l, err := p.newLedger(both.of(sealed), p.newRegistry(both.of(sealed)))
+	l, err := p.newLedger(both.of(sealed), p.newRegistry(both.of(sealed)), p.newEntered())
 	require.NoError(t, err)
 	running.Go(func() { l.Run(ctx) })
 	_, err = p.newPersons(both, l).Append(ctx, []persons.Person{anna}, func([]string) ([]record.Value, error) { return nil, nil })

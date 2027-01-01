@@ -198,17 +198,27 @@ var kinds = map[string]object{
 		// It is left out for the class default, and no other can be made yet.
 		"class": {form: words{"default"}, optional: true},
 	},
+	KindSetting: {
+		"kind": {form: words{KindSetting}},
+		"name": {form: words(Settings)},
+		"old":  {form: whole{}},
+		"new":  {form: whole{}},
+		"by":   {form: actor},
+	},
 }
 
+// Settings are the settings whose changes are entries. The list is closed: a name is a word of it, never a text.
+var Settings = []string{"vor.backup.keep_days"}
+
 // reserved are the kinds that have a meaning in the form and that this version does not write yet.
-var reserved = []string{"retention", "hold", "release", "clock", "timestamp", "access", "review", "alert", "setting",
+var reserved = []string{"retention", "hold", "release", "clock", "timestamp", "access", "review", "alert",
 	"writer", "copy", "witness", "tree", "renewal", "repaired"}
 
 // numbers has the number of the form of each kind, as forms.txt lists it.
-var numbers = map[string]int{kindEpoch: 1, kindIdle: 1, KindPerson: 1, KindSender: 1, KindSegment: 1}
+var numbers = map[string]int{kindEpoch: 1, kindIdle: 1, KindPerson: 1, KindSender: 1, KindSegment: 1, KindSetting: 1}
 
 // written are the kinds that this version writes.
-var written = []string{kindEpoch, kindIdle, KindPerson, KindSender, KindSegment}
+var written = []string{kindEpoch, kindIdle, KindPerson, KindSender, KindSegment, KindSetting}
 
 // Forms gives every kind of entry that this version knows, as the name of its line in forms.txt, with its number. A kind
 // without a number has 0, which no line can say.

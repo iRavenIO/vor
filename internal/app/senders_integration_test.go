@@ -106,6 +106,8 @@ type sendingCopy struct {
 	ledger   *ledger.Ledger
 	service  *ingestion.Service
 	objects  *held
+	settings *entered
+	people   *persons.Persons
 	url      string
 	stop     func()
 }
@@ -129,9 +131,10 @@ func (s *sending) copy(t *testing.T) *sendingCopy {
 	q, objects := s.stack.Queue(), s.stack.Blob(product)
 	rows := &store.Senders{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}}
 	reg := ingestion.NewRegistry(ingestion.RegistryOptions{Rows: rows, Chain: s.reader, Events: q, Alerts: s.alerts, Clock: clock.System{}})
+	set := newEntered(&store.Settings{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}}, func(string) int64 { return 35 })
 	l := ledger.New(ledger.Options{Reader: s.reader, Marks: &store.Marks{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}},
 		Alerts: s.alerts, Queue: q, Clock: clock.System{}, Epoch: keys.epoch, Signers: keys.signers, Tenant: s.stack.Tenant,
-		Origin: s.issuer.Base, Gather: func() time.Duration { return 10 * time.Millisecond }, Judge: reg.Judge, Seen: reg.Seen, Senders: reg.Senders})
+		Origin: s.issuer.Base, Gather: func() time.Duration { return 10 * time.Millisecond }, Judge: judgeBoth(reg, set), Seen: seeBoth(reg, set), Senders: reg.Senders})
 	who := persons.New(persons.Options{Objects: objects, Sealer: p.sealer, Rows: &store.Persons{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}},
 		Chain: s.reader, Ledger: l, Alerts: s.alerts, Clock: clock.System{}, Tenant: s.stack.Tenant})
 	service := &ingestion.Service{Registry: reg, Ledger: l, People: who, Labels: rows, Cache: s.stack.Cache(), Clock: clock.System{}, Origin: s.issuer.Base,
@@ -150,7 +153,7 @@ func (s *sending) copy(t *testing.T) *sendingCopy {
 	running.Go(func() { reg.ReadBack(ctx) })
 	stop := sync.OnceFunc(func() { server.Close(); cancel(); running.Wait() })
 	t.Cleanup(stop)
-	return &sendingCopy{sending: s, registry: reg, ledger: l, service: service, objects: store, url: server.URL, stop: stop}
+	return &sendingCopy{sending: s, registry: reg, ledger: l, service: service, objects: store, settings: set, people: who, url: server.URL, stop: stop}
 }
 
 // call sends a request and gives the status and the body.

@@ -54,6 +54,8 @@ const (
 	KindSender = "sender"
 	// KindSegment is the entry of a stretch of a stream that is held.
 	KindSegment = "segment"
+	// KindSetting is the entry of a change of a setting of the list Settings.
+	KindSetting = "setting"
 )
 
 // Key is the name of a block's object.

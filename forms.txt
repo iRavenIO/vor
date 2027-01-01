@@ -6,6 +6,7 @@ entry.idle 1
 entry.person 1
 entry.segment 1
 entry.sender 1
+entry.setting 1
 object.key 1
 object.note 1
 object.opening 1

@@ -147,6 +147,14 @@ When a store is away the answer is `503 store_unavailable` with `Retry-After`, o
 
 Two copies can take the same stretch at once. The ledger enters one. The object of the other stays in the store, and no entry names it: the gauge `vor_segments_orphaned_total` counts these, and 100 of one day raise `vor.segments.orphaned`.
 
+## The settings in the ledger
+
+`vor.backup.keep_days` says how long copies are kept, and so how long deleted content can come back. Only the owner changes it. Each change is an entry `setting` of the ledger with the name, the old and the new value, and `by`.
+
+`ingest` compares the value of the setting with the value that the ledger has: at its start, after each change and each minute. So a change that was made while no copy ran is entered too. The ledger takes an entry only when it begins at the value that the ledger has, so of several copies one enters a change. The table `vor_setting_entered` is a copy of the newest entry of each setting.
+
+`by` is the reference of a person when Odin told this copy who changed the setting. It is `{"kind":"system"}` for a change by a key, for a change that no copy heard of, and when two changes came so close together that only the last value was seen. No other setting gives an entry.
+
 ## The receipt keys
 
 Vör signs with two keys, ML-DSA-87 and ECDSA P-384. `migrate` makes them. The private parts are kept in the database, sealed by the key service under `odin-vor-receipt`, and `ingest` opens them into its memory. Each names its ledger, its epoch and its algorithm, and opens for nothing else. They are never in a file, a variable of the environment or a log. If the key service loses its key, they cannot be opened again.
