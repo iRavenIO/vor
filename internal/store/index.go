@@ -75,7 +75,7 @@ func (x *Index) Reached(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 	var n uint64
-	_, err = one(ctx, conn, x.sql("SELECT max(n) FROM {vor}.ledger WHERE tenant = ?"), []any{x.Tenant}, &n)
+	_, err = one(ctx, conn, x.sql("SELECT toUInt64(max(n)) FROM {vor}.ledger WHERE tenant = ?"), []any{x.Tenant}, &n)
 	return int64(n), err
 }
 
@@ -116,7 +116,7 @@ func (x *Index) Write(ctx context.Context, b domain.IndexedBlock) error {
 	rows = nil
 	for _, s := range touched {
 		var last, count uint64
-		if _, err := one(ctx, conn, x.sql("SELECT max(last), sum(last - first + 1) FROM {vor}.segments FINAL "+
+		if _, err := one(ctx, conn, x.sql("SELECT toUInt64(max(last)), toUInt64(sum(last + 1 - first)) FROM {vor}.segments FINAL "+
 			"WHERE tenant = ? AND sender = ? AND stream = ?"), []any{x.Tenant, s.sender, s.id}, &last, &count); err != nil {
 			return err
 		}
@@ -162,7 +162,7 @@ func (x *Index) Newest(ctx context.Context, device, stream string) (block, reach
 	if err != nil {
 		return 0, 0, false, err
 	}
-	if _, err = one(ctx, conn, x.sql("SELECT max(n) FROM {vor}.ledger FINAL WHERE tenant = ? AND n > ? AND sender = ? AND stream = ?"),
+	if _, err = one(ctx, conn, x.sql("SELECT toUInt64(max(n)) FROM {vor}.ledger FINAL WHERE tenant = ? AND n > ? AND sender = ? AND stream = ?"),
 		[]any{x.Tenant, n, device, stream}, &later); err != nil {
 		return 0, 0, false, err
 	}
