@@ -52,6 +52,8 @@ type memory struct {
 	down   bool
 	// answer, when set, is what a write that was done answers.
 	answer error
+	// listed are the prefixes that were asked for.
+	listed []string
 }
 
 func (m *memory) Get(_ context.Context, key string) (io.ReadCloser, error) {
@@ -70,6 +72,7 @@ func (m *memory) Get(_ context.Context, key string) (io.ReadCloser, error) {
 func (m *memory) List(_ context.Context, prefix, after string) ([]blob.Object, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.listed = append(m.listed, prefix)
 	if m.down {
 		return nil, errs.New("store_unavailable")
 	}
@@ -165,6 +168,10 @@ type tables struct {
 	// looked is called at each look for the erased ones, and applies counts what was applied.
 	looked  func()
 	applies int
+	// race is called without the lock before each apply, as another copy that may be first. tying is called once without
+	// the lock, before a lookup is written again.
+	race  func()
+	tying func()
 }
 
 func (r *tables) copy() *tables {
@@ -195,6 +202,9 @@ func (r *tables) Apply(_ context.Context, from, n int64, commitments []domain.Co
 	if during := r.during; during != nil {
 		r.during = nil
 		during()
+	}
+	if r.race != nil {
+		r.race()
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -283,8 +293,15 @@ func (r *tables) untie(ref string) {
 }
 
 func (r *tables) TieAgain(_ context.Context, lookup, ref string) error {
+	if tying := r.tying; tying != nil {
+		r.tying = nil
+		tying()
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if _, erased := r.erased[ref]; erased {
+		return nil
+	}
 	if _, ok := r.lookups[lookup]; ok {
 		r.others[ref] = lookup
 	} else {
@@ -1130,4 +1147,137 @@ func TestNothing_HoldsAnIDANameOrASalt(t *testing.T) {
 	for i, secret := range secrets {
 		require.False(t, strings.Contains(all, secret), "secret %d is somewhere", i)
 	}
+}
+
+// A reference that nothing opens is looked at once by an act. After that only the sweep looks.
+func TestTieAgain_AnActLooksOnceAtWhatNothingOpens(t *testing.T) {
+	w := newWorld(t)
+	s := w.copy()
+	var refs []string
+	for i := range 100 {
+		refs = append(refs, w.acts(s, Person{ID: fmt.Sprintf("usr_%03d", i), Kind: KindPerson, Name: "n"}))
+	}
+	// An older database is back and the openings are gone.
+	w.rows.mu.Lock()
+	for _, ref := range refs {
+		w.rows.untie(ref)
+	}
+	w.rows.mu.Unlock()
+	w.objects.mu.Lock()
+	clear(w.objects.objects)
+	w.objects.mu.Unlock()
+	folders := func() (n int) {
+		w.objects.mu.Lock()
+		defer w.objects.mu.Unlock()
+		for _, prefix := range w.objects.listed {
+			if slices.ContainsFunc(refs, func(ref string) bool { return strings.Contains(prefix, ref) }) {
+				n++
+			}
+		}
+		w.objects.listed = nil
+		return n
+	}
+	folders()
+	own := w.acts(s, anna)
+	require.Equal(t, 100, folders(), "the first act looks at each")
+	require.Equal(t, own, w.acts(s, anna))
+	_, err := s.Find(t.Context(), robot)
+	require.NoError(t, err)
+	_, err = s.References(t.Context(), own)
+	require.NoError(t, err)
+	require.Zero(t, folders(), "a second act lists none of their folders")
+	require.NoError(t, s.Sweep(t.Context()))
+	require.GreaterOrEqual(t, folders(), 100, "the sweep looks at each")
+	w.acts(s, anna)
+	require.Zero(t, folders())
+}
+
+// An opening that is there and can be read is used: the sweep ties its reference again, and an act after it looks no more.
+func TestTieAgain_AnOpeningThatCameBack(t *testing.T) {
+	w := newWorld(t)
+	s := w.copy()
+	ref := w.acts(s, anna)
+	w.rows.mu.Lock()
+	w.rows.untie(ref)
+	w.rows.mu.Unlock()
+	w.objects.mu.Lock()
+	kept := maps.Clone(w.objects.objects)
+	clear(w.objects.objects)
+	w.objects.mu.Unlock()
+	_, err := s.Find(t.Context(), robot)
+	require.NoError(t, err)
+	w.objects.mu.Lock()
+	maps.Copy(w.objects.objects, kept)
+	w.objects.mu.Unlock()
+	require.NoError(t, s.Sweep(t.Context()))
+	require.Equal(t, ref, w.acts(s, anna), "no second reference")
+	// It loses its lookup once more: it counts as new, and the act looks at it.
+	w.rows.mu.Lock()
+	w.rows.untie(ref)
+	w.rows.mu.Unlock()
+	require.Equal(t, ref, w.acts(s, anna))
+}
+
+// The erasure of a reference ends between the read of its opening and the write of its lookup: no row comes back.
+func TestTieAgain_ErasedMeanwhile(t *testing.T) {
+	w := newWorld(t)
+	s := w.copy()
+	ref := w.acts(s, anna)
+	w.rows.mu.Lock()
+	w.rows.untie(ref)
+	w.rows.mu.Unlock()
+	w.rows.tying = func() {
+		w.rows.mu.Lock()
+		defer w.rows.mu.Unlock()
+		w.rows.erased[ref] = 1
+	}
+	_, err := s.Find(t.Context(), robot)
+	require.NoError(t, err)
+	require.Nil(t, w.rows.tying, "the lookup was about to be written")
+	require.NotContains(t, w.rows.lookups, ref)
+	require.NotContains(t, slices.Collect(maps.Values(w.rows.lookups)), ref)
+	require.NotContains(t, w.rows.others, ref)
+}
+
+// Another copy is first ten times, and each time the tables stand further: that is no failure. Tables that stand still are.
+func TestApply_LostRacesThatMoveForward(t *testing.T) {
+	w := newWorld(t)
+	s := w.copy()
+	for i := range 14 {
+		w.acts(s, Person{ID: fmt.Sprintf("usr_%03d", i), Kind: KindPerson, Name: "n"})
+	}
+	all := w.rows.copy()
+	empty := newWorld(t).rows
+	empty.key = w.rows.key
+	w.rows.putBack(empty)
+	lost := 0
+	w.rows.race = func() {
+		if lost == 10 {
+			return
+		}
+		lost++
+		w.rows.mu.Lock()
+		defer w.rows.mu.Unlock()
+		// The other copy applied one block more.
+		w.rows.applied++
+		w.rows.add(slices.DeleteFunc(slices.Clone(all.commitments), func(c domain.Commitment) bool { return c.Block != w.rows.applied }))
+	}
+	_, err := s.Find(t.Context(), robot)
+	require.NoError(t, err)
+	require.Equal(t, 10, lost)
+	require.EqualValues(t, len(w.chain.blocks), w.rows.applied)
+	require.Len(t, w.rows.commitments, 14, "one for each person that acted")
+
+	// The tables go to and fro between two places: after five tries that found nothing new the act gives up.
+	w.rows.putBack(empty)
+	lost = 0
+	w.rows.race = func() {
+		lost++
+		w.rows.mu.Lock()
+		defer w.rows.mu.Unlock()
+		w.rows.applied = 1 - w.rows.applied
+	}
+	_, err = s.Find(t.Context(), robot)
+	require.ErrorIs(t, err, ErrUnavailable)
+	require.Equal(t, tries+2, lost, "the start and block 1 were new once each, and then five tries found nothing new")
 }

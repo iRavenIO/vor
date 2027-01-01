@@ -90,7 +90,7 @@ func (s *Persons) Sweep(ctx context.Context) error {
 	if err := s.unused(ctx, known, there); err != nil {
 		return err
 	}
-	if err := s.tieAgain(ctx); err != nil {
+	if err := s.tieAgain(ctx, true); err != nil {
 		return err
 	}
 	missing, err := s.missing(ctx, known, there)
