@@ -1,13 +1,13 @@
-# Feeds the reader of blocks with chance input. It is not a required check: what chance finds is not the fault of the
+# Feeds the readers of blocks and of batches with chance input. It is not a required check: what chance finds is not the fault of the
 # change that it runs on.
 name: Fuzz
 
 on:
   pull_request:
-    paths: ["internal/ledger/**", ".github/workflows/fuzz.yml"]
+    paths: ["internal/ledger/**", "internal/ingest/**", ".github/workflows/fuzz.yml"]
   push:
     branches: [main]
-    paths: ["internal/ledger/**", ".github/workflows/fuzz.yml"]
+    paths: ["internal/ledger/**", "internal/ingest/**", ".github/workflows/fuzz.yml"]
 
 permissions:
   contents: read
@@ -31,3 +31,15 @@ jobs:
       # Without the last flag most of the time goes into making an input smaller, not into new ones.
       - run: go test -run '^$' -fuzz FuzzOpenBlock -fuzztime 60s -fuzzminimizetime 1x ./internal/ledger
       - run: go test -run '^$' -fuzz FuzzEntries -fuzztime 60s -fuzzminimizetime 1x ./internal/ledger
+  batches:
+    name: Fuzz the reader of batches
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go test -run '^$' -fuzz FuzzReadBatch -fuzztime 60s -fuzzminimizetime 1x ./internal/ingest

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +25,7 @@ import (
 
 	"github.com/iRavenIO/aviary/go/record"
 	"github.com/iRavenIO/odin/pkg/authz"
+	"github.com/iRavenIO/odin/pkg/blob"
 	"github.com/iRavenIO/odin/pkg/clock"
 	"github.com/iRavenIO/odin/pkg/httpx"
 	"github.com/iRavenIO/odin/pkg/ids"
@@ -34,6 +37,7 @@ import (
 	"github.com/iRavenIO/vor/internal/ledger"
 	"github.com/iRavenIO/vor/internal/note"
 	"github.com/iRavenIO/vor/internal/persons"
+	"github.com/iRavenIO/vor/internal/segment"
 	"github.com/iRavenIO/vor/internal/store"
 )
 
@@ -49,12 +53,59 @@ type sending struct {
 	reader ledger.Reader
 	alerts *alerted
 	log    *bytes.Buffer
+	// meet is given to the object store of every copy that is made after it is set.
+	meet *meeting
+}
+
+// held is the object store of a copy, with two ways to trouble the writing of segments.
+type held struct {
+	*blob.Store
+	// down refuses every segment.
+	down atomic.Bool
+	// meet, when it is there, lets the first segment through only when another one waits beside it.
+	meet *meeting
+}
+
+// meeting holds the first two that come until both are there. Whoever comes later passes.
+type meeting struct {
+	at  chan struct{}
+	met atomic.Bool
+}
+
+func (m *meeting) wait(ctx context.Context) error {
+	if m.met.Load() {
+		return nil
+	}
+	select {
+	case m.at <- struct{}{}:
+	case <-m.at:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	m.met.Store(true)
+	return nil
+}
+
+func (h *held) PutIfAbsent(ctx context.Context, key string, r io.Reader, size int64) (bool, error) {
+	if strings.HasPrefix(key, "seg/") {
+		if h.down.Load() {
+			return false, errors.New("the object store is stopped")
+		}
+		if h.meet != nil {
+			if err := h.meet.wait(ctx); err != nil {
+				return false, err
+			}
+		}
+	}
+	return h.Store.PutIfAbsent(ctx, key, r, size)
 }
 
 type sendingCopy struct {
 	*sending
 	registry *ingestion.Registry
 	ledger   *ledger.Ledger
+	service  *ingestion.Service
+	objects  *held
 	url      string
 	stop     func()
 }
@@ -86,6 +137,9 @@ func (s *sending) copy(t *testing.T) *sendingCopy {
 	service := &ingestion.Service{Registry: reg, Ledger: l, People: who, Labels: rows, Cache: s.stack.Cache(), Clock: clock.System{}, Origin: s.issuer.Base,
 		Notes: &note.Notes{Objects: objects, Sealer: p.sealer, Clock: clock.System{}, Tenant: s.stack.Tenant},
 		Hints: &ingestion.Hints{Cache: s.stack.Cache(), Sealer: p.sealer, Clock: clock.System{}, Tenant: s.stack.Tenant}, AutoApprove: func() bool { return false }}
+	store := &held{Store: objects, meet: s.meet}
+	service.Segments = segment.New(segment.Options{Sealed: store, Working: store, Sealer: p.sealer, Clock: clock.System{}, Tenant: s.stack.Tenant})
+	service.Chain, service.Alerts, service.MaxBatch = l, s.alerts, func() int64 { return 8 << 20 }
 	rt := authz.NewRouter(authz.Deps{Limits: httpx.Limits{Product: product, Cache: s.stack.Cache(), Clock: clock.System{}, Proxies: 1},
 		BaseURL: s.issuer.Base, InstallState: func(context.Context) (string, error) { return "installed", nil }, Verifier: s.issuer.Verifier()})
 	ingestion.Register(rt, func() *ingestion.Service { return service })
@@ -96,7 +150,7 @@ func (s *sending) copy(t *testing.T) *sendingCopy {
 	running.Go(func() { reg.ReadBack(ctx) })
 	stop := sync.OnceFunc(func() { server.Close(); cancel(); running.Wait() })
 	t.Cleanup(stop)
-	return &sendingCopy{sending: s, registry: reg, ledger: l, url: server.URL, stop: stop}
+	return &sendingCopy{sending: s, registry: reg, ledger: l, service: service, objects: store, url: server.URL, stop: stop}
 }
 
 // call sends a request and gives the status and the body.
