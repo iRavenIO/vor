@@ -55,6 +55,8 @@ type hint struct {
 	Upto  int64  `json:"upto"`
 	Hash  string `json:"upto_hash"`
 	Tag   []byte `json:"tag"`
+	// unsigned is set for a hint of the index, which names no hash of a block. It is never in the cache.
+	unsigned bool
 }
 
 func hintKey(epoch int64, id streamID) string {

@@ -14,6 +14,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/logx"
 	"github.com/iRavenIO/vor/internal/domain"
 	"github.com/iRavenIO/vor/internal/ledger"
+	"github.com/iRavenIO/vor/internal/segment"
 )
 
 const (
@@ -298,13 +299,19 @@ func (s *Service) head(ctx context.Context, is domain.Sender, stream string) (he
 	out, found, all := h.look(id, is.Block)
 	if !found && !all {
 		at, ok := s.hinted(ctx, id, is)
+		if !ok {
+			at, ok = s.indexed(ctx, id)
+		}
 		if ok {
 			var err error
 			if out, found, err = h.wait(ctx, id, at.Upto+1); err != nil {
 				return head{}, err
 			}
 			if !found {
-				if out, found = s.confirm(ctx, id, at); found {
+				if out, found = s.confirm(ctx, id, at); found && at.unsigned {
+					found = s.newest(ctx, id, out)
+				}
+				if found {
 					out = h.add(id, out)
 				}
 			}
@@ -368,15 +375,47 @@ func (s *Service) hinted(ctx context.Context, id streamID, is domain.Sender) (hi
 	return at, at.Upto <= top
 }
 
+// Index tells which is the newest block with an entry that names a stream. *store.Index is one.
+type Index interface {
+	Newest(ctx context.Context, device, stream string) (block, reached int64, found bool, err error)
+}
+
+// indexed gives what the index knows of a stream as a hint: the newest block with an entry that names it, and how far the
+// index has reached. The blocks above that are read as for any hint. An index that does not answer, knows nothing of the stream or
+// is ahead of this copy gives none, and the ledger is read instead.
+func (s *Service) indexed(ctx context.Context, id streamID) (hint, bool) {
+	if s.Index == nil {
+		return hint{}, false
+	}
+	block, reached, found, err := s.Index.Newest(ctx, id.device, id.stream)
+	top, _, _ := s.Registry.heads.newest()
+	if err != nil || !found || block < 1 || block > reached || reached > top {
+		return hint{}, false
+	}
+	return hint{Block: block, Upto: reached, unsigned: true}, true
+}
+
+// newest tells whether the object store holds no segment of the stream above a head. The index can be old or wrong, and
+// nobody signs it, so what it points to counts only when the store has nothing newer. A segment that the ledger never
+// took can stand there too: the ledger is then read, which costs time and nothing else.
+func (s *Service) newest(ctx context.Context, id streamID, is head) bool {
+	beyond, err := s.Segments.Beyond(ctx, segment.Stream{Device: id.device, ID: id.stream}, is.seq)
+	return err == nil && !beyond
+}
+
 // confirm reads the head that the hint points to from the ledger. It gives false when the ledger does not bear it out, and
-// when a block cannot be read: ReadBack then meets the same block, and tells of it.
+// when a block cannot be read: ReadBack then meets the same block, and tells of it. A hint of the index names no hash of
+// a block: the block of the segment alone is read, and it says the head or it does not.
 func (s *Service) confirm(ctx context.Context, id streamID, at hint) (head, bool) {
 	chain := s.Registry.heads.chain
-	b, err := chain.Block(ctx, at.Upto)
-	if err != nil || b.Hash.String() != at.Hash {
-		return head{}, false
+	var b *ledger.Block
+	var err error
+	if !at.unsigned {
+		if b, err = chain.Block(ctx, at.Upto); err != nil || b.Hash.String() != at.Hash {
+			return head{}, false
+		}
 	}
-	if at.Block != at.Upto {
+	if b == nil || at.Block != at.Upto {
 		if b, err = chain.Block(ctx, at.Block); err != nil {
 			return head{}, false
 		}

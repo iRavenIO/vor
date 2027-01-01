@@ -501,3 +501,116 @@ func TestReadBack_ABlockThatIsNotTheOneNamed(t *testing.T) {
 	require.True(t, errors.Is(h.below(t.Context()), ledger.ErrBehind))
 	require.EqualValues(t, 1, h.low)
 }
+
+// pointer is an index that says where the newest segment of a stream is.
+type pointer struct {
+	block, reached int64
+	none           bool
+	err            error
+	asked          int
+}
+
+func (p *pointer) Newest(context.Context, string, string) (block, reached int64, found bool, err error) {
+	p.asked++
+	return p.block, p.reached, !p.none, p.err
+}
+
+// following is started, with a copy that has looked at the ledger: it knows the newest block.
+func following(t *testing.T) (*world, *copyOf) {
+	t.Helper()
+	w, c := started(t)
+	require.NoError(t, c.Ledger.Follow(t.Context()))
+	return w, c
+}
+
+// blockWith gives the number of the block that holds the segment of a stream which begins at first.
+func blockWith(t *testing.T, c *copyOf, stream string, first int64) int64 {
+	t.Helper()
+	top, _, _ := c.Registry.heads.newest()
+	for n := int64(1); n <= top; n++ {
+		b, err := c.Registry.heads.chain.Block(t.Context(), n)
+		require.NoError(t, err)
+		for _, e := range b.Entries {
+			at, _ := e.Value.Get("first").Whole()
+			if name, _ := e.Value.Get("stream").Text(); e.Kind == ledger.KindSegment && name == stream && at == first {
+				return n
+			}
+		}
+	}
+	t.Fatalf("no block holds the segment %s from %d", stream, first)
+	return 0
+}
+
+// The index only points: the head is read from the block that it names, and counts when the store holds nothing newer.
+func TestHeads_TheIndexPointsToTheBlock(t *testing.T) {
+	forgets := func(t *testing.T, w *world) {
+		require.NoError(t, w.cache.Del(t.Context(), hintKey(1, streamID{device(1), runA})))
+	}
+
+	t.Run("the index has reached the head", func(t *testing.T) {
+		w, c := following(t)
+		forgets(t, w)
+		n, _, _ := c.Registry.heads.newest()
+		index := &pointer{block: blockWith(t, c, runA, 5), reached: n}
+		c.Index = index
+		c.stands(t, anna, runA, 9)
+		require.Equal(t, 1, index.asked)
+		require.Equal(t, n-1, c.low(), "no block was read back")
+		require.NoError(t, c.segment(t, runA, 10, 10))
+		// What the window has is not asked for again.
+		c.stands(t, anna, runA, 10)
+		require.Equal(t, 1, index.asked)
+	})
+
+	t.Run("the index is behind", func(t *testing.T) {
+		w, c := following(t)
+		forgets(t, w)
+		at := blockWith(t, c, runA, 1)
+		c.Index = &pointer{block: at, reached: at}
+		c.stands(t, anna, runA, 9)
+		require.Equal(t, at, c.low(), "the blocks that the index has not reached were read, and no other")
+	})
+
+	t.Run("the index is old and says that it is not", func(t *testing.T) {
+		w, c := following(t)
+		forgets(t, w)
+		n, _, _ := c.Registry.heads.newest()
+		c.Index = &pointer{block: blockWith(t, c, runA, 1), reached: n}
+		// The store has the segment that came after the one the index points to.
+		newer := fmt.Sprintf("seg/%s/%s/%012d-%012d-0123456789abcdef.seg", device(1), runA, 5, 9)
+		_, err := w.store.PutIfAbsent(t.Context(), newer, strings.NewReader("x"), 1)
+		require.NoError(t, err)
+		c.stands(t, anna, runA, 9)
+		require.ErrorIs(t, c.segment(t, runA, 5, 9), ledger.ErrDropped)
+		require.NoError(t, c.segment(t, runA, 10, 10))
+	})
+
+	t.Run("an index that cannot be used", func(t *testing.T) {
+		for name, index := range map[string]func(at, n int64) *pointer{
+			"it does not answer":          func(at, n int64) *pointer { return &pointer{block: at, reached: n, err: errors.New("stopped")} },
+			"it knows nothing":            func(_, n int64) *pointer { return &pointer{reached: n, none: true} },
+			"it is ahead of this copy":    func(at, n int64) *pointer { return &pointer{block: at, reached: n + 1} },
+			"a block above what it has":   func(at, _ int64) *pointer { return &pointer{block: at, reached: at - 1} },
+			"a block that is none":        func(_, n int64) *pointer { return &pointer{reached: n} },
+			"a block of another stream":   func(at, n int64) *pointer { return &pointer{block: at + 1, reached: n} },
+			"a block without any segment": func(_, n int64) *pointer { return &pointer{block: 1, reached: n} },
+		} {
+			t.Run(name, func(t *testing.T) {
+				w, c := following(t)
+				forgets(t, w)
+				n, _, _ := c.Registry.heads.newest()
+				c.Index = index(blockWith(t, c, runA, 5), n)
+				c.stands(t, anna, runA, 9)
+				require.NoError(t, c.segment(t, runA, 10, 10))
+			})
+		}
+	})
+
+	t.Run("the cache goes first", func(t *testing.T) {
+		_, c := following(t)
+		index := &pointer{none: true}
+		c.Index = index
+		c.stands(t, anna, runA, 9)
+		require.Zero(t, index.asked)
+	})
+}

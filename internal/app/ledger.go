@@ -16,6 +16,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/clock"
 	"github.com/iRavenIO/odin/pkg/ids"
 	"github.com/iRavenIO/odin/pkg/logx"
+	"github.com/iRavenIO/odin/pkg/migrate"
 	timecheck "github.com/iRavenIO/vor/internal/clock"
 	ingestion "github.com/iRavenIO/vor/internal/ingest"
 	"github.com/iRavenIO/vor/internal/ledger"
@@ -402,7 +403,7 @@ func (p *program) newLedger(o *objects, senders *ingestion.Registry, settings *e
 		Alerts: Alerts{Queue: p.queue}, Queue: p.queue, Clock: clock.System{},
 		Epoch: pair.epoch, Signers: pair.signers, Tenant: p.tenant, Origin: p.baseURL,
 		Gather: func() time.Duration { return time.Duration(p.settings.Int("vor.ledger.block_ms")) * time.Millisecond },
-		Judge:  judgeBoth(senders, settings), Seen: seeBoth(senders, settings), Senders: senders.Senders,
+		Judge:  judgeBoth(senders, settings), Seen: announcing(seeBoth(senders, settings), p.written), Senders: senders.Senders,
 	}), nil
 }
 
@@ -478,6 +479,7 @@ func (p *program) keepLedger(ctx context.Context) error {
 	}
 	senders := p.newRegistry(o.of(sealed))
 	settings := p.newEntered()
+	p.written = make(chan int64, 16)
 	l, err := p.newLedger(o.of(sealed), senders, settings)
 	if err != nil {
 		return err
@@ -529,6 +531,19 @@ func (p *program) keepLedger(ctx context.Context) error {
 		MaxBatch:         func() int64 { return p.settings.Int("vor.ingest.max_batch_mb") << 20 },
 		MaxWaiting:       func() int64 { return p.settings.Int("vor.ingest.max_waiting_mb") << 20 },
 		MaxWaitingSender: func() int64 { return p.settings.Int("vor.ingest.max_waiting_sender_mb") << 20 }}
+	// The index follows the ledger. Batches go on without it.
+	traced := &trace{p: p}
+	defer traced.close()
+	rows := p.indexRows(traced)
+	service.Index = rows
+	indexer, blocks := p.newIndexer(o, rows), make(chan struct{}, 1)
+	p.indexer.Store(indexer)
+	// The owner may name the trace store after the installation: the tables of the index are made then.
+	tables := migrate.NewTraceStore(p.name, product, p.files, p.settings, p.cache, p.db)
+	sweeps.Go(func() { tables.Keep(ctx) })
+	sweeps.Go(func() { indexer.Run(ctx, blocks) })
+	sweeps.Go(func() { p.announce(ctx, p.written) })
+	sweeps.Go(func() { p.consumeIndex(ctx, blocks) })
 	p.senders.Store(service)
 	// Only ingest removes a waiting segment for its age.
 	sweeps.Go(func() { service.RunSweep(ctx) })

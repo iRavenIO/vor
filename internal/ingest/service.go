@@ -82,6 +82,9 @@ type Service struct {
 	// MaxBatch gives the most bytes of a batch, and MaxWaiting and MaxWaitingSender the most bytes that may wait for a
 	// seal in one stream and for one sender.
 	MaxBatch, MaxWaiting, MaxWaitingSender func() int64
+	// Index, when set, tells which block names a stream last. It only spares reading: the ledger says what the
+	// head is.
+	Index Index
 	// Between, when set, is called while a batch brings waiting records into the ledger: with "found" when the waiting
 	// segments were found, and with "copied" before the block is written. Tests set it.
 	Between func(step string)

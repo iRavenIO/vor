@@ -13,9 +13,29 @@ import (
 // Shelf is the part of the object store that waiting segments need: they are found by a listing, and they are removed.
 // *blob.Store is one.
 type Shelf interface {
+	Listed
+	Delete(ctx context.Context, key string) error
+}
+
+// Listed is a store that can also say what it holds, in the order of the names. *blob.Store is one.
+type Listed interface {
 	Objects
 	List(ctx context.Context, prefix, after string) ([]blob.Object, error)
-	Delete(ctx context.Context, key string) error
+}
+
+// Beyond tells whether the store holds a segment of the stream that a seal covers and that begins above seq. It asks the
+// store once. The names of the segments of a stream stand in the order of their first record.
+func (k *Store) Beyond(ctx context.Context, s Stream, seq int64) (bool, error) {
+	if !deviceForm.MatchString(s.Device) || seq < 0 {
+		return false, fmt.Errorf("%w: not the place of a stream", ErrRefused)
+	}
+	prefix := string(Held) + "/" + s.folder()
+	// "~" stands behind every letter of a name, so this is behind each segment that begins at seq or below.
+	page, err := k.o.Sealed.List(ctx, prefix, fmt.Sprintf("%s%012d-~", prefix, seq))
+	if err != nil {
+		return false, unavailable(err)
+	}
+	return len(page) > 0, nil
 }
 
 // Waited is a waiting segment as a listing shows it. Nothing of it was opened.
@@ -31,7 +51,7 @@ type Waited struct {
 var waitingRoot = string(Waiting) + "/"
 
 // all lists every object under a prefix, page by page.
-func all(ctx context.Context, shelf Shelf, prefix string, each func(blob.Object)) error {
+func all(ctx context.Context, shelf Listed, prefix string, each func(blob.Object)) error {
 	after := ""
 	for {
 		page, err := shelf.List(ctx, prefix, after)
