@@ -151,9 +151,19 @@ func (s *Persons) Tie(ctx context.Context, lookup, ref string) (string, error) {
 	return is, err
 }
 
-// TieAgain writes the lookup of a reference that lost it. When the person has another one by now, both keep it.
+// tieLiving is tie for a reference that has no tombstone. The row and the look for the tombstone are one statement, so an
+// erasure that ends in between does not get its row back.
+func (s *Persons) tieLiving(lookup, ref string, current int) rq.Stmt {
+	now := s.Clock.Now().UnixMilli()
+	return rq.Stmt{SQL: "INSERT INTO vor_person_lookup (ref, lookup, current, tenant_id, created_at, updated_at) SELECT ?, ?, ?, ?, ?, ?" +
+		" WHERE NOT EXISTS (SELECT 1 FROM vor_person_erased WHERE tenant_id = ? AND ref = ?) ON CONFLICT DO NOTHING",
+		Args: []any{ref, lookup, current, s.Tenant, now, now, s.Tenant, ref}}
+}
+
+// TieAgain writes the lookup of a reference that lost it, unless the reference has a tombstone. When the person has
+// another one by now, both keep it.
 func (s *Persons) TieAgain(ctx context.Context, lookup, ref string) error {
-	_, err := s.DB.Exec(ctx, s.tie(lookup, ref, 1), s.tie(lookup, ref, 0))
+	_, err := s.DB.Exec(ctx, s.tieLiving(lookup, ref, 1), s.tieLiving(lookup, ref, 0))
 	return err
 }
 

@@ -113,11 +113,15 @@ type Persons struct {
 	// ended are the tombstones that were read in the ledger.
 	ended map[domain.Erased]bool
 	state watch
+
+	// unopened are the references without a lookup that were looked at and that nothing opened. An act leaves them to
+	// the sweep.
+	unopened map[string]bool
 }
 
 // New makes a Persons.
 func New(o Options) *Persons {
-	return &Persons{o: o, ended: map[domain.Erased]bool{}, state: watch{differ: map[string]bool{}, told: map[string]bool{DifferAlert: true, MissingAlert: true}}}
+	return &Persons{o: o, ended: map[domain.Erased]bool{}, unopened: map[string]bool{}, state: watch{differ: map[string]bool{}, told: map[string]bool{DifferAlert: true, MissingAlert: true}}}
 }
 
 // Append writes the entries of an act that names people. entries is given their references, in the order of people. The
@@ -365,21 +369,42 @@ func (s *Persons) catchUp(ctx context.Context) error {
 	if err := s.apply(ctx); err != nil {
 		return err
 	}
-	return s.tieAgain(ctx)
+	return s.tieAgain(ctx, false)
+}
+
+// again gives the references that are looked at now, and forgets the ones that have a lookup again. An act leaves out
+// what was looked at since it lost its lookup and that nothing opened: the sweep of each minute looks at those.
+func (s *Persons) again(untied []string, sweep bool) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	still := make(map[string]bool, len(s.unopened))
+	var out []string
+	for _, ref := range untied {
+		if s.unopened[ref] {
+			still[ref] = true
+			if !sweep {
+				continue
+			}
+		}
+		out = append(out, ref)
+	}
+	s.unopened = still
+	return out
 }
 
 // tieAgain finds the persons of the references that lost their lookup, which an older database does. The openings say who
-// they are. A reference that nothing opens stays without.
-func (s *Persons) tieAgain(ctx context.Context) error {
+// they are. A reference that nothing opens stays without. sweep says that the sweep asks, which looks at every one.
+func (s *Persons) tieAgain(ctx context.Context, sweep bool) error {
 	untied, err := s.o.Rows.Untied(ctx)
 	if err != nil {
 		return unavailable(err)
 	}
-	for _, ref := range untied {
+	for _, ref := range s.again(untied, sweep) {
 		there, err := s.list(ctx, ref)
 		if err != nil {
 			return err
 		}
+		tied := false
 		for _, o := range slices.Backward(there) {
 			p, _, err := s.open(ctx, o)
 			if errors.Is(err, ErrUnavailable) {
@@ -396,8 +421,16 @@ func (s *Persons) tieAgain(ctx context.Context) error {
 				return unavailable(err)
 			}
 			logx.Event(ctx, "persons.tied_again")
+			tied = true
 			break
 		}
+		s.mu.Lock()
+		if tied {
+			delete(s.unopened, ref)
+		} else {
+			s.unopened[ref] = true
+		}
+		s.mu.Unlock()
 	}
 	return nil
 }
@@ -438,19 +471,30 @@ func (s *Persons) Find(ctx context.Context, p Person) ([]string, error) {
 func (s *Persons) apply(ctx context.Context) error {
 	s.applying.Lock()
 	defer s.applying.Unlock()
-	for range tries {
-		if err := s.applyOnce(ctx); !errors.Is(err, errMoved) {
+	// Another copy that was first is no failure while the tables move forward: only a try that finds them where an
+	// earlier one did, or before that, counts.
+	stood := int64(-1)
+	for left := tries; left > 0; {
+		at, err := s.applyOnce(ctx)
+		if !errors.Is(err, errMoved) {
 			return err
+		}
+		if at > stood {
+			stood = at
+		} else {
+			left--
 		}
 	}
 	return unavailable(errMoved)
 }
 
-func (s *Persons) applyOnce(ctx context.Context) error {
+// applyOnce applies the blocks after the one that the tables stand at, and says which one that was.
+func (s *Persons) applyOnce(ctx context.Context) (int64, error) {
 	from, err := s.o.Rows.Applied(ctx)
 	if err != nil {
-		return unavailable(err)
+		return 0, unavailable(err)
 	}
+	at := from
 	last := from
 	var commitments []domain.Commitment
 	var erased []domain.Erased
@@ -477,10 +521,10 @@ func (s *Persons) applyOnce(ctx context.Context) error {
 		return nil
 	})
 	if errors.Is(err, errMoved) {
-		return err
+		return at, err
 	}
 	// What was read before a fault counts: a tombstone must not wait for a block that does not open.
-	return errors.Join(err, flush())
+	return at, errors.Join(err, flush())
 }
 
 // Open gives the person that a commitment of a reference was made for.
