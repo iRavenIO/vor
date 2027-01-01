@@ -97,6 +97,8 @@ type Options struct {
 	Alerts  ledger.Alerts
 	Clock   clock.Clock
 	Tenant  string
+	// Names, when set, tells the name that goes into a new opening.
+	Names Names
 }
 
 // Persons gives references and keeps their openings.
@@ -117,11 +119,15 @@ type Persons struct {
 	// unopened are the references without a lookup that were looked at and that nothing opened. An act leaves them to
 	// the sweep.
 	unopened map[string]bool
+	// unnamed are the references whose newest opening has no name and that wait for one, and nameless who was asked for
+	// and has none, with the time of the answer.
+	unnamed  map[string]Person
+	nameless map[who]time.Time
 }
 
 // New makes a Persons.
 func New(o Options) *Persons {
-	return &Persons{o: o, ended: map[domain.Erased]bool{}, unopened: map[string]bool{}, state: watch{differ: map[string]bool{}, told: map[string]bool{DifferAlert: true, MissingAlert: true}}}
+	return &Persons{o: o, ended: map[domain.Erased]bool{}, unopened: map[string]bool{}, unnamed: map[string]Person{}, nameless: map[who]time.Time{}, state: watch{differ: map[string]bool{}, told: map[string]bool{DifferAlert: true, MissingAlert: true}}}
 }
 
 // Append writes the entries of an act that names people. entries is given their references, in the order of people. The
@@ -210,9 +216,19 @@ func (s *Persons) commitment(ctx context.Context, ref string, p Person) (string,
 			if errors.Is(err, ErrUnavailable) {
 				return "", false, err
 			}
-			if err == nil && commit == newest && got == p {
+			if err == nil && commit == newest && same(got, p) {
+				if got.Name == "" {
+					s.wait(ref, p)
+				}
 				return "", true, nil
 			}
+		}
+	}
+	// A new opening is due. An act knows no name: it is asked for once, here, and the act does not wait for it.
+	if p.Name == "" {
+		var later bool
+		if p.Name, later = s.ask(ctx, p); later {
+			defer s.wait(ref, p)
 		}
 	}
 	// Another copy may have written the opening just now, or one that ended before the ledger had the commitment.

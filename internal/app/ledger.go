@@ -437,7 +437,7 @@ func (p *program) newPersons(o *areas, l *ledger.Ledger) *persons.Persons {
 	return persons.New(persons.Options{Objects: o.of(working), Sealer: p.sealer,
 		Rows:  &store.Persons{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
 		Chain: ledger.Reader{Objects: o.of(sealed), Keys: p.epochKeys}, Ledger: l,
-		Alerts: Alerts{Queue: p.queue}, Clock: clock.System{}, Tenant: p.tenant})
+		Alerts: Alerts{Queue: p.queue}, Clock: clock.System{}, Tenant: p.tenant, Names: p.names()})
 }
 
 // checked waits until both areas keep the rules. It gives an error when one breaks a rule, and nothing is written then.

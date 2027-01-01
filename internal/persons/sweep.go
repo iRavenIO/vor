@@ -98,7 +98,7 @@ func (s *Persons) Sweep(ctx context.Context) error {
 		return err
 	}
 	s.tell(ctx, MissingAlert, missing, true)
-	return s.look(ctx, known, there)
+	return errors.Join(s.look(ctx, known, there), s.fill(ctx))
 }
 
 // eraseAgain removes the openings of every reference that has a tombstone, and what finds its person. It gives the
@@ -293,12 +293,12 @@ func (s *Persons) look(ctx context.Context, known map[string][]domain.Commitment
 }
 
 func (s *Persons) compare(ctx context.Context, commitments []domain.Commitment, there []object) (bool, error) {
-	for _, c := range commitments {
+	for i, c := range commitments {
 		o, ok := matching(there, c.Commit)
 		if !ok {
 			continue
 		}
-		_, is, err := s.open(ctx, o)
+		who, is, err := s.open(ctx, o)
 		if errors.Is(err, ErrNotOpened) {
 			continue
 		}
@@ -307,6 +307,10 @@ func (s *Persons) compare(ctx context.Context, commitments []domain.Commitment, 
 		}
 		if err != nil {
 			return false, err
+		}
+		// The newest opening without a name waits for one, also after a start.
+		if i == len(commitments)-1 && who.Name == "" {
+			s.wait(c.Ref, who)
 		}
 	}
 	return false, nil

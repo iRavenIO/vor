@@ -63,11 +63,16 @@ func TestSettings_AWrongValueIsRefused(t *testing.T) {
 	require.Equal(t, "admin", d.WriteRole)
 	taken(d, []string{"time.example.org"})
 	refused(d, "time.example.org")
+	// The key for Heimdall is a secret that only the owner writes, so no answer of the settings shows it.
+	d = all[ServiceKey()]
+	require.Equal(t, "secret", d.Type)
+	require.Equal(t, "owner", d.WriteRole)
+	require.Nil(t, d.Default)
 	own := 0
 	for name := range all {
 		if len(name) > 4 && name[:4] == "vor." {
 			own++
 		}
 	}
-	require.Equal(t, len(numbers)+3, own)
+	require.Equal(t, len(numbers)+4, own)
 }

@@ -89,11 +89,19 @@ Each stream has a data key for each month, sealed by the key service under `odin
 
 ## The persons
 
-The ledger can never forget, so it holds no id and no name of a person. A person or a key stands in it as a reference, `vp_` and 26 random characters, with a commitment: the hash of the id, the kind, the name as shown that day and 32 random bytes. The commitment stands in the ledger before the first act of the reference, and there is a new one when the name changes.
+The ledger can never forget, so it holds no id and no name of a person. A person or a key stands in it as a reference, `vp_` and 26 random characters, with a commitment: the hash of the id, the kind, the name as shown that day and 32 random bytes. The commitment stands in the ledger before the first act of the reference.
 
 What was hashed is the opening. It lies beside the ledger, sealed by the key service under `odin-vor-persons`, as `<tenant>/vor/who/<ref>/<number>-<first 16 characters of the hash>.who`. Vör writes it before the commitment and never changes it. The hash is that of a block: SHA-384 over one zero byte and the opening, so an ordinary tool can check it.
 
 A person is erased by an entry `tombstone` with the reference. Vör then destroys the openings and the row that finds the person, and `ingest` does it again at its start and each minute, so that an older copy of the store or of the database brings nobody back. It destroys nothing because a table says so: it reads the tombstone in the ledger first. When the same person acts again, there is a new reference, and nothing joins the two. Nothing but a tombstone ends a reference: when an older database has lost the row that finds a person, `ingest` makes it again from the opening. An opening whose commitment never came into the ledger is removed after a day, once the whole ledger was read for it. Without an opening the ledger is still whole: the actor is only not opened.
+
+### The name
+
+The token that Vör sees holds no name. So when Vör makes an opening, it asks Heimdall once, with a service key of its own: for a person `GET /heimdall/v1/users/{id}` (scope `heimdall.users.read`), of whose answer it uses only `display_name`, and for a key `GET /heimdall/v1/keys/{id}/name` (scope `heimdall.keys.name.read`). The owner writes the key into the sealed setting `vor.heimdall.service_key`. Give it these two scopes and no other.
+
+An act never waits for a name. Without a service key, or when Heimdall does not answer, the opening has no name. `ingest` then asks again each minute, and writes a new opening with the name and its commitment. The older opening stays as it was. Somebody whom Heimdall does not know, or who has no name, is asked for again a day later. Somebody who was erased is not asked for.
+
+An opening holds the name of the day it was made. A later name in Heimdall makes no new opening, and an act of somebody whose name is known asks Heimdall for nothing. The name stands in the sealed opening and nowhere else.
 
 | Alert | What it says |
 |---|---|
