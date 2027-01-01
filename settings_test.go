@@ -35,7 +35,12 @@ func TestSettings_AWrongValueIsRefused(t *testing.T) {
 		d, ok := all[name]
 		require.True(t, ok, name)
 		require.Equal(t, n[2], d.Default, name)
-		require.Equal(t, "admin", d.WriteRole, name)
+		// How long copies are kept is the owner's: an administrator cannot change it.
+		role := "admin"
+		if name == "vor.backup.keep_days" {
+			role = "owner"
+		}
+		require.Equal(t, role, d.WriteRole, name)
 		taken(d, n[0])
 		taken(d, n[1])
 		refused(d, n[0]-1)

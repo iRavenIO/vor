@@ -359,7 +359,38 @@ func (p *program) senderRows() *store.Senders {
 }
 
 // newLedger makes the ledger of the ingest service. Its receipt keys are open.
-func (p *program) newLedger(o *objects, senders *ingestion.Registry) (*ledger.Ledger, error) {
+// judgeBoth asks the senders and the settings about each call. A call fits when both say so.
+func judgeBoth(senders *ingestion.Registry, settings *entered) func(calls [][]ledger.Entry) []error {
+	return func(calls [][]ledger.Entry) []error {
+		out := senders.Judge(calls)
+		for i, err := range settings.Judge(calls) {
+			if out[i] == nil {
+				out[i] = err
+			}
+		}
+		return out
+	}
+}
+
+// seeBoth gives each block to the senders and to the settings.
+func seeBoth(senders *ingestion.Registry, settings *entered) func(ctx context.Context, b *ledger.Block) error {
+	return func(ctx context.Context, b *ledger.Block) error {
+		if err := senders.Seen(ctx, b); err != nil {
+			return err
+		}
+		return settings.Seen(ctx, b)
+	}
+}
+
+// newEntered makes what knows the settings that the ledger has.
+func (p *program) newEntered() *entered {
+	return newEntered(&store.Settings{DB: p.db, Tenant: p.tenant, Clock: clock.System{}}, func(name string) int64 {
+		d, _ := p.settings.Defs()[name].Default.(int)
+		return int64(d)
+	})
+}
+
+func (p *program) newLedger(o *objects, senders *ingestion.Registry, settings *entered) (*ledger.Ledger, error) {
 	pair := p.signers.Load()
 	if pair == nil {
 		return nil, errors.New("the receipt keys are not open")
@@ -370,7 +401,7 @@ func (p *program) newLedger(o *objects, senders *ingestion.Registry) (*ledger.Le
 		Alerts: Alerts{Queue: p.queue}, Queue: p.queue, Clock: clock.System{},
 		Epoch: pair.epoch, Signers: pair.signers, Tenant: p.tenant, Origin: p.baseURL,
 		Gather: func() time.Duration { return time.Duration(p.settings.Int("vor.ledger.block_ms")) * time.Millisecond },
-		Judge:  senders.Judge, Seen: senders.Seen, Senders: senders.Senders,
+		Judge:  judgeBoth(senders, settings), Seen: seeBoth(senders, settings), Senders: senders.Senders,
 	}), nil
 }
 
@@ -445,12 +476,29 @@ func (p *program) keepLedger(ctx context.Context) error {
 		return err
 	}
 	senders := p.newRegistry(o.of(sealed))
-	l, err := p.newLedger(o.of(sealed), senders)
+	settings := p.newEntered()
+	l, err := p.newLedger(o.of(sealed), senders, settings)
 	if err != nil {
 		return err
 	}
 	who := p.newPersons(o, l)
 	var sweeps sync.WaitGroup
+	kick := make(chan struct{}, 1)
+	for _, name := range ledger.Settings {
+		p.settings.OnChange(name, func() {
+			select {
+			case kick <- struct{}{}:
+			default:
+			}
+		})
+	}
+	// Without this the changes are still entered: they then say "system" for who made them.
+	if err := p.queue.Follow(ctx, settingChanged, settings.hear); err != nil && ctx.Err() == nil {
+		logx.Event(ctx, "setting.changes_not_followed", logx.ErrorKind("queue"))
+	}
+	sweeps.Go(func() {
+		entering{entered: settings, follow: l.Follow, current: p.settings.Int, append: l.Append, people: who}.run(ctx, kick)
+	})
 	sweeps.Go(func() { o.stayOpen(ctx, soon) })
 	sweeps.Go(func() { who.Run(ctx) })
 	sweeps.Go(func() { senders.Run(ctx) })
