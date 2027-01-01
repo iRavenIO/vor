@@ -215,7 +215,6 @@ func TestBatches_Refused(t *testing.T) {
 		"only the ECDSA signature":    {body(1, records, [][]byte{signedSeal(t, d.Signers[1:], deviceOne, run, head, 5)}), 422, "batch_refused", "seal"},
 		"a seal of another device":    {body(1, records, [][]byte{signedSeal(t, d.Signers, deviceTwo, run, head, 5)}), 422, "batch_refused", "seal"},
 		"a seal of another run":       {body(1, records, [][]byte{signedSeal(t, d.Signers, deviceOne, "run_01JABCDEFGHJKMNPQRSTVWXYZ0", head, 5)}), 422, "batch_refused", "seal"},
-		"no seal":                     {body(1, records, nil), 422, "batch_refused", "seal"},
 		"the installation log":        {apitest.Body(deviceOne, "install", 1, records, seals), 422, "batch_refused", "schema"},
 		"no line feed at the end":     {bytes.TrimSuffix(body(1, records, seals), []byte{'\n'}), 422, "batch_refused", "form"},
 		"8 MiB and one byte":          {append(body(1, records, seals), bytes.Repeat([]byte{'\n'}, 8<<20)...), 413, "batch_too_large", nil},
@@ -234,7 +233,7 @@ func TestBatches_Refused(t *testing.T) {
 	}
 	status, answer, _ := c.post(t, owner, d.Batch(t, run, 6, 8))
 	require.Equal(t, 409, status)
-	require.Equal(t, map[string]any{"have": map[string]any{"seq": 0.0}}, answer["details"], "nothing is held yet")
+	require.Equal(t, map[string]any{"have": map[string]any{"seq": 0.0, "waiting": 0.0}}, answer["details"], "nothing is held yet")
 	status, answer, _ = c.post(t, other, body(1, records, seals))
 	require.Equal(t, 404, status, "the sender of another caller")
 	require.Equal(t, "sender_not_found", answer["code"])
@@ -265,7 +264,7 @@ func TestBatches_Refused(t *testing.T) {
 	status, answer, _ = c.post(t, owner, d.Batch(t, run, 7, 10))
 	require.Equal(t, 409, status, answer)
 	require.Equal(t, "stream_gap", answer["code"])
-	require.Equal(t, map[string]any{"have": map[string]any{"seq": 5.0, "hash": head.String()}}, answer["details"])
+	require.Equal(t, map[string]any{"have": map[string]any{"seq": 5.0, "hash": head.String(), "waiting": 0.0}}, answer["details"])
 	// A stretch that says another record is before it than the one that is held.
 	status, answer, _ = c.post(t, owner, d.Batch(t, run, 6, 10))
 	require.Equal(t, 200, status, answer)

@@ -143,6 +143,7 @@ func (s *sending) copy(t *testing.T) *sendingCopy {
 	store := &held{Store: objects, meet: s.meet}
 	service.Segments = segment.New(segment.Options{Sealed: store, Working: store, Sealer: p.sealer, Clock: clock.System{}, Tenant: s.stack.Tenant})
 	service.Chain, service.Alerts, service.MaxBatch = l, s.alerts, func() int64 { return 8 << 20 }
+	service.MaxWaiting, service.MaxWaitingSender = func() int64 { return 256 << 20 }, func() int64 { return 1024 << 20 }
 	rt := authz.NewRouter(authz.Deps{Limits: httpx.Limits{Product: product, Cache: s.stack.Cache(), Clock: clock.System{}, Proxies: 1},
 		BaseURL: s.issuer.Base, InstallState: func(context.Context) (string, error) { return "installed", nil }, Verifier: s.issuer.Verifier()})
 	ingestion.Register(rt, func() *ingestion.Service { return service })

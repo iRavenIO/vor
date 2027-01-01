@@ -79,8 +79,12 @@ type Service struct {
 	Segments Segments
 	Chain    Appender
 	Alerts   ledger.Alerts
-	// MaxBatch gives the most bytes of a batch.
-	MaxBatch func() int64
+	// MaxBatch gives the most bytes of a batch, and MaxWaiting and MaxWaitingSender the most bytes that may wait for a
+	// seal in one stream and for one sender.
+	MaxBatch, MaxWaiting, MaxWaitingSender func() int64
+	// Between, when set, is called while a batch brings waiting records into the ledger: with "found" when the waiting
+	// segments were found, and with "copied" before the block is written. Tests set it.
+	Between func(step string)
 
 	counters
 }

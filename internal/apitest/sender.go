@@ -5,7 +5,9 @@ package apitest
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -92,6 +94,20 @@ func (s *Sender) Add(t testing.TB, run string, n int) {
 	t.Helper()
 	for i := range n {
 		e := record.Event{Kind: "net", Origin: "host.gateway", Trust: "host", Outcome: "ok", Summary: fmt.Sprintf("GET example.com/%d", i)}
+		if _, err := s.writer.Append(context.Background(), run, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// AddOf writes n records of a run, each with an attribute of that many bytes that no other record has.
+func (s *Sender) AddOf(t testing.TB, run string, n, size int) {
+	t.Helper()
+	for range n {
+		filler := make([]byte, size/2)
+		_, _ = rand.Read(filler) // never fails
+		e := record.Event{Kind: "net", Origin: "host.gateway", Trust: "host", Outcome: "ok", Summary: "GET example.com",
+			Attrs: record.ObjectValue(record.Field("filler", record.TextValue(hex.EncodeToString(filler))))}
 		if _, err := s.writer.Append(context.Background(), run, e); err != nil {
 			t.Fatal(err)
 		}

@@ -58,10 +58,11 @@ func TestBatch_LinksAndSeals(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, prev.IsZero())
 	require.Equal(t, record.HashOf(records[4]), head)
-	seq, ts, err := sealed(whole, keys)
+	newest, err := sealed(whole, keys, prev)
 	require.NoError(t, err)
-	require.EqualValues(t, 5, seq)
-	require.InDelta(t, time.Now().UnixMicro(), ts, float64(time.Minute.Microseconds()))
+	require.True(t, newest.found)
+	require.EqualValues(t, 5, newest.seq)
+	require.InDelta(t, time.Now().UnixMicro(), newest.ts, float64(time.Minute.Microseconds()))
 
 	// A later stretch says itself what is before it.
 	prev, head, err = links(read(3, records[2:], seals))
@@ -102,7 +103,7 @@ func TestBatch_LinksAndSeals(t *testing.T) {
 	last4 := changed(4)
 	_, _, err = links(read(1, last4, seals))
 	require.NoError(t, err)
-	_, _, err = sealed(read(1, last4, seals), keys)
+	_, err = sealed(read(1, last4, seals), keys, prev)
 	require.Equal(t, "batch_refused hash", reasonIn(err))
 
 	other := apitest.SignersOf(t, 2)
@@ -115,24 +116,38 @@ func TestBatch_LinksAndSeals(t *testing.T) {
 		"a seal of another run":           sealOf(t, s.Signers, s.Device, "run_01JABCDEFGHJKMNPQRSTVWXYZ0", head5, 5),
 		"a seal beyond the batch":         sealOf(t, s.Signers, s.Device, run, head5, 6),
 		"a seal that is no seal":          []byte("aviary-seal/v1\n{}"),
-		"a seal that covers not the last": sealOf(t, s.Signers, s.Device, run, record.HashOf(records[3]), 4),
+		"a seal of no record":             sealOf(t, s.Signers, s.Device, run, head5, 0),
 		"one byte of the seal changed":    append(bytes.Clone(seals[len(seals)-1][:len(seals[len(seals)-1])-2]), 'x', '}'),
 		"a policy in the place of a seal": sealStatement(t, s.Signers, s.Device),
 	} {
-		_, _, err := sealed(read(1, records, [][]byte{seal}), keys)
+		_, err := sealed(read(1, records, [][]byte{seal}), keys, prev)
 		require.Error(t, err, name)
 		require.Equal(t, "batch_refused seal", reasonIn(err), name)
 	}
-	_, _, err = sealed(read(1, records, nil), keys)
-	require.Equal(t, "batch_refused seal", reasonIn(err), "no seal")
-	_, _, err = sealed(read(1, records, [][]byte{sealOf(t, s.Signers, s.Device, run, record.HashOf(records[0]), 5)}), keys)
+	_, err = sealed(read(1, records, [][]byte{sealOf(t, s.Signers, s.Device, run, record.HashOf(records[0]), 5)}), keys, prev)
 	require.Equal(t, "batch_refused hash", reasonIn(err), "a seal with another head")
 
-	// A good seal beside one of a record inside the stretch, and one of the record before it.
-	_, _, err = sealed(read(2, records[1:], [][]byte{sealOf(t, s.Signers, s.Device, run, record.HashOf(records[0]), 1),
-		sealOf(t, s.Signers, s.Device, run, record.HashOf(records[2]), 3), seals[len(seals)-1]}), keys)
+	// No seal is no fault: the records wait. A seal of a record before the last covers up to that record.
+	newest, err = sealed(read(1, records, nil), keys, prev)
 	require.NoError(t, err)
-	_, _, err = sealed(read(3, records[2:], [][]byte{sealOf(t, s.Signers, s.Device, run, record.HashOf(records[0]), 1), seals[len(seals)-1]}), keys)
+	require.False(t, newest.found)
+	newest, err = sealed(read(1, records, [][]byte{sealOf(t, s.Signers, s.Device, run, record.HashOf(records[3]), 4)}), keys, prev)
+	require.NoError(t, err)
+	require.Equal(t, int64(4), newest.seq)
+
+	// A good seal beside one of a record inside the stretch, and one of the record before it. The newest counts.
+	first := record.HashOf(records[0])
+	newest, err = sealed(read(2, records[1:], [][]byte{seals[len(seals)-1], sealOf(t, s.Signers, s.Device, run, first, 1),
+		sealOf(t, s.Signers, s.Device, run, record.HashOf(records[2]), 3)}), keys, first)
+	require.NoError(t, err)
+	require.Equal(t, int64(5), newest.seq)
+	// The seal of the record before the batch alone: it covers what waits, and it must name the hash that the batch names.
+	newest, err = sealed(read(2, records[1:], [][]byte{sealOf(t, s.Signers, s.Device, run, first, 1)}), keys, first)
+	require.NoError(t, err)
+	require.Equal(t, covering{seq: 1, ts: newest.ts, found: true}, newest)
+	_, err = sealed(read(2, records[1:], [][]byte{sealOf(t, s.Signers, s.Device, run, head5, 1)}), keys, first)
+	require.Equal(t, "batch_refused hash", reasonIn(err), "a seal of the record before, with another hash")
+	_, err = sealed(read(3, records[2:], [][]byte{sealOf(t, s.Signers, s.Device, run, first, 1), seals[len(seals)-1]}), keys, record.HashOf(records[1]))
 	require.Equal(t, "batch_refused seal", reasonIn(err), "a seal far below the stretch")
 }
 
@@ -162,9 +177,14 @@ func (s *troubled) PutIfAbsent(ctx context.Context, key string, r io.Reader, siz
 type late struct {
 	Appender
 	drops int
+	// fails refuses every entry, as a ledger that is away does.
+	fails bool
 }
 
 func (l *late) Append(ctx context.Context, entries ...record.Value) (*ledger.Receipt, error) {
+	if l.fails {
+		return nil, errors.New("the ledger is away")
+	}
 	if l.drops > 0 {
 		l.drops--
 		return nil, ledger.ErrDropped
@@ -214,7 +234,7 @@ func TestTake(t *testing.T) {
 	require.Equal(t, "stream_gap", codeOf(err))
 	var gap *errs.Error
 	require.ErrorAs(t, err, &gap)
-	require.Equal(t, map[string]any{"have": map[string]any{"seq": int64(0)}}, gap.Details)
+	require.Equal(t, map[string]any{"have": map[string]any{"seq": int64(0), "waiting": int64(0)}}, gap.Details)
 	require.Empty(t, segments(), "nothing is written for a batch that is not held")
 
 	// The store is away: no receipt, and after five minutes of it an alert.
@@ -228,20 +248,21 @@ func TestTake(t *testing.T) {
 	require.Contains(t, w.told.on, RefusingAlert)
 	require.Empty(t, segments())
 
-	// The store is back, and another copy was first at the ledger once: one segment is an orphan, the next is entered.
+	// The store is back, and another copy was first at the ledger once: the batch is judged again, and the segment that
+	// was written for the same head is the one that is entered. Nothing is an orphan.
 	objects.down, chain.drops = false, 1
 	took, err := c.Take(ctx, anna, batch(1, 5))
 	require.NoError(t, err)
 	require.NotContains(t, w.told.on, RefusingAlert)
-	require.EqualValues(t, 1, c.Orphans())
-	require.Len(t, segments(), 2)
+	require.Zero(t, c.Orphans())
+	require.Len(t, segments(), 1)
 	records, _ := d.Lines(t, run, 1, 5)
 	require.Equal(t, Taken{Stream: run, Accepted: 5, Seq: 5, Hash: record.HashOf(records[4]), Block: took.Block, Receipt: took.Receipt}, took)
 	require.Len(t, took.Receipt.Entries, 1)
 	entry, err := record.Read([]byte(took.Receipt.Entries[0]))
 	require.NoError(t, err)
 	object, _ := entry.Get("object").Text()
-	require.Contains(t, segments(), object, "the entry names the segment that was written last")
+	require.Contains(t, segments(), object)
 	require.NotContains(t, took.Receipt.Entries[0], `"class"`)
 
 	// The same stretch again, a stretch that is not the next, and the next.
@@ -250,7 +271,7 @@ func TestTake(t *testing.T) {
 	_, err = c.Take(ctx, anna, batch(7, 8))
 	require.Equal(t, "stream_gap", codeOf(err))
 	require.ErrorAs(t, err, &gap)
-	require.Equal(t, map[string]any{"have": map[string]any{"seq": int64(5), "hash": took.Hash.String()}}, gap.Details)
+	require.Equal(t, map[string]any{"have": map[string]any{"seq": int64(5), "hash": took.Hash.String(), "waiting": int64(0)}}, gap.Details)
 	// Another log of the same device and the same run: its stretch is whole and sealed, and it follows another record 5
 	// than the one that is held.
 	other := apitest.NewSender(t, is.DeviceID, 11)
@@ -263,7 +284,15 @@ func TestTake(t *testing.T) {
 	require.NoError(t, err)
 	_, err = c.Take(ctx, anna, forked)
 	require.Equal(t, "batch_refused link", reasonIn(err))
+	require.Len(t, segments(), 1)
+
+	// The ledger does not answer at all: the segment that was written is an orphan.
+	chain.fails = true
+	_, err = c.Take(ctx, anna, batch(6, 8))
+	require.Error(t, err)
+	require.EqualValues(t, 1, c.Orphans())
 	require.Len(t, segments(), 2)
+	chain.fails = false
 
 	next, err := c.Take(ctx, anna, batch(6, 8))
 	require.NoError(t, err)
@@ -272,12 +301,6 @@ func TestTake(t *testing.T) {
 	heads, _, _, err := c.Heads(ctx, anna, is.DeviceID, []string{run})
 	require.NoError(t, err)
 	require.EqualValues(t, 8, heads[0].Seq)
-
-	// A stretch with no seal over its last record.
-	unsealed, err := ReadBatch(d.Batch(t, run, 6, 7), mostBytes)
-	require.NoError(t, err)
-	_, err = c.Take(ctx, anna, unsealed)
-	require.Equal(t, "batch_refused seal", reasonIn(err))
 
 	// 120 batches a minute for a sender, whatever becomes of them.
 	w.clock.Add(time.Minute)

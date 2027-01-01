@@ -413,6 +413,8 @@ type Head struct {
 	Seq    int64
 	Hash   record.Hash
 	Block  int64
+	// Waiting is how far the records reach that wait for a seal, by the names of their segments, or 0 when none waits.
+	Waiting int64
 }
 
 // Heads gives the heads of streams of a sender of the caller, and the number and the hash of a block. No head is older than
@@ -423,13 +425,17 @@ func (s *Service) Heads(ctx context.Context, by caller, device string, streams [
 		return nil, 0, record.Hash{}, err
 	}
 	n, hash, _ := s.Registry.heads.newest()
+	waits, err := s.Segments.Waiting(ctx, is.DeviceID)
+	if err != nil {
+		return nil, 0, record.Hash{}, s.away(ctx, err)
+	}
 	var out []Head
 	for _, stream := range streams {
 		h, err := s.head(ctx, is, stream)
 		if err != nil {
 			return nil, 0, record.Hash{}, err
 		}
-		out = append(out, Head{stream, h.seq, h.hash, h.block})
+		out = append(out, Head{Stream: stream, Seq: h.seq, Hash: h.hash, Block: h.block, Waiting: waitingTo(above(waits[stream], h.seq), h.seq)})
 	}
 	return out, n, hash, nil
 }

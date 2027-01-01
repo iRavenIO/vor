@@ -127,8 +127,16 @@ func takeBatch(s *Service, w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return httpx.JSON(w, http.StatusOK, map[string]any{"stream": took.Stream, "accepted": took.Accepted, "repeated": 0, "waiting": 0,
-		"held": map[string]any{"seq": took.Seq, "hash": took.Hash.String(), "block": took.Block}, "receipt": took.Receipt})
+	held := map[string]any{"seq": took.Seq}
+	if took.Seq > 0 {
+		held["hash"], held["block"] = took.Hash.String(), took.Block
+	}
+	out := map[string]any{"stream": took.Stream, "accepted": took.Accepted, "repeated": 0, "waiting": took.Waiting, "held": held}
+	// A record counts as held only when a receipt names it. Records that wait have none.
+	if took.Receipt != nil {
+		out["receipt"] = took.Receipt
+	}
+	return httpx.JSON(w, http.StatusOK, out)
 }
 
 func showHeads(s *Service, w http.ResponseWriter, r *http.Request) error {
@@ -148,7 +156,7 @@ func showHeads(s *Service, w http.ResponseWriter, r *http.Request) error {
 	}
 	var out []map[string]any
 	for _, h := range found {
-		one := map[string]any{"stream": h.Stream, "seq": h.Seq, "waiting": 0}
+		one := map[string]any{"stream": h.Stream, "seq": h.Seq, "waiting": h.Waiting}
 		if h.Seq > 0 {
 			one["hash"], one["block"] = h.Hash.String(), h.Block
 		}

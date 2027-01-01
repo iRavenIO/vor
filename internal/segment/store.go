@@ -46,9 +46,10 @@ type Sealer interface {
 type Options struct {
 	// Sealed holds the segments that a seal covers and the data keys, and Working the segments that wait. Both can be one
 	// bucket. Neither may keep old versions of an object: a key that is destroyed would stay in one.
-	Sealed, Working Objects
-	Sealer          Sealer
-	Clock           clock.Clock
+	Sealed  Objects
+	Working Shelf
+	Sealer  Sealer
+	Clock   clock.Clock
 	// Tenant names the ledger, as the header of each block does. It is bound into every data key and every segment.
 	Tenant string
 }
