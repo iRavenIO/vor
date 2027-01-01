@@ -16,6 +16,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/clock"
 	"github.com/iRavenIO/odin/pkg/ids"
 	"github.com/iRavenIO/odin/pkg/logx"
+	timecheck "github.com/iRavenIO/vor/internal/clock"
 	ingestion "github.com/iRavenIO/vor/internal/ingest"
 	"github.com/iRavenIO/vor/internal/ledger"
 	"github.com/iRavenIO/vor/internal/note"
@@ -496,6 +497,22 @@ func (p *program) keepLedger(ctx context.Context) error {
 	if err := p.queue.Follow(ctx, settingChanged, settings.hear); err != nil && ctx.Err() == nil {
 		logx.Event(ctx, "setting.changes_not_followed", logx.ErrorKind("queue"))
 	}
+	sources := make(chan struct{}, 1)
+	p.settings.OnChange("vor.time.sources", func() {
+		select {
+		case sources <- struct{}{}:
+		default:
+		}
+	})
+	sweeps.Go(func() {
+		(&ingestion.ClockWatch{Chain: l, Alerts: Alerts{Queue: p.queue}, Clock: clock.System{}, Sources: &timecheck.Checker{
+			Sources: func() []string { return p.settings.List("vor.time.sources") },
+			MaxOffset: func() time.Duration {
+				return time.Duration(p.settings.Int("vor.time.max_offset_ms")) * time.Millisecond
+			},
+			Now: time.Now,
+		}}).Run(ctx, sources)
+	})
 	sweeps.Go(func() {
 		entering{entered: settings, follow: l.Follow, current: p.settings.Int, append: l.Append, people: who}.run(ctx, kick)
 	})

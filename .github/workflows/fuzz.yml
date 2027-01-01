@@ -1,13 +1,13 @@
-# Feeds the readers of blocks and of batches with chance input. It is not a required check: what chance finds is not the fault of the
+# Feeds the readers of blocks, of batches and of a time server's answer with chance input. It is not a required check: what chance finds is not the fault of the
 # change that it runs on.
 name: Fuzz
 
 on:
   pull_request:
-    paths: ["internal/ledger/**", "internal/ingest/**", ".github/workflows/fuzz.yml"]
+    paths: ["internal/ledger/**", "internal/ingest/**", "internal/clock/**", ".github/workflows/fuzz.yml"]
   push:
     branches: [main]
-    paths: ["internal/ledger/**", "internal/ingest/**", ".github/workflows/fuzz.yml"]
+    paths: ["internal/ledger/**", "internal/ingest/**", "internal/clock/**", ".github/workflows/fuzz.yml"]
 
 permissions:
   contents: read
@@ -32,7 +32,7 @@ jobs:
       - run: go test -run '^$' -fuzz FuzzOpenBlock -fuzztime 60s -fuzzminimizetime 1x ./internal/ledger
       - run: go test -run '^$' -fuzz FuzzEntries -fuzztime 60s -fuzzminimizetime 1x ./internal/ledger
   batches:
-    name: Fuzz the reader of batches
+    name: Fuzz the readers of batches and of time
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -43,3 +43,4 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go test -run '^$' -fuzz FuzzReadBatch -fuzztime 60s -fuzzminimizetime 1x ./internal/ingest
+      - run: go test -run '^$' -fuzz FuzzOffsetOf -fuzztime 60s -fuzzminimizetime 1x ./internal/clock

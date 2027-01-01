@@ -32,6 +32,9 @@ func Settings() *settings.Set {
 		// How long copies are kept decides how long deleted content can come back, so it is the owner's. Each change of it is
 		// an entry of the ledger.
 		owners(number("vor.backup.keep_days", 35, 1, 3650)),
+		// The time servers that the clock of ingest is held against, by their full names. None: nothing is known of the clock.
+		{Name: "vor.time.sources", Type: "list", Default: []string{}, MaxItems: 4, WriteRole: "admin"},
+		number("vor.time.max_offset_ms", 1000, 10, 60000),
 		number("vor.export.keep_hours", 24, 1, 168),
 		// The bucket of what is written once. Empty is the bucket of the installation. Another bucket is another ledger, so
 		// this is the owner's.

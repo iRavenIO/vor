@@ -155,6 +155,14 @@ Two copies can take the same stretch at once. The ledger enters one. The object 
 
 `by` is the reference of a person when Odin told this copy who changed the setting. It is `{"kind":"system"}` for a change by a key, for a change that no copy heard of, and when two changes came so close together that only the last value was seen. No other setting gives an entry.
 
+## The clock
+
+A receipt carries the time of Vör's own clock. `vor.time.sources` names one to four time servers by their full names, and `ingest` asks each of them itself: at its start, each hour and when the setting changes. It changes no clock. The middle one of the answers counts: within `vor.time.max_offset_ms` (1,000) the state is `synced`, beyond it `off`. With no source, or when none answers, it is `unknown`.
+
+The state is an entry `clock` of the ledger, with the sources that answered and how far each was from the clock of that copy, in microseconds: at the start, once a day, and when the state changes. `vor.clock.off` is raised while the state is `off`, and `vor.clock.unknown` after an hour without an answer while sources are set.
+
+Batches are taken in every state. A ledger that stops loses records, and the entry says what the time was worth. A name of one label is no source: the names stand in the ledger, so only full host names are taken.
+
 ## The receipt keys
 
 Vör signs with two keys, ML-DSA-87 and ECDSA P-384. `migrate` makes them. The private parts are kept in the database, sealed by the key service under `odin-vor-receipt`, and `ingest` opens them into its memory. Each names its ledger, its epoch and its algorithm, and opens for nothing else. They are never in a file, a variable of the environment or a log. If the key service loses its key, they cannot be opened again.
