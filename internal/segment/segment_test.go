@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/iRavenIO/aviary/go/record"
+	"github.com/iRavenIO/odin/pkg/blob"
 	"github.com/iRavenIO/odin/pkg/errs"
 	"github.com/iRavenIO/odin/pkg/sealer"
 	"github.com/iRavenIO/odin/pkg/testkit"
@@ -40,6 +42,35 @@ type memory struct {
 	// answer, when set, is what a write that was done answers.
 	answer error
 	down   bool
+	// taken is when each object was written, by the clock now. Without a clock a listing tells no time.
+	taken map[string]time.Time
+	now   func() time.Time
+	// page is how many objects a listing gives at once. 0 gives all.
+	page int
+}
+
+func (m *memory) List(_ context.Context, prefix, after string) (out []blob.Object, _ error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.down {
+		return nil, errs.New("store_unavailable")
+	}
+	for _, key := range slices.Sorted(maps.Keys(m.objects)) {
+		if strings.HasPrefix(key, prefix) && key > after && (m.page == 0 || len(out) < m.page) {
+			out = append(out, blob.Object{Key: key, Size: int64(len(m.objects[key])), Modified: m.taken[key]})
+		}
+	}
+	return out, nil
+}
+
+func (m *memory) Delete(_ context.Context, key string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.down {
+		return errs.New("store_unavailable")
+	}
+	delete(m.objects, key)
+	return nil
 }
 
 func (m *memory) Get(_ context.Context, key string) (io.ReadCloser, error) {
@@ -70,6 +101,12 @@ func (m *memory) PutIfAbsent(_ context.Context, key string, r io.Reader, _ int64
 		return false, nil
 	}
 	m.objects[key] = b
+	if m.now != nil {
+		if m.taken == nil {
+			m.taken = map[string]time.Time{}
+		}
+		m.taken[key] = m.now()
+	}
 	return m.answer == nil, m.answer
 }
 

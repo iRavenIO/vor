@@ -520,13 +520,18 @@ func (p *program) keepLedger(ctx context.Context) error {
 	sweeps.Go(func() { who.Run(ctx) })
 	sweeps.Go(func() { senders.Run(ctx) })
 	sweeps.Go(func() { senders.ReadBack(ctx) })
-	p.senders.Store(&ingestion.Service{Registry: senders, Ledger: l, People: who, Labels: p.senderRows(),
+	service := &ingestion.Service{Registry: senders, Ledger: l, People: who, Labels: p.senderRows(),
 		Notes: &note.Notes{Objects: o.of(working), Sealer: p.sealer, Clock: clock.System{}, Tenant: p.tenant}, Cache: p.cache, Clock: clock.System{},
 		Hints:  &ingestion.Hints{Cache: p.cache, Sealer: p.sealer, Clock: clock.System{}, Tenant: p.tenant},
 		Origin: p.baseURL, AutoApprove: func() bool { return p.settings.Bool("vor.senders.auto_approve") },
 		Segments: segment.New(segment.Options{Sealed: o.of(sealed), Working: o.of(working), Sealer: p.sealer, Clock: clock.System{}, Tenant: p.tenant}),
 		Chain:    l, Alerts: Alerts{Queue: p.queue},
-		MaxBatch: func() int64 { return p.settings.Int("vor.ingest.max_batch_mb") << 20 }})
+		MaxBatch:         func() int64 { return p.settings.Int("vor.ingest.max_batch_mb") << 20 },
+		MaxWaiting:       func() int64 { return p.settings.Int("vor.ingest.max_waiting_mb") << 20 },
+		MaxWaitingSender: func() int64 { return p.settings.Int("vor.ingest.max_waiting_sender_mb") << 20 }}
+	p.senders.Store(service)
+	// Only ingest removes a waiting segment for its age.
+	sweeps.Go(func() { service.RunSweep(ctx) })
 	l.Run(ctx)
 	sweeps.Wait()
 	return nil

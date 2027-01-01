@@ -292,6 +292,12 @@ func (p *program) serve(ctx context.Context) error {
 		}
 		return 0
 	})
+	metrics.Gauge("vor_waiting_aged_total", func() float64 {
+		if s := p.senders.Load(); s != nil {
+			return s.Aged()
+		}
+		return 0
+	})
 	internal := http.NewServeMux()
 	internal.Handle("/", metrics.Count(rt.Internal()))
 	internal.Handle("GET /metrics", metrics)

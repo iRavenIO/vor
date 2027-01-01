@@ -118,7 +118,7 @@ The events `odin.vor.sender.enrolled`, `.approved` and `.retired` hold ids only.
 
 ## The batches
 
-`POST /vor/v1/ingest/batches` takes one stretch of one run with the seal that covers its last record, and answers with a receipt. A record counts as held only when a receipt names it. After any other answer the sender keeps the record and sends it again.
+`POST /vor/v1/ingest/batches` takes one stretch of one run, and answers with a receipt for the records that a seal covers. A record counts as held only when a receipt names it. After any other answer the sender keeps the record and sends it again.
 
 The body is `application/x-ndjson`, read as bytes and never repaired. Every line ends with one line feed.
 
@@ -136,16 +136,28 @@ What Vör checks, in this order, and what it answers:
 | The sender is approved | `409 sender_pending`, `409 sender_retired` |
 | At most 120 batches a minute for a sender | `429 rate_limited` |
 | Each record names the sender, the run, its number and the hash of the record before it | `422 batch_refused`, reason `form`, `envelope` or `link`, with `seq` |
-| Each seal has both signatures of the sender's keys, names the sender and the run, and the record at its number has its hash. One seal covers the last record | `422 batch_refused`, reason `seal` or `hash` |
-| The first record is the one after the held head, and follows it | `409 stream_gap` with `details.have`, or `422 batch_refused`, reason `link` |
+| Each seal has both signatures of the sender's keys, names the sender and the run, and the record at its number has its hash. A seal may be that of the record before the batch | `422 batch_refused`, reason `seal` or `hash` |
+| The first record follows the held head, or the end of a stretch that waits | `409 stream_gap` with `details.have`, or `422 batch_refused`, reason `link` |
+| What waits stays within the limits of the stream and of the sender | `413 batch_too_large`, reason `waiting` |
 
-Then Vör writes the stretch as one sealed segment, enters it in the ledger as an entry `segment`, and answers `200` with `held` (the head of the stream now) and `receipt`: the signed header of the block, the hashes of all its entries and the caller's own entry. After `422` nothing of the batch is held.
+Then Vör writes the records up to the newest seal of the batch as one sealed segment, enters it in the ledger as an entry `segment`, and answers `200` with `held` (the held head of the stream now) and `receipt`: the signed header of the block, the hashes of all its entries and the caller's own entries. After `422` nothing of the batch is held.
+
+### Records that wait for a seal
+
+The stretch between two seals can be longer than one batch. So the records behind the newest seal of a batch, and a batch without a seal, **wait**: the answer counts them in `waiting`, and no receipt names them. The sender keeps them until a receipt does.
+
+- A waiting stretch is an object under `wait/<device_id>/<stream>/`, in the form of a segment. No entry of the ledger ever names it.
+- The next batch may follow the held head or the end of a waiting stretch. `409 stream_gap` names both in `details.have`: `seq` and `hash` of the held head, and `waiting`, how far the waiting records reach. The heads route answers `waiting` for each stream too.
+- When a batch brings the seal, Vör finds the waiting stretches that link the held head to that batch, checks every record again, writes them anew as segments under `seg/`, and enters them with the segment of the batch in one block. The one receipt covers all of them. Then it removes the waiting objects.
+- Two stretches that say different things of the same records both wait. The seal decides, and the other one ages out.
+- A waiting stretch is removed after 7 days (the gauge `vor_waiting_aged_total` counts these). Only `ingest` removes, and only under `wait/`. When the remover meets the batch with the seal, that batch answers `409 stream_gap`, and the sender sends the stretch again from the held head.
+- What may wait: `vor.ingest.max_waiting_mb` (256 MiB) and 900 stretches for one stream, `vor.ingest.max_waiting_sender_mb` (1,024 MiB) and 4,096 stretches for one sender.
 
 The entry names the sender, the stream, `first`, `last`, the `head`, the object and its two hashes, the `key` object that opens it, and the number and the time of the seal. It has `ahead` when the time of the seal is more than 10 minutes before that of Vör, and `class` when the class of the sender is not `default`.
 
 When a store is away the answer is `503 store_unavailable` with `Retry-After`, or `503 key_service_unavailable`. After 5 minutes of it `vor.ingest.refusing` is raised, and the next held batch ends it. This version does not take a stretch that begins at or below the held head: it answers `503 store_unavailable` with `details.store` `repeats`.
 
-Two copies can take the same stretch at once. The ledger enters one. The object of the other stays in the store, and no entry names it: the gauge `vor_segments_orphaned_total` counts these, and 100 of one day raise `vor.segments.orphaned`.
+Two copies can take the same stretch at once. The ledger enters one. The object of the other stays in the store, and no entry names it. The same is so for a segment that was written anew when its waiting stretch was removed in that moment: the gauge `vor_segments_orphaned_total` counts these, and 100 of one day raise `vor.segments.orphaned`.
 
 ## The settings in the ledger
 

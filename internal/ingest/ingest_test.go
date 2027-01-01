@@ -25,6 +25,7 @@ import (
 	"github.com/iRavenIO/vor/internal/ledger"
 	"github.com/iRavenIO/vor/internal/note"
 	"github.com/iRavenIO/vor/internal/persons"
+	"github.com/iRavenIO/vor/internal/segment"
 )
 
 const origin = "https://odin.test"
@@ -49,6 +50,9 @@ func signers(t testing.TB, seed byte) []record.Signer {
 type memory struct {
 	mu      sync.Mutex
 	objects map[string][]byte
+	// taken is when each object was written, by the clock now. Without a clock a listing tells no time.
+	taken map[string]time.Time
+	now   func() time.Time
 }
 
 func (m *memory) Get(_ context.Context, key string) (io.ReadCloser, error) {
@@ -66,7 +70,7 @@ func (m *memory) List(_ context.Context, prefix, after string) (out []blob.Objec
 	defer m.mu.Unlock()
 	for _, key := range slices.Sorted(maps.Keys(m.objects)) {
 		if strings.HasPrefix(key, prefix) && key > after {
-			out = append(out, blob.Object{Key: key})
+			out = append(out, blob.Object{Key: key, Size: int64(len(m.objects[key])), Modified: m.taken[key]})
 		}
 	}
 	return out, nil
@@ -80,6 +84,12 @@ func (m *memory) PutIfAbsent(_ context.Context, key string, r io.Reader, _ int64
 		return false, err
 	}
 	m.objects[key] = b
+	if m.now != nil {
+		if m.taken == nil {
+			m.taken = map[string]time.Time{}
+		}
+		m.taken[key] = m.now()
+	}
 	return true, nil
 }
 
@@ -352,7 +362,11 @@ func (w *world) copy() *copyOf {
 	stop := sync.OnceFunc(func() { cancel(); running.Wait() })
 	w.t.Cleanup(stop)
 	p := &people{l: l, refs: w.refs}
+	w.store.now = w.clock.Now
+	mib := func(n int64) func() int64 { return func() int64 { return n << 20 } }
 	return &copyOf{people: p, stop: stop, Service: &Service{Registry: reg, Ledger: l, People: p, Labels: w.db,
+		Segments: segment.New(segment.Options{Sealed: w.store, Working: w.store, Sealer: noSeal{}, Clock: w.clock, Tenant: "tnt_one"}),
+		Chain:    l, Alerts: w.told, MaxBatch: mib(8), MaxWaiting: mib(256), MaxWaitingSender: mib(1024),
 		Notes: &note.Notes{Objects: w.store, Sealer: noSeal{}, Clock: w.clock, Tenant: "tnt_one"}, Cache: w.cache, Clock: w.clock, Origin: origin,
 		Hints:       &Hints{Cache: w.cache, Sealer: noSeal{}, Clock: w.clock, Tenant: "tnt_one"},
 		AutoApprove: func() bool { return w.auto }}}

@@ -3,6 +3,7 @@ package ingest
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -31,9 +32,13 @@ const (
 	refusingAfter = 5 * time.Minute
 )
 
-// Segments writes the segments. *segment.Store is one.
+// Segments writes the segments, and finds, reads and removes the ones that wait. *segment.Store is one.
 type Segments interface {
 	Write(ctx context.Context, area segment.Area, s segment.Stream, at time.Time, c segment.Content) (segment.Written, error)
+	Waiting(ctx context.Context, device string) (map[string][]segment.Waited, error)
+	ReadWaiting(ctx context.Context, s segment.Stream, w segment.Waited) (segment.Content, error)
+	Remove(ctx context.Context, object string) error
+	RemoveOld(ctx context.Context, before time.Time) (int, error)
 }
 
 // Appender takes the entry of a segment. *ledger.Ledger is one.
@@ -41,11 +46,13 @@ type Appender interface {
 	Append(ctx context.Context, entries ...record.Value) (*ledger.Receipt, error)
 }
 
-// Taken is what a held batch is answered with.
+// Taken is what a batch is answered with.
 type Taken struct {
-	Stream   string
-	Accepted int
-	// Seq and Hash are the head of the stream after the batch, and Block the block of its entry.
+	Stream string
+	// Accepted are the records of the batch that the receipt covers, and Waiting those that wait for a seal.
+	Accepted, Waiting int
+	// Seq and Hash are the held head of the stream after the batch, and Block the block of its entry. Receipt is nil when
+	// the batch brought nothing into the ledger.
 	Seq     int64
 	Hash    record.Hash
 	Block   int64
@@ -92,31 +99,35 @@ func links(b Batch) (prev, head record.Hash, err error) {
 	return prev, head, nil
 }
 
-// sealed opens every seal with the keys of the sender and finds the one that covers the last record. A seal is of this
-// sender and this run, and the record at its number has its hash. A seal below the batch proves nothing here and is only
-// checked for its signatures.
-func sealed(b Batch, keys record.Keys) (seq, ts int64, err error) {
-	covered := false
+// covering is the newest seal of a batch that Vör verified.
+type covering struct {
+	// seq is the record that it covers, which can be the one before the batch, and ts the time that it says.
+	seq, ts int64
+	found   bool
+}
+
+// sealed opens every seal with the keys of the sender and gives the newest. A seal is of this sender and this run, and
+// the record at its number has its hash. One of the record before the batch must name the hash that the first record
+// names: it covers what waits. A batch without a seal is no fault: its records wait.
+func sealed(b Batch, keys record.Keys, prev record.Hash) (newest covering, err error) {
 	for _, signed := range b.Seals {
 		seal, err := record.OpenSeal(signed, record.PolicyHybrid, keys)
 		if err != nil || seal.DeviceID != b.Device || seal.Scope != record.ScopeRun || seal.RunID != b.Stream ||
-			seal.Seq > b.Last() || seal.Seq < b.First-1 {
-			return 0, 0, refusal(reasonSeal, 0)
+			seal.Seq > b.Last() || seal.Seq < b.First-1 || seal.Seq < 1 {
+			return covering{}, refusal(reasonSeal, 0)
 		}
-		if seal.Seq < b.First {
-			continue // the record before the batch: the held head answers for it
+		claimed := prev
+		if seal.Seq >= b.First {
+			claimed = record.HashOf(b.Records[seal.Seq-b.First])
 		}
-		if seal.Head != record.HashOf(b.Records[seal.Seq-b.First]) {
-			return 0, 0, refusal(reasonHash, seal.Seq)
+		if seal.Head != claimed {
+			return covering{}, refusal(reasonHash, seal.Seq)
 		}
-		if seal.Seq == b.Last() {
-			covered, seq, ts = true, seal.Seq, seal.Ts
+		if !newest.found || seal.Seq > newest.seq {
+			newest = covering{seal.Seq, seal.Ts, true}
 		}
 	}
-	if !covered {
-		return 0, 0, refusal(reasonSeal, b.Last())
-	}
-	return seq, ts, nil
+	return newest, nil
 }
 
 func keysOf(is domain.Sender) (record.Keys, error) {
@@ -158,14 +169,23 @@ func (s *Service) back(ctx context.Context) {
 	}
 }
 
-// orphan counts a segment that was written and that no entry names. It stays where it is.
-func (s *Service) orphan(ctx context.Context) {
-	s.orphans.Add(1)
+// orphan counts segments that were written and that no entry names. They stay where they are.
+func (s *Service) orphan(ctx context.Context, n int) {
+	if n == 0 {
+		return
+	}
+	s.orphans.Add(int64(n))
 	logx.Event(ctx, "ingest.segment_orphaned")
 	day := s.Clock.Now().UTC().Format("2006-01-02")
-	n, err := s.Cache.Incr(ctx, cache.Key("vor", "orphans", day), 48*time.Hour)
-	if err == nil && n >= orphansADay && s.Alerts != nil {
-		if s.Alerts.Raise(ctx, OrphanedAlert, map[string]any{"day": day, "count": n}) != nil {
+	var count int64
+	for range n {
+		var err error
+		if count, err = s.Cache.Incr(ctx, cache.Key("vor", "orphans", day), 48*time.Hour); err != nil {
+			return
+		}
+	}
+	if count >= orphansADay && s.Alerts != nil {
+		if s.Alerts.Raise(ctx, OrphanedAlert, map[string]any{"day": day, "count": count}) != nil {
 			logx.Event(ctx, "ingest.alert_not_raised")
 		}
 	}
@@ -174,10 +194,87 @@ func (s *Service) orphan(ctx context.Context) {
 // Orphans is how many segments this copy wrote that no entry names, since its start.
 func (s *Service) Orphans() float64 { return float64(s.orphans.Load()) }
 
-// Take holds a batch: it checks every record and seal, writes the stretch as a segment, enters it in the ledger and gives
-// the receipt. After any error nothing of the batch is entered.
+// written is what a batch wrote for the ledger: the segments under seg/ and their entries.
+type written struct {
+	// from is the held head that it was written for.
+	from    end
+	entries []record.Value
+	// copied are the waiting segments whose records it wrote anew.
+	copied []segment.Waited
+}
+
+func segmentEntry(is domain.Sender, stream string, c segment.Content, w segment.Written, seal covering, at time.Time) record.Value {
+	members := []record.Member{text("kind", ledger.KindSegment), text("device_id", is.DeviceID), text("stream", stream),
+		record.Field("first", record.WholeValue(c.First)), record.Field("last", record.WholeValue(c.Last)),
+		text("head", c.Head.String()), text("object", w.Object), text("object_hash", w.ObjectHash),
+		text("plain_hash", w.PlainHash), text("key", w.Key),
+		record.Field("seal_seq", record.WholeValue(seal.seq)), record.Field("seal_ts", record.WholeValue(seal.ts))}
+	if time.UnixMicro(seal.ts).Sub(at) > aheadBy {
+		members = append(members, record.Field("ahead", record.BoolValue(true)))
+	}
+	if is.Class != domain.DefaultClass {
+		members = append(members, text("class", is.Class))
+	}
+	return record.ObjectValue(members...)
+}
+
+// hold writes what a seal covers as segments under seg/: the records of the waiting segments anew, in their order, and
+// then the records of the batch up to the seal. An entry never names an object under wait/. The seals stand in the last
+// segment. What it wrote is in out, also after an error.
+func (s *Service) hold(ctx context.Context, is domain.Sender, stream segment.Stream, b Batch, seal covering,
+	path []segment.Waited, prev, sealHash record.Hash, out *written) error {
+	at, cur, cut := s.Clock.Now(), out.from, seal.seq-b.First+1
+	write := func(c segment.Content) error {
+		w, err := s.Segments.Write(ctx, segment.Held, stream, at, c)
+		if errors.Is(err, segment.ErrDamaged) || errors.Is(err, segment.ErrKeyGone) {
+			return err // the key of the stream is not what it was: waiting does not help
+		}
+		if err != nil {
+			return s.away(ctx, err)
+		}
+		out.entries = append(out.entries, segmentEntry(is, b.Stream, c, w, seal, at))
+		return nil
+	}
+	for i, w := range path {
+		c, ok, err := s.opened(ctx, stream, b.RecordSchema, w)
+		if err != nil {
+			return s.away(ctx, err)
+		}
+		if !ok || c.First != cur.seq+1 || c.Prev != cur.hash {
+			return errGone
+		}
+		c.Seals = nil
+		if cut == 0 && i == len(path)-1 {
+			c.Seals = b.Seals
+		}
+		if err := write(c); err != nil {
+			return err
+		}
+		out.copied, cur = append(out.copied, w), end{c.Last, c.Head}
+	}
+	if cut == 0 {
+		return nil
+	}
+	return write(segment.Content{RecordSchema: b.RecordSchema, First: b.First, Last: seal.seq, Prev: prev, Head: sealHash,
+		Records: b.Records[:cut], Seals: b.Seals})
+}
+
+// Take holds a batch. It checks every record and seal. The records up to the newest seal become a segment with an entry
+// in the ledger, together with the records that waited for that seal, and the one receipt covers all of them. The records
+// behind that seal, and a batch without a seal, wait: they have no receipt. After any error nothing of the batch is
+// entered.
 func (s *Service) Take(ctx context.Context, by caller, b Batch) (Taken, error) {
-	var prev, last record.Hash
+	var (
+		prev, last      record.Hash
+		wrote           *written
+		tailed, entered bool
+	)
+	defer func() {
+		if wrote != nil && !entered {
+			// The segments are in the store, and no entry names them. They are never entered later and never removed.
+			s.orphan(ctx, len(wrote.entries))
+		}
+	}()
 	for round := range tries {
 		now, err := s.current(ctx)
 		if err != nil {
@@ -216,7 +313,7 @@ func (s *Service) Take(ctx context.Context, by caller, b Batch) (Taken, error) {
 		if err != nil {
 			return Taken{}, err
 		}
-		sealSeq, sealTs, err := sealed(b, keys)
+		seal, err := sealed(b, keys, prev)
 		if err != nil {
 			return Taken{}, err
 		}
@@ -224,65 +321,116 @@ func (s *Service) Take(ctx context.Context, by caller, b Batch) (Taken, error) {
 		if err != nil {
 			return Taken{}, err
 		}
-		switch {
-		case b.First > held.seq+1:
-			have := map[string]any{"seq": held.seq}
-			if held.seq > 0 {
-				have["hash"] = held.hash.String()
-			}
-			return Taken{}, errs.New("stream_gap", map[string]any{"have": have})
-		case b.First <= held.seq:
+		if b.First <= held.seq {
 			// Records that are held already are answered by a later version.
 			return Taken{}, errs.New("store_unavailable", map[string]any{"store": "repeats", "retry_after": storeRetry})
-		case prev != held.hash:
-			return Taken{}, refusal(reasonLink, b.First)
 		}
-		at := s.Clock.Now()
-		w, err := s.Segments.Write(ctx, segment.Held, segment.Stream{Owner: is.Owner, Device: is.DeviceID, ID: b.Stream}, at,
-			segment.Content{RecordSchema: b.RecordSchema, First: b.First, Last: b.Last(), Prev: prev, Head: last,
-				Records: b.Records, Seals: b.Seals})
-		if errors.Is(err, segment.ErrDamaged) || errors.Is(err, segment.ErrKeyGone) {
-			return Taken{}, err // the key of the stream is not what it was: waiting does not help
-		}
+		stream, from := segment.Stream{Owner: is.Owner, Device: is.DeviceID, ID: b.Stream}, end{b.First - 1, prev}
+		waits, err := s.Segments.Waiting(ctx, is.DeviceID)
 		if err != nil {
 			return Taken{}, s.away(ctx, err)
 		}
-		members := []record.Member{text("kind", ledger.KindSegment), text("device_id", is.DeviceID), text("stream", b.Stream),
-			record.Field("first", record.WholeValue(b.First)), record.Field("last", record.WholeValue(b.Last())),
-			text("head", last.String()), text("object", w.Object), text("object_hash", w.ObjectHash),
-			text("plain_hash", w.PlainHash), text("key", w.Key),
-			record.Field("seal_seq", record.WholeValue(sealSeq)), record.Field("seal_ts", record.WholeValue(sealTs))}
-		if time.UnixMicro(sealTs).Sub(at) > aheadBy {
-			members = append(members, record.Field("ahead", record.BoolValue(true)))
+		mine := above(waits[b.Stream], held.seq)
+		var others int64
+		count := 0
+		for id, all := range waits {
+			if id != b.Stream {
+				others, count = others+bytesOf(all), count+len(all)
+			}
 		}
-		if is.Class != domain.DefaultClass {
-			members = append(members, text("class", is.Class))
+		switch {
+		case b.First > reach(mine, held.seq)+1:
+			return Taken{}, gap(held, mine)
+		case from.seq == held.seq && prev != held.hash:
+			return Taken{}, refusal(reasonLink, b.First)
 		}
-		receipt, err := s.append1(ctx, record.ObjectValue(members...))
+		if !seal.found || seal.seq <= held.seq {
+			// No seal covers a record that is not held: the whole batch waits.
+			if err := s.follows(ctx, stream, b.RecordSchema, held, mine, from); err != nil {
+				return Taken{}, err
+			}
+			all := segment.Content{RecordSchema: b.RecordSchema, First: b.First, Last: b.Last(), Prev: prev, Head: last, Records: b.Records}
+			if err := s.shelve(ctx, stream, all, mine, others, count); err != nil {
+				return Taken{}, err
+			}
+			s.back(ctx)
+			return Taken{Stream: b.Stream, Waiting: len(b.Records), Seq: held.seq, Hash: held.hash, Block: held.block}, nil
+		}
+		path, ok, err := s.way(ctx, stream, b.RecordSchema, held, mine, from)
 		if err != nil {
-			// The segment is in the store, and no entry names it. It is never entered later and never removed.
-			s.orphan(ctx)
+			return Taken{}, s.away(ctx, err)
 		}
+		if !ok {
+			return Taken{}, gap(held, mine)
+		}
+		if s.Between != nil {
+			s.Between("found")
+		}
+		cut, sealHash := seal.seq-b.First+1, prev
+		if cut > 0 {
+			sealHash = record.HashOf(b.Records[cut-1])
+		}
+		if int(cut) < len(b.Records) && !tailed {
+			// The records behind the seal wait. The waiting segments that this batch brings in no longer count.
+			rest := slices.DeleteFunc(slices.Clone(mine), func(w segment.Waited) bool { return slices.Contains(path, w) })
+			tail := segment.Content{RecordSchema: b.RecordSchema, First: seal.seq + 1, Last: b.Last(), Prev: sealHash, Head: last, Records: b.Records[cut:]}
+			if err := s.shelve(ctx, stream, tail, rest, others, count); err != nil {
+				return Taken{}, err
+			}
+			tailed = true
+		}
+		if wrote != nil && wrote.from != (end{held.seq, held.hash}) {
+			// The head moved since the segments were written: they are for a stretch that no longer begins there.
+			s.orphan(ctx, len(wrote.entries))
+			wrote = nil
+		}
+		if wrote == nil {
+			wrote = &written{from: end{held.seq, held.hash}}
+			err := s.hold(ctx, is, stream, b, seal, path, prev, sealHash, wrote)
+			if errors.Is(err, errGone) {
+				// The remover was here between the two reads. What was written so far is for nothing, and the batch is
+				// judged again with what waits now.
+				s.orphan(ctx, len(wrote.entries))
+				wrote = nil
+				continue
+			}
+			if err != nil {
+				return Taken{}, err
+			}
+		}
+		if s.Between != nil {
+			s.Between("copied")
+		}
+		receipt, err := s.appendAll(ctx, wrote.entries...)
 		if errors.Is(err, ledger.ErrDropped) {
 			continue // another copy was first, or the sender changed: the batch is judged again from the start
 		}
 		if err != nil {
 			return Taken{}, err
 		}
+		entered = true
+		// The block was read back. Only now do the waiting segments go: until here a reader could need them.
+		for _, w := range wrote.copied {
+			if s.Segments.Remove(ctx, w.Object) != nil {
+				logx.Event(ctx, "ingest.waiting_not_removed", logx.ErrorKind("store"))
+			}
+		}
 		s.back(ctx)
-		return Taken{Stream: b.Stream, Accepted: len(b.Records), Seq: b.Last(), Hash: last, Block: receipt.Block, Receipt: receipt}, nil
+		return Taken{Stream: b.Stream, Accepted: int(cut), Waiting: len(b.Records) - int(cut), Seq: seal.seq, Hash: sealHash,
+			Block: receipt.Block, Receipt: receipt}, nil
 	}
 	return Taken{}, errs.New("store_unavailable", map[string]any{"store": "ledger", "retry_after": storeRetry})
 }
 
-func (s *Service) append1(ctx context.Context, entry record.Value) (*ledger.Receipt, error) {
+func (s *Service) appendAll(ctx context.Context, entries ...record.Value) (*ledger.Receipt, error) {
 	ctx, cancel := context.WithTimeout(ctx, actFor)
 	defer cancel()
-	return s.Chain.Append(ctx, entry)
+	return s.Chain.Append(ctx, entries...)
 }
 
 // counters of the service. They are in a type of their own so that a Service can still be made as a literal.
 type counters struct {
 	orphans  atomic.Int64
+	aged     atomic.Int64 // waiting segments that were removed for their age
 	refusing atomic.Int64 // since when batches are refused because a store is away, in nanoseconds, or 0
 }
