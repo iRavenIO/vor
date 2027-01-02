@@ -166,6 +166,21 @@ func (className) fits(v record.Value) bool {
 	return ok && classForm.MatchString(text)
 }
 
+// settingValue is a number, also for yes (1) and no (0), or the hash of what is no number.
+type settingValue struct{}
+
+func (settingValue) fits(v record.Value) bool { return whole{}.fits(v) || hashed{}.fits(v) }
+
+// version is the version of a release: three numbers, and what a build adds to them.
+type version struct{}
+
+var versionForm = regexp.MustCompile(`^v?[0-9]{1,6}(\.[0-9]{1,6}){2}([.+-][0-9A-Za-z.+-]{1,40})?$`)
+
+func (version) fits(v record.Value) bool {
+	text, ok := v.Text()
+	return ok && versionForm.MatchString(text)
+}
+
 // publicKeys are public keys in full, each with its digest.
 var publicKeys = list{object{
 	"alg":        {form: words{record.AlgMLDSA87, record.AlgECDSAP384}},
@@ -361,29 +376,62 @@ var kinds = map[string]object{
 		"state": {form: hashed{}},
 		"by":    {form: actor},
 	},
+	// Another version began to write. forms is the SHA-384 hash of its list of forms.
+	KindWriter: {
+		"kind":    {form: words{KindWriter}},
+		"version": {form: version{}},
+		"forms":   {form: hashed{}},
+	},
+	// An alert rose or ended. Or somebody said, in words that lie beside the chain, what the cause was and what was done: that
+	// entry has no state.
+	KindAlert: {
+		"kind":  {form: words{KindAlert}},
+		"key":   {form: words(AlertKeys)},
+		"state": {form: words{AlertRaised, AlertCleared}, optional: true},
+		"said":  {form: hashed{}, optional: true},
+		"note":  {form: id("vnt"), optional: true},
+		"by":    {form: actor, optional: true},
+	},
 	KindSetting: {
 		"kind": {form: words{KindSetting}},
 		"name": {form: words(Settings)},
-		"old":  {form: whole{}},
-		"new":  {form: whole{}},
+		"old":  {form: settingValue{}},
+		"new":  {form: settingValue{}},
 		"by":   {form: actor},
 	},
 }
 
-// Settings are the settings whose changes are entries. The list is closed: a name is a word of it, never a text.
-var Settings = []string{"vor.backup.keep_days"}
+// Settings are the settings whose changes are entries: every one of Vör. The list is closed: a name is a word of it, never a
+// text.
+var Settings = []string{"vor.backup.keep_days", "vor.check.hours", "vor.delete.two_person", "vor.export.keep_hours",
+	"vor.heimdall.service_key", "vor.ingest.max_batch_mb", "vor.ingest.max_waiting_mb", "vor.ingest.max_waiting_sender_mb",
+	"vor.ledger.block_ms", "vor.notes.keep_days", "vor.retention.delay_days", "vor.review.every_days", "vor.senders.auto_approve",
+	"vor.senders.silent_days", "vor.store.sealed_bucket", "vor.time.max_offset_ms", "vor.time.sources", "vor.time.stamp_minutes",
+	"vor.time.tsa_certs", "vor.time.tsa_url"}
+
+// AlertKeys are the alerts of Vör. This list is closed too.
+var AlertKeys = []string{"vor.clock.off", "vor.clock.unknown", "vor.index.behind", "vor.ingest.refusing", "vor.ledger.behind",
+	"vor.ledger.damaged", "vor.ledger.unreadable", "vor.persons.differ", "vor.persons.missing", "vor.retention.pending",
+	"vor.review.due", "vor.segments.orphaned", "vor.sender.forked", "vor.sender.pending", "vor.sender.refused", "vor.sender.silent",
+	"vor.senders.differ", "vor.state.differ", "vor.timestamp.cert_ends", "vor.timestamp.failed"}
+
+// What an entry says of an alert.
+const (
+	AlertRaised  = "raised"
+	AlertCleared = "cleared"
+)
 
 // reserved are the kinds that have a meaning in the form and that this version does not write yet.
-var reserved = []string{"alert",
-	"writer", "copy", "witness", "tree", "renewal", "repaired"}
+var reserved = []string{"copy", "witness", "tree", "renewal", "repaired"}
 
 // numbers has the number of the form of each kind, as forms.txt lists it.
 var numbers = map[string]int{kindEpoch: 1, kindIdle: 1, KindPerson: 1, KindSender: 1, KindSegment: 1, KindSetting: 1, KindClock: 1, KindFork: 1,
-	KindTimestamp: 1, KindExport: 1, KindTombstone: 1, KindHold: 1, KindRelease: 1, KindRetention: 1, KindWithdrawn: 1, KindAccess: 1, KindReview: 1}
+	KindTimestamp: 1, KindExport: 1, KindTombstone: 1, KindHold: 1, KindRelease: 1, KindRetention: 1, KindWithdrawn: 1, KindAccess: 1, KindReview: 1,
+	KindWriter: 1, KindAlert: 1}
 
 // written are the kinds that this version writes.
 var written = []string{kindEpoch, kindIdle, KindPerson, KindSender, KindSegment, KindSetting, KindClock, KindFork, KindTimestamp, KindExport, KindTombstone, KindHold, KindRelease,
-	KindRetention, KindWithdrawn, KindAccess, KindReview}
+	KindRetention, KindWithdrawn, KindAccess, KindReview, KindWriter, KindAlert}
 
 // Forms gives every kind of entry that this version knows, as the name of its line in forms.txt, with its number. A kind
 // without a number has 0, which no line can say.

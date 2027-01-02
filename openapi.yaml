@@ -295,6 +295,38 @@ paths:
                   hash: { type: string }
                   header: { type: string, description: "the signed header of the block, in base64" }
         "default": { $ref: "#/components/responses/Error" }
+  /vor/v1/acts/alerts/{key}/note:
+    post:
+      operationId: noteAlert
+      summary: Says what the cause of an alert was and what was done (vor.alerts.write, which the owner and an admin have).
+      description: |
+        Takes Idempotency-Key. The ledger gets an entry `alert` with the key, the hash of the text and who wrote it. Nothing
+        acts on it, and it does not end the alert.
+        Errors: 400 invalid_request, 404 alert_not_found, 503 ledger_behind, 503 store_unavailable.
+      parameters:
+        - { name: key, in: path, required: true, schema: { type: string }, description: "the key of the alert, as vor.clock.off" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              additionalProperties: false
+              properties:
+                text: { type: string, description: "kept beside the ledger, as the reason of a deletion" }
+      responses:
+        "200":
+          description: the entry
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [key, block]
+                properties:
+                  key: { type: string }
+                  block: { type: integer, description: "the block of the entry" }
+        "default": { $ref: "#/components/responses/Error" }
   /vor/v1/acts/reviews:
     post:
       operationId: createReview

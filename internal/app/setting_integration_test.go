@@ -38,8 +38,9 @@ func TestSetting_OneEntryForAChange(t *testing.T) {
 	var now atomic.Int64
 	now.Store(35)
 	of := func(c *sendingCopy) entering {
-		return entering{entered: c.settings, follow: c.ledger.Follow, current: func(string) int64 { return now.Load() },
-			append: c.ledger.Append, people: c.people}
+		return entering{entered: c.settings, follow: c.ledger.Follow, names: []string{keepDays},
+			current: func(context.Context, string) (string, bool) { return written(now.Load()), true },
+			append:  c.ledger.Append, people: c.people}
 	}
 	both := func(copies ...*sendingCopy) {
 		var all sync.WaitGroup
@@ -80,7 +81,7 @@ func TestSetting_OneEntryForAChange(t *testing.T) {
 	changes = s.changes(t)
 	require.Len(t, changes, 3)
 	require.Equal(t, entryOf(45, 50, bySystem), changes[2])
-	require.Equal(t, []string{keepDays + " 50"}, s.read(t, "SELECT setting || ' ' || value FROM vor_setting_entered"))
+	require.Equal(t, []string{keepDays + " 50"}, s.read(t, "SELECT about || ' ' || value FROM vor_entered"))
 }
 
 // The rows keep the newest entry of each setting: an older block changes nothing.
@@ -91,13 +92,13 @@ func TestSetting_TheRows(t *testing.T) {
 	have, err := rows.Entered(t.Context())
 	require.NoError(t, err)
 	require.Empty(t, have)
-	for _, e := range []domain.Entered{{Value: 40, Block: 5}, {Value: 50, Block: 9}, {Value: 45, Block: 7}, {Value: 60, Block: 9}} {
+	for _, e := range []domain.Entered{{Value: "40", Block: 5}, {Value: "50", Block: 9}, {Value: "45", Block: 7}, {Value: "60", Block: 9}} {
 		require.NoError(t, rows.Enter(t.Context(), keepDays, e))
 	}
-	require.NoError(t, rows.Enter(t.Context(), "other", domain.Entered{Value: 1, Block: 2}))
+	require.NoError(t, rows.Enter(t.Context(), "other", domain.Entered{Value: "1", Block: 2}))
 	have, err = rows.Entered(t.Context())
 	require.NoError(t, err)
-	require.Equal(t, map[string]domain.Entered{keepDays: {Value: 50, Block: 9}, "other": {Value: 1, Block: 2}}, have)
+	require.Equal(t, map[string]domain.Entered{keepDays: {Value: "50", Block: 9}, "other": {Value: "1", Block: 2}}, have)
 	other := &store.Settings{DB: s.db, Tenant: "tnt_other", Clock: clock.System{}}
 	have, err = other.Entered(t.Context())
 	require.NoError(t, err)

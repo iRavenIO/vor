@@ -114,7 +114,7 @@ func (o *owners) Owner(ctx context.Context, device string) (string, error) {
 func (p *program) newIndexer(o *areas, rows index.Rows) *index.Indexer {
 	return index.New(index.Options{Chain: p.blocks(o.of(sealed)),
 		Segments: segment.New(segment.Options{Sealed: o.of(sealed), Working: o.of(working), Sealer: p.sealer, Clock: clock.System{}, Tenant: p.tenant}),
-		Rows:     rows, Owners: &owners{rows: p.senderRows()}, Alerts: Alerts{Queue: p.queue}, Clock: clock.System{}})
+		Rows:     rows, Owners: &owners{rows: p.senderRows()}, Alerts: p.alerts(), Clock: clock.System{}})
 }
 
 // announcing tells the indexer of each block that this copy sees while it is new. It never holds the ledger up: a block

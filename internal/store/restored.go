@@ -27,7 +27,7 @@ func (s *Restores) Known(ctx context.Context) (epoch, indexed int64, err error) 
 }
 
 // copies are the tables that only copy what the ledger says. Each is made again from it.
-var copies = []string{"vor_sender", "vor_sender_key", "vor_setting_entered", "vor_person", "vor_person_erased", "vor_person_applied",
+var copies = []string{"vor_sender", "vor_sender_key", "vor_entered", "vor_person", "vor_person_erased", "vor_person_applied",
 	"vor_class", "vor_hold", "vor_rule_applied", "vor_note", "vor_note_applied", "vor_deletion_applied", "vor_review", "vor_review_applied"}
 
 // Begin empties every copy of the ledger, all or nothing, and keeps the deletions whose tombstone was at the block from or

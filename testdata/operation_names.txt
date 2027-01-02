@@ -13,6 +13,7 @@ GET /vor/v1/senders/{id} readSender
 GET /vor/v1/senders/{id}/streams/{stream} getStream
 GET /vor/v1/senders/{id}/streams/{stream}/records listRecords
 GET /vor/v1/streams listStreams
+POST /vor/v1/acts/alerts/{key}/note noteAlert
 POST /vor/v1/acts/changes/{id}/confirm confirmChange
 POST /vor/v1/acts/deletions/{id}/confirm confirmDeletion
 POST /vor/v1/acts/holds createHold

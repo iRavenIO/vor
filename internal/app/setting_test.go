@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -11,6 +13,7 @@ import (
 
 	"github.com/iRavenIO/aviary/go/record"
 	"github.com/iRavenIO/odin/pkg/queue"
+	root "github.com/iRavenIO/vor"
 	"github.com/iRavenIO/vor/internal/domain"
 	"github.com/iRavenIO/vor/internal/ledger"
 	"github.com/iRavenIO/vor/internal/persons"
@@ -130,9 +133,10 @@ type settingWorld struct {
 }
 
 func (w *settingWorld) copy() entering {
-	e := newEntered(w.table, func(string) int64 { return 35 })
+	e := newEntered(w.table, func(string) string { return "35" })
 	w.chain.copies = append([]*entered{e}, w.chain.copies...)
-	return entering{entered: e, follow: w.chain.follow, current: func(string) int64 { return w.now }, append: w.chain.Append, people: w.chain.people()}
+	return entering{entered: e, follow: w.chain.follow, names: []string{keepDays},
+		current: func(context.Context, string) (string, bool) { return written(w.now), true }, append: w.chain.Append, people: w.chain.people()}
 }
 
 // newSettingWorld begins with a ledger of one block, as every ledger that runs has.
@@ -163,7 +167,7 @@ func TestSetting_AChangeIsEnteredOnce(t *testing.T) {
 	two.enter(ctx)
 	one.enter(ctx)
 	require.Equal(t, []string{entryOf(35, 40, bySystem)}, w.chain.settings())
-	require.Equal(t, domain.Entered{Value: 40, Block: 2}, w.table.rows[keepDays])
+	require.Equal(t, domain.Entered{Value: "40", Block: 2}, w.table.rows[keepDays])
 
 	// Both copies see the change at once.
 	w.now = 50
@@ -216,7 +220,7 @@ func TestSetting_WhoChangedIt(t *testing.T) {
 	}
 	// Another setting changes: nothing is entered, and nobody is noted for it.
 	n := len(w.chain.settings())
-	told("vor.check.hours", "user", "usr_ben")
+	told("vor.other", "user", "usr_ben")
 	c.enter(ctx)
 	require.Len(t, w.chain.settings(), n)
 	c.entered.hear(queue.Message{Data: []byte(`{"name":"` + keepDays + `"}`)})
@@ -230,7 +234,7 @@ func TestSetting_TheJudge(t *testing.T) {
 	w := newSettingWorld()
 	c := w.copy()
 	entry := func(name string, before, after int64) []ledger.Entry {
-		e, err := ledger.NewEntry(settingEntry(name, before, after, record.ObjectValue(record.Field("kind", record.TextValue("system")))))
+		e, err := ledger.NewEntry(settingEntry(name, written(before), written(after), record.ObjectValue(record.Field("kind", record.TextValue("system")))))
 		require.NoError(t, err)
 		return []ledger.Entry{e}
 	}
@@ -244,14 +248,14 @@ func TestSetting_TheJudge(t *testing.T) {
 	w.table.down = false
 	require.NoError(t, c.entered.Seen(t.Context(), &ledger.Block{N: 1}))
 	got := c.entered.Judge([][]ledger.Entry{entry(keepDays, 35, 40), entry(keepDays, 35, 40), entry(keepDays, 40, 41), entry(keepDays, 41, 41),
-		entry(keepDays, 30, 41), entry("vor.check.hours", 24, 25), {other}})
+		entry(keepDays, 30, 41), entry("vor.other", 24, 25), {other}})
 	for i, ok := range []bool{true, false, true, false, false, false, true} {
 		require.Equal(t, ok, got[i] == nil, "call %d", i)
 	}
 	// What was judged is not yet what the ledger has.
 	value, loaded := c.entered.value(keepDays)
 	require.True(t, loaded)
-	require.EqualValues(t, 35, value)
+	require.Equal(t, "35", value)
 
 	// A block that was seen twice, and an older one after a newer one, change nothing.
 	block := func(n, before, after int64) *ledger.Block {
@@ -261,10 +265,53 @@ func TestSetting_TheJudge(t *testing.T) {
 	require.NoError(t, c.entered.Seen(t.Context(), block(5, 35, 40)))
 	require.NoError(t, c.entered.Seen(t.Context(), block(3, 20, 35)))
 	value, _ = c.entered.value(keepDays)
-	require.EqualValues(t, 40, value)
-	require.Equal(t, domain.Entered{Value: 40, Block: 5}, w.table.rows[keepDays])
+	require.Equal(t, "40", value)
+	require.Equal(t, domain.Entered{Value: "40", Block: 5}, w.table.rows[keepDays])
 	w.table.down = true
 	require.Error(t, c.entered.Seen(t.Context(), block(6, 40, 50)))
 	value, _ = c.entered.value(keepDays)
-	require.EqualValues(t, 40, value, "a block whose row could not be written is not taken up")
+	require.Equal(t, "40", value, "a block whose row could not be written is not taken up")
+}
+
+// Two changes in one block: the later one counts.
+func TestSetting_TwoChangesInOneBlock(t *testing.T) {
+	w := newSettingWorld()
+	c := w.copy()
+	var entries []ledger.Entry
+	for _, of := range [][2]string{{"35", "40"}, {"40", "50"}} {
+		e, err := ledger.NewEntry(settingEntry(keepDays, of[0], of[1], record.ObjectValue(record.Field("kind", record.TextValue("system")))))
+		require.NoError(t, err)
+		entries = append(entries, e)
+	}
+	require.NoError(t, c.entered.Seen(t.Context(), &ledger.Block{N: 2, Entries: entries}))
+	value, _ := c.entered.value(keepDays)
+	require.Equal(t, "50", value)
+	require.Equal(t, domain.Entered{Value: "50", Block: 2}, w.table.rows[keepDays])
+}
+
+// Every setting of Vör is on the list of the ledger, each with a value that an entry takes.
+func TestSetting_TheListIsWhole(t *testing.T) {
+	var all []string
+	for name, d := range root.Settings().Defs() {
+		if !strings.HasPrefix(name, "vor.") {
+			continue
+		}
+		all = append(all, name)
+		e, err := ledger.NewEntry(settingEntry(name, written(d.Default), written("another"), record.ObjectValue(record.Field("kind", record.TextValue("system")))))
+		require.NoError(t, err)
+		require.True(t, e.Known(), name)
+	}
+	slices.Sort(all)
+	require.Equal(t, all, ledger.Settings)
+}
+
+// What is no number is a hash, and nothing of it can be read in the ledger.
+func TestSetting_HowItIsWritten(t *testing.T) {
+	require.Equal(t, []string{"7", "1", "0", "0"}, []string{written(7), written(true), written(false), written(nil)})
+	for _, value := range []any{"https://time.example.org", "", []string{"time.example.org"}, []string{}} {
+		_, ok := record.ParseHash(written(value))
+		require.True(t, ok, value)
+	}
+	require.Equal(t, written([]string{}), written([]string(nil)))
+	require.NotEqual(t, written([]string{"a", "b"}), written([]string{"b", "a"}))
 }

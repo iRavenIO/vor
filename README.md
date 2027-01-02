@@ -483,13 +483,32 @@ A person types a reason for a deletion or for the end of a sender. No text goes 
 - **A hold over everything** refuses both with `409 held`. A hold over a stream, a sender or a person does not cover a note.
 - **Objects that no entry names.** A service can stop between the note and its entry, and a copy of the store can bring a removed note back. Each hour `ingest` looks for such objects older than a day, asks the whole ledger, and removes what it does not name.
 
-## The settings in the ledger
+## What the ledger says of Vör itself
 
-`vor.backup.keep_days` says how long copies are kept, and so how long deleted content can come back. Only the owner changes it. Each change is an entry `setting` of the ledger with the name, the old and the new value, and `by`.
+Whoever keeps a log must be able to show when the logging was changed and when it failed. So the ledger also says what happened to Vör. Nothing acts on these entries: they are evidence only.
 
-`ingest` compares the value of the setting with the value that the ledger has: at its start, after each change and each minute. So a change that was made while no copy ran is entered too. The ledger takes an entry only when it begins at the value that the ledger has, so of several copies one enters a change. The table `vor_setting_entered` is a copy of the newest entry of each setting.
+### Settings
 
-`by` is the reference of a person when Odin told this copy who changed the setting. It is `{"kind":"system"}` for a change by a key, for a change that no copy heard of, and when two changes came so close together that only the last value was seen. No other setting gives an entry.
+Each change of a setting that begins with `vor.` is an entry `setting` with the name, the old and the new value, and `by`. A number stands as it is. Yes is 1 and no is 0. A text or a list, such as an address or a certificate, stands as its SHA-384 hash, a list over its JSON. Of a secret the ledger says only whether there is one (1) or not (0), so the change of one secret to another gives no entry.
+
+`ingest` compares the value of each setting with the value that the ledger has: at its start, after each change and each minute. So a change that was made while no copy ran is entered too. The ledger takes an entry only when it begins at the value that the ledger has, so of several copies one enters a change. The ledger begins with the defaults: a setting that had another value before this version is entered once, at the first start.
+
+`by` is the reference of a person when Odin told this copy who changed the setting. It is `{"kind":"system"}` for a change by a key, for a change that no copy heard of, and when two changes came so close together that only the last value was seen.
+
+`vor.backup.keep_days` says how long copies are kept, and so how long deleted content can come back. Only the owner changes it.
+
+### Versions
+
+When a copy of `vor ingest` starts with another version than the newest entry `writer` names, it writes one: the version, and as `forms` the SHA-384 hash of its `forms.txt`. While an upgrade runs, copies of two versions are there, and a restart of an old one is an entry too.
+
+### Alerts
+
+Each alert that Vör raises is an entry `alert` with its key and `raised`, and its end one with `cleared`. An alert that is told again while it lasts gives no second entry, and neither does one that two copies tell. An alert that has no end, such as `vor.sender.forked`, is in the ledger once.
+
+- The time of an entry is that of its block. What happens while the ledger takes nothing waits in memory and is entered afterwards. It is lost when `ingest` stops first.
+- `POST /vor/v1/acts/alerts/{key}/note` with `{"text"}` (`vor.alerts.write`: the owner and an admin) says what the cause was and what was done. The entry `alert` then has `said`, `note` and `by`, and no state. The text is a [note](#notes).
+
+The table `vor_entered` is a copy of the newest entry of each setting, of the writer and of each alert.
 
 ## The clock
 

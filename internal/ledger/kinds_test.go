@@ -27,7 +27,7 @@ func noText(t *testing.T, at string, f form) {
 			// A dot is for the name of a setting, which is a word of the code as the others are.
 			require.Regexp(t, regexp.MustCompile(`^[a-z][a-z0-9_.-]*$`), w, at)
 		}
-	case whole, signed, host, hashed, encoded, id, device, stream, objectName, flag:
+	case whole, signed, host, hashed, encoded, id, device, stream, objectName, flag, settingValue, version:
 	case className:
 		// The one word that an owner chooses. It is the name of a class and takes no sentence, no address and no capital.
 		for _, text := range typed {

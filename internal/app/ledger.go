@@ -12,11 +12,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/iRavenIO/aviary/go/record"
 	"github.com/iRavenIO/odin/pkg/blob"
 	"github.com/iRavenIO/odin/pkg/clock"
 	"github.com/iRavenIO/odin/pkg/ids"
 	"github.com/iRavenIO/odin/pkg/logx"
 	"github.com/iRavenIO/odin/pkg/migrate"
+	"github.com/iRavenIO/odin/pkg/version"
+	root "github.com/iRavenIO/vor"
 	timecheck "github.com/iRavenIO/vor/internal/clock"
 	ingestion "github.com/iRavenIO/vor/internal/ingest"
 	"github.com/iRavenIO/vor/internal/ledger"
@@ -369,7 +372,7 @@ func (o *objects) Presign(ctx context.Context, method, key string, life time.Dur
 // newRegistry makes what knows the senders.
 func (p *program) newRegistry(o *objects) *ingestion.Registry {
 	return ingestion.NewRegistry(ingestion.RegistryOptions{Rows: p.senderRows(), Chain: p.blocks(o),
-		Events: p.queue, Alerts: Alerts{Queue: p.queue}, Clock: clock.System{}})
+		Events: p.queue, Alerts: p.alerts(), Clock: clock.System{}})
 }
 
 func (p *program) exportRows() *store.Exports {
@@ -434,20 +437,19 @@ func (p *program) newNotes(o *areas) *ingestion.NoteKeeper {
 // newReviews makes what keeps the list of the reviews.
 func (p *program) newReviews(o *objects) *ingestion.ReviewKeeper {
 	return &ingestion.ReviewKeeper{Rows: &store.Reviews{DB: p.db, Tenant: p.tenant, Clock: clock.System{}}, Chain: p.blocks(o),
-		Alerts: Alerts{Queue: p.queue}, Clock: clock.System{}, EveryDays: func() int64 { return p.settings.Int("vor.review.every_days") }}
+		Alerts: p.alerts(), Clock: clock.System{}, EveryDays: func() int64 { return p.settings.Int("vor.review.every_days") }}
 }
 
 // newRules makes what knows the classes and the holds.
 func (p *program) newRules(o *objects, moved func() []string) *ingestion.Rules {
 	return ingestion.NewRules(ingestion.RulesOptions{Rows: &store.Rules{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
-		Chain: p.blocks(o), Alerts: Alerts{Queue: p.queue}, Events: p.queue, Clock: clock.System{}, Moved: moved})
+		Chain: p.blocks(o), Alerts: p.alerts(), Events: p.queue, Clock: clock.System{}, Moved: moved})
 }
 
 // newEntered makes what knows the settings that the ledger has.
 func (p *program) newEntered() *entered {
-	return newEntered(&store.Settings{DB: p.db, Tenant: p.tenant, Clock: clock.System{}}, func(name string) int64 {
-		d, _ := p.settings.Defs()[name].Default.(int)
-		return int64(d)
+	return newEntered(&store.Settings{DB: p.db, Tenant: p.tenant, Clock: clock.System{}}, func(name string) string {
+		return written(p.settings.Defs()[name].Default)
 	})
 }
 
@@ -457,7 +459,7 @@ func (p *program) newLedger(o *objects, senders *ingestion.Registry, settings *e
 		Reader: p.blocks(o),
 		Marks:  &store.Marks{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
 		Newest: &newestHead{cache: p.cache, tenant: p.tenant}, Later: &store.Marks{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
-		Alerts: Alerts{Queue: p.queue}, Queue: p.queue, Clock: clock.System{},
+		Alerts: p.alerts(), Queue: p.queue, Clock: clock.System{},
 		Pairs: pairs{p}, Tenant: p.tenant, Origin: p.baseURL,
 		Gather: func() time.Duration { return time.Duration(p.settings.Int("vor.ledger.block_ms")) * time.Millisecond },
 		Judge:  judgeAll(senders.Judge, settings.Judge, rules.Judge, notes.Judge), Seen: announcing(seeAll(senders, settings, rules, deletions, notes, reviews), p.written), Senders: senders.Senders,
@@ -469,7 +471,7 @@ func (p *program) newPersons(o *areas, l *ledger.Ledger) *persons.Persons {
 	return persons.New(persons.Options{Objects: o.of(working), Sealer: p.sealer,
 		Rows:  &store.Persons{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
 		Chain: p.blocks(o.of(sealed)), Ledger: l,
-		Alerts: Alerts{Queue: p.queue}, Clock: clock.System{}, Tenant: p.tenant, Names: p.names()})
+		Alerts: p.alerts(), Clock: clock.System{}, Tenant: p.tenant, Names: p.names()})
 }
 
 // checked waits until both areas keep the rules. It gives an error when one breaks a rule, and nothing is written then.
@@ -509,7 +511,7 @@ func (o *areas) stayOpen(ctx context.Context, again func() <-chan time.Time) {
 
 // stamping gives what asks the authority outside for a time stamp over the newest block, as the settings say.
 func (p *program) stamping(l ingestion.Appender, blocks ingestion.Blocks) *ingestion.StampWatch {
-	return &ingestion.StampWatch{Chain: l, Blocks: blocks, Alerts: Alerts{Queue: p.queue}, Clock: clock.System{},
+	return &ingestion.StampWatch{Chain: l, Blocks: blocks, Alerts: p.alerts(), Clock: clock.System{},
 		Address: func() string { return p.settings.Text("vor.time.tsa_url") },
 		Certs:   func() []string { return p.settings.List("vor.time.tsa_certs") },
 		Every: func() time.Duration {
@@ -572,8 +574,11 @@ func (p *program) follow(parent context.Context, o *areas, soon func() <-chan ti
 		case <-soon():
 		}
 	}
-	senders := p.newRegistry(o.of(sealed))
 	settings := p.newEntered()
+	before := p.chronicle
+	p.chronicle = newChronicle(settings, version.Release, record.HashOf(root.Forms).String())
+	p.chronicle.takeOver(before)
+	senders := p.newRegistry(o.of(sealed))
 	p.written = make(chan int64, 16)
 	segments := segment.New(segment.Options{Sealed: o.of(sealed), Working: o.of(working), Sealer: p.sealer, Clock: clock.System{}, Tenant: p.tenant})
 	deletions := p.newDeleter(o, segments)
@@ -604,7 +609,7 @@ func (p *program) follow(parent context.Context, o *areas, soon func() <-chan ti
 		}
 	})
 	sweeps.Go(func() {
-		(&ingestion.ClockWatch{Chain: l, Alerts: Alerts{Queue: p.queue}, Clock: clock.System{}, Sources: &timecheck.Checker{
+		(&ingestion.ClockWatch{Chain: l, Alerts: p.alerts(), Clock: clock.System{}, Sources: &timecheck.Checker{
 			Sources: func() []string { return p.settings.List("vor.time.sources") },
 			MaxOffset: func() time.Duration {
 				return time.Duration(p.settings.Int("vor.time.max_offset_ms")) * time.Millisecond
@@ -623,8 +628,11 @@ func (p *program) follow(parent context.Context, o *areas, soon func() <-chan ti
 	}
 	sweeps.Go(func() { p.stamping(l, p.blocks(o.of(sealed))).Run(ctx, stamps) })
 	sweeps.Go(func() {
-		entering{entered: settings, follow: l.Follow, current: p.settings.Int, append: l.Append, people: who}.run(ctx, kick)
+		entering{entered: settings, follow: l.Follow, names: ledger.Settings, current: func(ctx context.Context, name string) (string, bool) {
+			return settingNow(ctx, p.settings, name)
+		}, append: l.Append, people: who}.run(ctx, kick)
 	})
+	sweeps.Go(func() { p.chronicle.run(ctx, l.Follow, l.Append) })
 	sweeps.Go(func() { o.stayOpen(ctx, soon) })
 	sweeps.Go(func() { who.Run(ctx) })
 	sweeps.Go(func() { senders.Run(ctx) })
@@ -635,7 +643,7 @@ func (p *program) follow(parent context.Context, o *areas, soon func() <-chan ti
 		Hints:  &ingestion.Hints{Cache: p.cache, Sealer: p.sealer, Clock: clock.System{}, Tenant: p.tenant},
 		Origin: p.baseURL, AutoApprove: func() bool { return p.settings.Bool("vor.senders.auto_approve") },
 		Segments: segments, Deletions: deletions, Rules: rules, Kept: notes, Reviews: reviews,
-		Chain: l, Alerts: Alerts{Queue: p.queue},
+		Chain: l, Alerts: p.alerts(),
 		MaxBatch:         func() int64 { return p.settings.Int("vor.ingest.max_batch_mb") << 20 },
 		MaxWaiting:       func() int64 { return p.settings.Int("vor.ingest.max_waiting_mb") << 20 },
 		MaxWaitingSender: func() int64 { return p.settings.Int("vor.ingest.max_waiting_sender_mb") << 20 }}
