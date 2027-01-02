@@ -65,14 +65,15 @@ make itest
 make proof
 ```
 
-It needs the development stack too. It builds `vor`, `vor-verify` and Aviary's `aviary-verify`, starts `vor ingest` and `vor query`, and goes the whole way of a log:
+It needs the development stack too. It builds `vor`, `vor-verify`, `vor-send` and Aviary's `aviary-verify`, starts `vor ingest` and `vor query`, and goes the whole way of a log:
 
 1. A sender enrols and is approved. It sends a run of 2,000 records in 5 batches and its installation log, and every answer has a receipt.
 2. The run is exported. `vor-verify` says `proven` with the ids of the keys and `fits together` without them, and `aviary-verify` passes the same file.
 3. `vor reindex` builds the index again, and the same lists give the same answers.
 4. The run is deleted. Its content cannot be read, and `vor-verify ledger` passes the whole ledger and names the tombstone.
+5. 1,000 lines are piped into `vor-send`. Each record has a receipt, and `vor-verify` says `proven` of the exported stream.
 
-It prints one line for each step that held, and ends with 0 only when all four did. To check an export by hand, see [`vor-verify`](#checking-the-files-without-odin).
+It prints one line for each step that held, and ends with 0 only when all five did. To check an export by hand, see [`vor-verify`](#checking-the-files-without-odin).
 
 `forms.txt` lists every form that Vör stores, with its number: the block, each kind of entry, each object, what the cache keeps of a head, and the batch. `writes.txt` lists the kinds of entry that this release writes. `make test` compares both with the code, and the release check of Odin compares them between two tags.
 
@@ -183,6 +184,50 @@ The events `odin.vor.sender.enrolled`, `.approved`, `.retired`, `.forked` and `.
 **A silent sender.** When an approved sender has sent no batch for `vor.senders.silent_days` (14), the alert `vor.sender.silent` names it. The next batch ends that. Nothing else comes of it.
 
 `POST /vor/v1/ingest/senders/{device_id}/heads` says where streams stand: the last record that an entry `segment` names. The ledger alone decides it. `ingest` holds the heads of the blocks that it has read, and reads older blocks when somebody asks for a stream that they do not name, down to the block that enrolled the sender. The cache keeps, for 30 days, in which block a head stands, so that a start reads less. Such a hint counts only with the tag of a copy of Vör, and only when its blocks are those of the ledger. The key of the tags is sealed by the key service under `odin-vor-streams`. When an old block that is needed cannot be read, `ingest` raises `vor.ledger.unreadable`.
+
+### A sender of your own
+
+`vor-send` keeps a sealed log for a service or an agent, and brings it to Vör. It needs a folder of its own, and a file with the token of the user or the bot that the sender belongs to. It runs on Linux and macOS.
+
+```sh
+go build -o bin/vor-send ./cmd/vor-send
+at="--dir /var/lib/billing/vor --address https://odin.example.com --token-file /run/vor.token"
+bin/vor-send enrol $at --label billing
+bin/vor-send keys --dir /var/lib/billing/vor
+echo '{"action":"invoice.sent","targets":[{"type":"invoice","id":"4711"}]}' | bin/vor-send run $at --source billing
+```
+
+`enrol` makes the two keys and asks to be known. Compare the two ids that `keys` prints with those that Vör shows, and approve the sender. `run` then reads one JSON object a line:
+
+| Member | What it is |
+|---|---|
+| `action` | A dotted name in lower case. The only member that is needed |
+| `outcome` | `ok` (when it is missing), `error`, `blocked` or `running` |
+| `actor`, `targets` | Who did it, and to what |
+| `ts` | When it happened. Missing: now |
+| `source`, `source_id` | The system that the event is from, and its id there |
+| `trust` | `service` for an act of the sender itself, `relayed` for the word of another system |
+| `attrs` | An object with anything else |
+
+The lines go to the disk in groups of at most 500, as fast as they come. What Vör does not take now waits in the folder, and goes out with the next `run`; nothing counts as held without a receipt. `run` ends with 0 when every record has a receipt, 1 after a failure, 2 when it was called wrongly, and 3 when a line was no event, a record still waits, or Vör takes no more of a stream. With `--vor-key` given twice, the ids of Vör's receipt keys, a receipt counts only when both keys signed it.
+
+The sort of the sender is `service`, or `collector` (`--sort collector`) when it passes on the events of other systems.
+
+**The keys are files.** They lie in the folder with mode 0600. A key in a file is weaker than one in the secure hardware of a device: whoever can read the folder can seal records in the name of this sender.
+
+A Go program uses the package `github.com/iRavenIO/vor/send` in the same way:
+
+```go
+s, err := send.Open("/var/lib/billing/vor", "https://odin.example.com", send.TokenFile("/run/vor.token"), send.Options{Source: "billing"})
+if err != nil {
+	return err
+}
+defer s.Close()
+go s.Run(ctx)
+err = s.Append(send.Event{Action: "invoice.sent", Targets: []record.Target{{Type: "invoice", ID: "4711"}}})
+```
+
+`Append` returns when the record is on the disk. `Run` seals, sends and keeps the receipts until `ctx` ends. Records stay in the folder for 30 days after Vör holds them, so that they can be sent again if Vör loses its newest part.
 
 ## The batches
 

@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"fmt"
 	"maps"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -53,6 +55,27 @@ func TestProof(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
 		require.NoError(t, os.WriteFile(path, data, 0o600))
 		return path
+	}
+
+	// exported waits until the index has the last record of a run, takes the run out, and gives the two files.
+	exported := func(id, run string, last int64) (records, evidence string) {
+		t.Helper()
+		until(t, func() bool {
+			status, answer := read.call(t, "GET", fmt.Sprintf("/vor/v1/senders/%s/streams/%s/records?from_seq=%d", id, run, last), admin, nil)
+			records, _ := answer["records"].([]any)
+			return status == 200 && len(records) == 1
+		})
+		status, answer := read.call(t, "POST", "/vor/v1/exports", admin, map[string]any{"sender": id, "stream": run})
+		require.Equal(t, 202, status, answer)
+		export := "/vor/v1/exports/" + answer["id"].(string)
+		until(t, func() bool {
+			status, answer = read.call(t, "GET", export, admin, nil)
+			require.NotEqual(t, "export_failed", answer["code"])
+			return status == 200
+		})
+		files := answer["files"].([]any)
+		require.Len(t, files, 2)
+		return keep(run+".jsonl", fetched(t, files[0].(map[string]any))), keep(run+".vor.jsonl", fetched(t, files[1].(map[string]any)))
 	}
 
 	// Step 1.
@@ -103,23 +126,7 @@ func TestProof(t *testing.T) {
 	}
 	id := sender["id"].(string)
 	stream := "/vor/v1/senders/" + id + "/streams/" + run
-	until(t, func() bool {
-		status, answer := read.call(t, "GET", stream+"/records?from_seq=2000", admin, nil)
-		records, _ := answer["records"].([]any)
-		return status == 200 && len(records) == 1
-	})
-	status, answer = read.call(t, "POST", "/vor/v1/exports", admin, map[string]any{"sender": id, "stream": run})
-	require.Equal(t, 202, status, answer)
-	export := "/vor/v1/exports/" + answer["id"].(string)
-	until(t, func() bool {
-		status, answer = read.call(t, "GET", export, admin, nil)
-		require.NotEqual(t, "export_failed", answer["code"])
-		return status == 200
-	})
-	files := answer["files"].([]any)
-	require.Len(t, files, 2)
-	records := keep(run+".jsonl", fetched(t, files[0].(map[string]any)))
-	evidence := keep(run+".vor.jsonl", fetched(t, files[1].(map[string]any)))
+	records, evidence := exported(id, run, 2000)
 	var senderKeys, plainKeys []string
 	for _, key := range sender["key_ids"].([]any) {
 		senderKeys, plainKeys = append(senderKeys, "--sender-key", key.(string)), append(plainKeys, "--key", key.(string))
@@ -178,4 +185,31 @@ func TestProof(t *testing.T) {
 	require.Equal(t, 0, code, out)
 	require.Contains(t, out, "a tombstone ends the records 1 to 2000 of the stream "+run, verdict)
 	fmt.Println("step 4 holds: the run was deleted, its content cannot be read, and vor-verify passes the whole ledger and names the tombstone")
+
+	// Step 5.
+	piped := send.piped(t, owner)
+	piped.program = filepath.Join(p.bin, "vor-send")
+	// An installation has one address in front of both services.
+	reads, err := url.Parse(read.url)
+	require.NoError(t, err)
+	piped.keys = httputil.NewSingleHostReverseProxy(reads)
+	device := piped.enrolled(t, admin)
+	out, code = piped.run(t, "run", acts(1, 1000), append([]string{"--source", "billing"}, vorKeys...)...)
+	require.Zero(t, code, out)
+	piped.held(t, device, 1000)
+	_, run, _ = piped.written(t)
+	for _, one := range get("/vor/v1/senders?state=active")["senders"].([]any) {
+		if is := one.(map[string]any); is["device_id"] == device {
+			sender = is
+		}
+	}
+	require.Equal(t, device, sender["device_id"])
+	records, evidence = exported(sender["id"].(string), run, 1000)
+	senderKeys = nil
+	for _, key := range sender["key_ids"].([]any) {
+		senderKeys = append(senderKeys, "--sender-key", key.(string))
+	}
+	code, verdict, out = p.tool(t, "vor-verify", slices.Concat([]string{"run", records, evidence}, senderKeys, vorKeys)...)
+	require.Equal(t, [2]any{0, "proven"}, [2]any{code, verdict}, out)
+	fmt.Println("step 5 holds: 1,000 lines piped into vor-send came with receipts of both keys, and vor-verify says proven")
 }
