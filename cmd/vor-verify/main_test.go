@@ -2,15 +2,22 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/iRavenIO/aviary/go/record"
+	"github.com/iRavenIO/vor/internal/apitest"
+	"github.com/iRavenIO/vor/internal/stamp/stamptest"
 )
 
 // vectors is the folder of the fixed files.
@@ -159,10 +166,96 @@ func TestWhatCannotBeRead(t *testing.T) {
 	require.Contains(t, strings.Join(out, "\n"), "Apache License, Version 2.0")
 }
 
+// stampedLedger writes a ledger of two blocks, the second with a time stamp over the first. It gives its folder, the file
+// with the certificate of the authority, the ids of the keys, and the token.
+func stampedLedger(t *testing.T) (dir, cert string, vor []string, token []byte) {
+	t.Helper()
+	text := func(name, value string) record.Member { return record.Field(name, record.TextValue(value)) }
+	whole := func(name string, value int64) record.Member { return record.Field(name, record.WholeValue(value)) }
+	at := time.Date(2027, 1, 2, 10, 0, 0, 0, time.UTC)
+	authority := stamptest.New(t, stamptest.ECDSA, func() time.Time { return at })
+	signers := apitest.SignersOf(t, 7)
+	var keys []record.Value
+	for _, s := range signers {
+		keys = append(keys, record.ObjectValue(text("alg", s.Public().Algorithm()), text("key_id", s.Public().ID()),
+			text("public_key", base64.StdEncoding.EncodeToString(s.Public().Raw()))))
+		vor = append(vor, "--vor-key", s.Public().ID())
+	}
+	dir = t.TempDir()
+	block := func(n int64, prev record.Hash, entry record.Value) record.Hash {
+		line, err := entry.Canonical()
+		require.NoError(t, err)
+		hash := record.HashOf(line)
+		body := record.ObjectValue(whole("at", at.UnixMicro()), whole("count", 1), text("entries", record.HashOf(hash[:]).String()), whole("epoch", 1),
+			whole("n", n), text("origin", "https://odin.test"), text("prev", prev.String()), text("schema", "vor-receipt/v1"),
+			text("senders", record.HashOf([]byte("[]")).String()), text("tenant", "ten_01jabcdefghjkmnpqrstvwxyz0"))
+		canonical, err := body.Canonical()
+		require.NoError(t, err)
+		signed, err := record.Sign(record.PrefixReceipt, body, signers...)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, fmt.Sprintf("%012d.jsonl", n)), []byte(string(signed)+"\n"+string(line)+"\n"), 0o644))
+		return record.HashOf(canonical)
+	}
+	first := block(1, record.Hash{}, record.ObjectValue(text("kind", "epoch"), text("reason", "first"), record.Field("keys", record.ArrayValue(keys...)),
+		record.Field("previous", record.ArrayValue()), whole("from", 1)))
+	token = authority.Token(t, first[:], nil)
+	block(2, first, record.ObjectValue(text("kind", "timestamp"), whole("epoch", 1), whole("n", 1), text("hash", first.String()), text("form", "rfc3161"),
+		text("token", base64.StdEncoding.EncodeToString(token)), text("tsa", "sha384:"+record.DigestOf(authority.Cert.Raw).SHA384)))
+	cert = filepath.Join(t.TempDir(), "root.pem")
+	require.NoError(t, os.WriteFile(cert, []byte(stamptest.PEM(authority.Root)), 0o644))
+	return dir, cert, vor, token
+}
+
+func TestTimeStamps(t *testing.T) {
+	dir, cert, vor, token := stampedLedger(t)
+	code, out, errs := call(append([]string{"ledger", dir, "--tsa-cert", cert}, vor...)...)
+	require.Equal(t, 0, code, errs)
+	require.Equal(t, "proven", last(out))
+	require.Contains(t, out, `1 time stamps hold: the blocks up to 1 were there before 2027-01-02 10:00:00 UTC, by "Test time stamps"`)
+	code, out, _ = call(append([]string{"ledger", dir}, vor...)...)
+	require.Equal(t, 0, code)
+	require.Contains(t, out, "time: by the installation's own clock")
+
+	_, other, _, _ := stampedLedger(t)
+	code, out, _ = call(append([]string{"ledger", dir, "--tsa-cert", other}, vor...)...)
+	require.Equal(t, 1, code)
+	require.Contains(t, last(out), "fault: stamp, block 2")
+	code, _, _ = call(append([]string{"ledger", dir, "--tsa-cert", other, "--tsa-cert", cert}, vor...)...)
+	require.Equal(t, 0, code)
+	code, _, errs = call("run", file("run.jsonl"), file("run.vor.jsonl"), "--tsa-cert", file("keys.json"))
+	require.Equal(t, 2, code, errs)
+	code, out, _ = call("run", file("run.jsonl"), file("run.vor.jsonl"), "--tsa-cert", cert)
+	require.Equal(t, 1, code)
+	require.Contains(t, out, "time: by the installation's own clock")
+
+	// The stamp as files, for another program.
+	t.Chdir(t.TempDir())
+	code, out, errs = call("stamp", dir, "1")
+	require.Equal(t, 0, code, errs)
+	require.Equal(t, []string{"000000000001.tst", "000000000001.sha384", "written, not checked"}, out)
+	written, err := os.ReadFile(out[0])
+	require.NoError(t, err)
+	require.Equal(t, token, written)
+	digest, err := os.ReadFile(out[1])
+	require.NoError(t, err)
+	require.Regexp(t, "^[0-9a-f]{96}\n$", string(digest))
+	if openssl, err := exec.LookPath("openssl"); err == nil {
+		said, err := exec.Command(openssl, "ts", "-verify", "-digest", strings.TrimSpace(string(digest)), "-in", out[0], "-token_in", "-CAfile", cert,
+			"-attime", "1798884000").CombinedOutput()
+		require.NoError(t, err, string(said))
+	}
+	for _, args := range [][]string{{dir, "1"}, {dir, "2"}, {dir, "none"}, {dir}} {
+		code, _, errs = call(append([]string{"stamp"}, args...)...)
+		require.Equal(t, 2, code, args)
+		require.NotEmpty(t, errs)
+	}
+}
+
 // The program must run where there is no Odin: it takes the standard library, the log's own package and the checks.
 func TestImports_NothingOfOdin(t *testing.T) {
-	allowed := []string{"github.com/iRavenIO/aviary/go/record", "github.com/iRavenIO/vor/internal/verify"}
-	direct := exec.Command("go", "list", "-f", `{{join .Imports "\n"}}`, ".", "../../internal/verify")
+	allowed := []string{"github.com/iRavenIO/aviary/go/record", "github.com/iRavenIO/vor/internal/verify",
+		"github.com/iRavenIO/vor/internal/stamp"}
+	direct := exec.Command("go", "list", "-f", `{{join .Imports "\n"}}`, ".", "../../internal/verify", "../../internal/stamp")
 	direct.Env = append(os.Environ(), "GOWORK=off")
 	named, err := direct.CombinedOutput()
 	require.NoError(t, err, string(named))

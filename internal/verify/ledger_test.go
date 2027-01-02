@@ -129,11 +129,15 @@ func TestLedger_ADeletionUnderTheFloor(t *testing.T) {
 		b.add(class("long", 180, "law"))
 		b.add(received("long", 1, 4))
 		b.pass(181 * 24 * time.Hour)
-		b.add(entry(text("kind", "timestamp")))
+		a := b.authority()
+		b.add(b.stampOver(a, 3))
 		b.add(tombstone("request", 1, 4, system))
-		r := ledger(t, b, nil)
+		r, err := verify.CheckLedger(b.files(), idsOf(b.sign), nil, a.Root)
+		require.NoError(t, err)
 		require.Equal(t, verify.Proven, r.State, r.Verdict())
 		require.Contains(t, r.Said, "a time from outside lies between each receipt and the end that was held against its floor")
+		// A stamp that nobody could check is no time from outside.
+		require.Contains(t, ledger(t, b, nil).Said, "the floors were held against times that are the installation's own clock")
 	})
 	t.Run("the floor is the one in force at the deletion", func(t *testing.T) {
 		b := newBook(t, vorSeed)

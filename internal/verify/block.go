@@ -38,7 +38,7 @@ const (
 )
 
 // known are the kinds of entry that this version knows.
-var known = []string{kindEpoch, "idle", kindPerson, kindSender, kindSegment, "setting", "clock", kindFork, "timestamp", "export", kindTombstone,
+var known = []string{kindEpoch, "idle", kindPerson, kindSender, kindSegment, "setting", "clock", kindFork, kindTimestamp, "export", kindTombstone,
 	kindRetention, kindWithdrawn, kindHold, kindRelease, kindChecked}
 
 // ErrForm says that a file is not in the form that it must have. It is no fault of what the file says: the file cannot
