@@ -26,7 +26,7 @@ const usage = `vor-verify checks the files of Vör without Odin and without a ne
 The ids of the keys must come from somewhere else than the files. Without them the answer says only that the files
 fit together. The last line of the answer is the verdict.
 
-Exit codes: 0 proven, 1 not proven, 2 a file cannot be read.
+Exit codes: 0 proven, 1 not proven, 2 a file cannot be read, 3 a restore gave the block up.
 
 Licensed under the Apache License, Version 2.0.
 `

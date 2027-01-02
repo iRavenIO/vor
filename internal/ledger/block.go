@@ -343,11 +343,57 @@ func OpenBlock(n int64, data []byte, keys record.Keys) (*Block, error) {
 	return b, nil
 }
 
-// Follows tells what is wrong when the block is not the next one after a header with that hash.
+// reasonRestored is the reason of an epoch that began with an accepted restore.
+const reasonRestored = "restored"
+
+// Skip is an object in the ledger that is no block, and that an accepted restore passed.
+type Skip struct {
+	N      int64
+	Digest string
+}
+
+// begins gives the entry that begins the epoch of this block.
+func (b *Block) begins() (record.Value, bool) {
+	if len(b.Entries) == 0 || b.Entries[0].Kind != kindEpoch {
+		return record.Value{}, false
+	}
+	from, _ := b.Entries[0].Value.Get("from").Whole()
+	return b.Entries[0].Value, from == b.N
+}
+
+// Skipped gives the objects right before this block that the restore which it begins with passed.
+func (b *Block) Skipped() []Skip {
+	entry, ok := b.begins()
+	if reason, _ := entry.Get("reason").Text(); !ok || reason != reasonRestored {
+		return nil
+	}
+	var out []Skip
+	for _, one := range entry.Get("skipped").Items() {
+		n, _ := one.Get("n").Whole()
+		digest, _ := one.Get("digest").Text()
+		out = append(out, Skip{n, digest})
+	}
+	return out
+}
+
+// Follows tells what is wrong when the block is not the next one after a header with that hash. Between the two there can
+// be objects that the block says were passed. That they are those objects is for the reader of the store to check.
 func (b *Block) Follows(before Header, hash record.Hash) error {
+	next := before.N + 1
+	for _, s := range b.Skipped() {
+		if s.N != next {
+			return errors.New("ledger: a block names other numbers as passed than those before it")
+		}
+		next++
+	}
+	_, begins := b.begins()
 	switch {
-	case b.N != before.N+1:
+	case b.N != next:
 		return errors.New("ledger: a number is missing")
+	case b.Epoch > before.Epoch && !begins:
+		return errors.New("ledger: no entry begins the epoch of a block")
+	case b.Epoch == before.Epoch && begins:
+		return errors.New("ledger: an entry begins an epoch that had begun")
 	case b.Prev != hash:
 		return errors.New("ledger: a block does not name the one before it")
 	case b.At < before.At:

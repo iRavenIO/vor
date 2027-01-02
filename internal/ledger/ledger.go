@@ -109,7 +109,9 @@ type Ledger struct {
 	markedAt time.Time
 	over     *call
 	// found are the later heads that the store holds again.
-	found          map[domain.Mark]bool
+	found map[domain.Mark]bool
+	// stuck is where the last reading found an object that is no block, and no block that passes it.
+	stuck          stuck
 	damage, behind bell
 }
 
@@ -409,28 +411,11 @@ func (l *Ledger) blocks(ctx context.Context) error {
 	if begin {
 		next = mark.N
 	}
-	err = l.o.after(ctx, next-1, func(n int64) error {
-		if n != next {
-			return &damaged{next, errMissing}
+	err = l.walk(ctx, l.stuck, next-1, func(b *Block) error {
+		if begin && b.N == mark.N && b.Hash.String() != mark.Hash {
+			return &damaged{b.N, errMarked}
 		}
-		b, err := l.o.Block(ctx, n)
-		if err != nil {
-			return err
-		}
-		if begin && n == mark.N {
-			if b.Hash.String() != mark.Hash {
-				return &damaged{n, errMarked}
-			}
-		} else if n > 1 {
-			if err := b.Follows(l.head, l.hash); err != nil {
-				return &damaged{n, err}
-			}
-		}
-		if err := l.take(ctx, b); err != nil {
-			return err
-		}
-		next++
-		return nil
+		return l.take(ctx, b)
 	})
 	if err != nil || !marked {
 		return err
@@ -439,6 +424,46 @@ func (l *Ledger) blocks(ctx context.Context) error {
 		return fmt.Errorf("%w: block %d was marked, and the newest one is %d", ErrBehind, mark.N, l.head.N)
 	}
 	return l.compare(ctx, mark)
+}
+
+// stuck is an object that is no block, and the newest object at that time. While neither changes nothing between them is
+// read again for a minute: every caller asks for the newest blocks, and there can be many.
+type stuck struct {
+	n, last int64
+	at      time.Time
+}
+
+// walk takes up every block after n.
+func (l *Ledger) walk(ctx context.Context, was stuck, n int64, each func(b *Block) error) error {
+	now := l.o.Clock.Now()
+	if now.Sub(was.at).Abs() >= lookEvery {
+		was = stuck{}
+	}
+	w := walk{r: l.o.Reader, n: n, stuck: was.n}
+	if l.head.N > 0 {
+		head := l.head
+		w.before, w.hash = &head, l.hash
+	}
+	err := l.o.after(ctx, n, func(found int64) error {
+		b, err := w.step(ctx, found)
+		if err != nil || b == nil {
+			return err
+		}
+		return each(b)
+	})
+	l.stuck = stuck{}
+	if err != nil || w.why == nil {
+		return err
+	}
+	if w.held[0] == was.n {
+		if w.n != was.last {
+			return l.walk(ctx, stuck{}, max(l.head.N, n), each)
+		}
+		l.stuck = was
+		return w.why
+	}
+	l.stuck = stuck{w.held[0], w.n, now}
+	return w.why
 }
 
 // standing checks that the head is still in the store as it was.

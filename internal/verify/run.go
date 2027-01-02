@@ -53,7 +53,7 @@ func (f Found) String() string {
 
 // Report is the answer of a check.
 type Report struct {
-	// State is Proven, NotEnded, FitsTogether, Connected or Fault.
+	// State is Proven, NotEnded, FitsTogether, Connected, Lost or Fault.
 	State string
 	// Records is how many records were gone over, and Through the newest sealed record that the entries cover.
 	Records, Through int64
@@ -84,6 +84,8 @@ func (r Report) Verdict() string {
 		return fmt.Sprintf("proven up to record %d, not ended", r.Through)
 	case FitsTogether:
 		return "fits together, keys not compared"
+	case Lost:
+		return "lost in a restore that the ledger names, signatures not checked"
 	case Connected:
 		return "one chain, signatures not checked"
 	}
@@ -93,11 +95,14 @@ func (r Report) Verdict() string {
 	return "fault"
 }
 
-// Exit is the exit code of the program for the answer: 0 for what is proven and for two headers of one chain, 1 for
-// what is not.
+// Exit is the exit code of the program for the answer: 0 for what is proven and for two headers of one chain, 3 for a
+// header that a restore gave up, and 1 for what is not proven.
 func (r Report) Exit() int {
 	if r.State == Proven || r.State == NotEnded || r.State == Connected {
 		return 0
+	}
+	if r.State == Lost {
+		return 3
 	}
 	return 1
 }
@@ -112,6 +117,8 @@ type chain struct {
 	// keys are those that sign the blocks.
 	keys record.Keys
 	last *Header
+	// epoch is the one that an entry began last.
+	epoch int64
 	// whole is set for a copy of the ledger, where no number may be missing.
 	whole   bool
 	unknown map[string]int
@@ -146,8 +153,8 @@ func vorKeys(blocks []Block, ids []string) (record.Keys, error) {
 // header checks a header that stands alone: who signed it, and for which installation.
 func (c *chain) header(h Header) bool {
 	switch {
-	case h.Epoch != 1:
-		c.r.fail(FaultReceipt, 0, h.N, "the header is of epoch %d, and this version knows epoch 1", h.Epoch)
+	case h.Epoch != c.epoch:
+		c.r.fail(FaultReceipt, 0, h.N, "the header is of epoch %d, and no entry that is shown begins it", h.Epoch)
 	case !h.SignedBy(c.keys):
 		c.r.fail(FaultReceipt, 0, h.N, "the header is not signed by the keys of Vör")
 	case h.Origin != c.origin || h.Tenant != c.tenant:
@@ -158,33 +165,43 @@ func (c *chain) header(h Header) bool {
 	return false
 }
 
-// follows checks a header against the one before it.
-func (c *chain) follows(h Header) bool {
+// follows checks a header against the one before it. Between the two there are as many objects that a restore passed.
+func (c *chain) follows(h Header, between int64) bool {
 	before := c.last
 	c.last = &h
 	switch {
 	case before == nil:
-		if c.whole && (h.N != 1 || h.Prev != record.Hash{}) {
+		if c.whole && (h.N != 1+between || h.Prev != record.Hash{}) {
 			c.r.fail(FaultChain, 0, h.N, "the first block does not begin the chain")
 			return false
 		}
-	case h.N == before.N && h.Hash == before.Hash:
+	case !c.whole && h.N == before.N && h.Hash == before.Hash:
 		// The newest header of an evidence file may be that of its last block.
-	case h.N <= before.N || (c.whole && h.N != before.N+1):
+	case h.N <= before.N || (c.whole && h.N != before.N+1+between):
 		c.r.fail(FaultChain, 0, h.N, "the block does not come after block %d", before.N)
 		return false
 	case h.At < before.At:
 		c.r.fail(FaultChain, 0, h.N, "the time of the block is before that of block %d", before.N)
 		return false
-	case h.N == before.N+1 && h.Prev != before.Hash:
+	case h.N == before.N+1+between && h.Prev != before.Hash:
 		c.r.fail(FaultChain, 0, h.N, "the block does not name block %d as the one before it", before.N)
 		return false
 	}
 	return true
 }
 
-// block checks a block: its header, its entries, its place.
-func (c *chain) block(b Block) bool {
+// block checks a block and takes what it says.
+func (c *chain) block(b Block) bool { return c.stands(b) && c.says(b) }
+
+// stands checks a block: its header, its entries, its place.
+func (c *chain) stands(b Block) bool {
+	if b.begins() {
+		if b.Epoch <= c.epoch {
+			c.r.fail(FaultChain, 0, b.N, "the block begins epoch %d, which had begun", b.Epoch)
+			return false
+		}
+		c.epoch = b.Epoch
+	}
 	if !c.header(b.Header) {
 		return false
 	}
@@ -192,9 +209,12 @@ func (c *chain) block(b Block) bool {
 		c.r.fail(FaultEntries, 0, b.N, "the entries are not those that the header names")
 		return false
 	}
-	if !c.follows(b.Header) {
-		return false
-	}
+	return c.follows(b.Header, int64(len(b.passed())))
+}
+
+// says takes what the entries of a block say.
+func (c *chain) says(b Block) bool {
+	c.r.sayRestore(b)
 	for _, e := range b.Entries {
 		if !slices.Contains(known, e.Kind) {
 			c.unknown[e.Kind]++
@@ -320,7 +340,7 @@ func CheckRun(in RunFiles) (Report, error) {
 			}
 		}
 	}
-	if !c.header(ev.Head) || !c.follows(ev.Head) {
+	if !c.header(ev.Head) || !c.follows(ev.Head, 0) {
 		return r, nil
 	}
 	r.say("%d blocks, the newest header is that of block %d of %s", len(ev.Blocks), ev.Head.N, when(ev.Head.At))

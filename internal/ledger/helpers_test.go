@@ -53,6 +53,7 @@ type memory struct {
 	// afterPut, when set, answers for a write that was done.
 	afterPut func(key string) error
 	puts     int
+	got      int
 }
 
 func newMemory() *memory { return &memory{objects: map[string][]byte{}} }
@@ -60,6 +61,7 @@ func newMemory() *memory { return &memory{objects: map[string][]byte{}} }
 func (m *memory) Get(_ context.Context, key string) (io.ReadCloser, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.got++
 	if m.failGet != nil {
 		if err := m.failGet(key); err != nil {
 			return nil, err
@@ -120,6 +122,12 @@ func (m *memory) at(key string) []byte {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return slices.Clone(m.objects[key])
+}
+
+func (m *memory) gets() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.got
 }
 
 func (m *memory) count() int {

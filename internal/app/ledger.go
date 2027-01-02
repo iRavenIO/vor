@@ -19,6 +19,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/logx"
 	"github.com/iRavenIO/odin/pkg/migrate"
 	timecheck "github.com/iRavenIO/vor/internal/clock"
+	"github.com/iRavenIO/vor/internal/domain"
 	ingestion "github.com/iRavenIO/vor/internal/ingest"
 	"github.com/iRavenIO/vor/internal/ledger"
 	"github.com/iRavenIO/vor/internal/note"
@@ -373,9 +374,21 @@ func (p *program) epochKeys(ctx context.Context, epoch int64) (record.Keys, erro
 	if err != nil {
 		return nil, err
 	}
+	return keysAt(all, epoch)
+}
+
+// keysAt gives the keys of an epoch out of all. An accepted restore begins an epoch and makes no keys: its pair is that of
+// the newest epoch before it that has one.
+func keysAt(all []domain.ReceiptKey, epoch int64) (record.Keys, error) {
+	newest := int64(0)
+	for _, k := range all {
+		if k.Epoch <= epoch {
+			newest = max(newest, k.Epoch)
+		}
+	}
 	var keys []record.PublicKey
 	for _, k := range all {
-		if k.Epoch == epoch {
+		if k.Epoch == newest {
 			key, err := record.NewPublicKey(k.Alg, k.PublicKey)
 			if err != nil {
 				return nil, err
