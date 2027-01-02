@@ -116,6 +116,8 @@ type Ledger struct {
 	once  sync.Once
 	// missed is the head that this copy noted last as one that the store lacks.
 	missed domain.Mark
+	// waited says that this copy found the store behind and has not read it whole since.
+	waited bool
 	// found are the later heads that the store holds again, or that a restore gave up.
 	found map[domain.Mark]bool
 	// stuck is where the last reading found an object that is no block, and no block that passes it.
@@ -407,6 +409,22 @@ func (l *Ledger) follow(ctx context.Context) error {
 
 func (l *Ledger) read(ctx context.Context) error {
 	err := l.reads(ctx)
+	if err == nil && l.waited {
+		// The store was behind, and is not any more. What the caller took from its tables meanwhile may speak of blocks that a
+		// restore gave up, also when this ledger read none of them.
+		b, err := l.o.Begins(ctx, l.head.Epoch-1)
+		if err != nil {
+			return err
+		}
+		if b != nil {
+			if _, _, accepted := b.Accepted(); accepted {
+				l.restart()
+				return errGivenUp
+			}
+		}
+		l.waited = false
+	}
+	l.waited = l.waited || errors.Is(err, ErrBehind)
 	if l.head.N == 0 || !errors.Is(err, ErrBehind) {
 		return err
 	}

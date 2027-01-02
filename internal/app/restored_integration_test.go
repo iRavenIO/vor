@@ -5,6 +5,7 @@ package app
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"io"
 	"os/exec"
 	"slices"
@@ -161,14 +162,15 @@ func TestRestore_TheOwnerAcceptsAnOlderCopy(t *testing.T) {
 			}
 			now := s.copy(t)
 			r := now.reading(t, x)
-			require.Eventually(t, now.service.Again.Ready, 30*time.Second, 10*time.Millisecond)
+			_, err = now.service.Again.Keep(ctx)
+			require.NoError(t, err)
+			require.True(t, now.service.Again.Ready())
 			if !databaseToo {
-				_, err := now.service.Again.Keep(ctx)
-				require.NoError(t, err)
 				require.NoError(t, now.deletions.Keep(ctx))
 				require.Len(t, s.tombstones(t), 1)
 				require.Empty(t, c.under(t, keys))
 				require.Empty(t, s.read(t, "SELECT stream FROM vor_deletion_again"))
+				require.NoError(t, now.registry.Keep(ctx))
 				status, answer = r.call(t, "GET", "/vor/v1/senders/"+id+"/streams/"+gone+"/records", admin, nil)
 				require.Equal(t, [2]any{410, "stream_deleted"}, [2]any{status, answer["code"]})
 			}
@@ -214,7 +216,10 @@ func TestRestore_TheServiceBeginsAgain(t *testing.T) {
 	top, _ := s.blocks(t)
 	require.NoError(t, s.stack.Blob(product).Delete(t.Context(), ledger.Key(top)))
 
-	cmd := exec.CommandContext(t.Context(), s.program, ingest)
+	// A line that does not come ends the service, and the test then shows what it said.
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, s.program, ingest)
 	cmd.Env = append(slices.Clone(s.env), "ODIN_HTTP_ADDR="+freeAddress(t), "ODIN_INTERNAL_ADDR="+freeAddress(t))
 	pipe, err := cmd.StdoutPipe()
 	require.NoError(t, err)
@@ -225,7 +230,7 @@ func TestRestore_TheServiceBeginsAgain(t *testing.T) {
 	lines := bufio.NewScanner(pipe)
 	await := func(event string) {
 		for {
-			require.True(t, lines.Scan(), "the service ended:\n%s%s", log.String(), faults.String())
+			require.True(t, lines.Scan(), "the service ended before %s:\n%s%s", event, log.String(), faults.String())
 			log.WriteString(lines.Text() + "\n")
 			if strings.Contains(lines.Text(), `"`+event+`"`) {
 				return
@@ -238,7 +243,7 @@ func TestRestore_TheServiceBeginsAgain(t *testing.T) {
 	await("ledger.begins_again")
 	await("ledger.tables_emptied")
 	await("index.emptied")
-	require.Equal(t, []string{"2"}, s.read(t, "SELECT epoch FROM vor_restored"))
+	require.Equal(t, []string{"2"}, s.read(t, "SELECT CAST(epoch AS TEXT) FROM vor_restored"))
 	require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
 	for lines.Scan() {
 		log.WriteString(lines.Text() + "\n")
