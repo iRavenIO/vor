@@ -163,6 +163,25 @@ func (s *Sender) Batch(t testing.TB, run string, first, last int64) []byte {
 }
 
 // Delete ends a run and writes its tombstone into the installation log of the device.
+// End ends the run, which seals it and the installation log, and gives the number of its last record.
+func (s *Sender) End(t testing.TB, run string) int64 {
+	t.Helper()
+	w, err := s.writer.End(context.Background(), run, record.End{State: "completed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return w.Seq
+}
+
+// Keys gives the public keys of the sender.
+func (s *Sender) Keys() record.Keys {
+	var keys []record.PublicKey
+	for _, signer := range s.Signers {
+		keys = append(keys, signer.Public())
+	}
+	return record.KeysOf(keys...)
+}
+
 func (s *Sender) Delete(t testing.TB, run string) {
 	t.Helper()
 	if _, err := s.writer.End(context.Background(), run, record.End{State: "completed"}); err != nil {

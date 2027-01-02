@@ -37,6 +37,7 @@ import (
 	"github.com/iRavenIO/vor/internal/ledger"
 	"github.com/iRavenIO/vor/internal/note"
 	"github.com/iRavenIO/vor/internal/persons"
+	querying "github.com/iRavenIO/vor/internal/query"
 	"github.com/iRavenIO/vor/internal/segment"
 	"github.com/iRavenIO/vor/internal/store"
 )
@@ -108,8 +109,10 @@ type sendingCopy struct {
 	objects  *held
 	settings *entered
 	people   *persons.Persons
-	url      string
-	stop     func()
+	// reads is the service of the read routes, in a copy that reading made.
+	reads *querying.Service
+	url   string
+	stop  func()
 }
 
 func (s *setup) sending(t *testing.T) *sending {
@@ -319,12 +322,18 @@ func TestSenders_EnrolApproveRetire(t *testing.T) {
 // events gives the events of senders that are sent from now on.
 func (s *sending) events(t *testing.T) <-chan queue.Message {
 	t.Helper()
+	return s.eventsOf(t, "odin.vor.sender.>")
+}
+
+// eventsOf gives the events of this tenant under a subject, from now on.
+func (s *sending) eventsOf(t *testing.T, subject string) <-chan queue.Message {
+	t.Helper()
 	nc, err := nats.Connect(s.stack.Var("ODIN_QUEUE_URL"))
 	require.NoError(t, err)
 	t.Cleanup(nc.Close)
 	js, err := jetstream.New(nc)
 	require.NoError(t, err)
-	cons, err := js.CreateConsumer(t.Context(), "EVENTS", jetstream.ConsumerConfig{FilterSubject: "odin.vor.sender.>",
+	cons, err := js.CreateConsumer(t.Context(), "EVENTS", jetstream.ConsumerConfig{FilterSubject: subject,
 		DeliverPolicy: jetstream.DeliverNewPolicy, AckPolicy: jetstream.AckNonePolicy, InactiveThreshold: time.Minute})
 	require.NoError(t, err)
 	out := make(chan queue.Message, 100)

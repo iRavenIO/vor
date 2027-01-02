@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,7 +29,8 @@ import (
 
 func init() {
 	authz.RegisterRole("reader", "vor.senders.read", "vor.records.read", "vor.ledger.read")
-	authz.RegisterRole("admin", "vor.senders.read", "vor.records.read", "vor.ledger.read", "vor.content.read")
+	authz.RegisterRole("admin", "vor.senders.read", "vor.records.read", "vor.ledger.read", "vor.content.read", "vor.export")
+	authz.RegisterRole("carrier", "vor.export")
 }
 
 var errAway = errors.New("the store does not answer")
@@ -52,6 +54,10 @@ type held struct {
 	// The stores that do not answer.
 	noTables, noIndex, noObjects bool
 	read                         []string
+	// badBlock is a block that does not open, and damaged an object that does not.
+	badBlock int64
+	damaged  string
+	keyGone  string
 }
 
 func (h *held) List(_ context.Context, state, owner, after string, limit int) (out []domain.Listed, err error) {
@@ -156,6 +162,12 @@ func (h *held) Read(_ context.Context, s segment.Stream, object, key string) (se
 	if h.noObjects || !ok {
 		return c, errAway
 	}
+	if object == h.damaged {
+		return c, segment.ErrDamaged
+	}
+	if object == h.keyGone {
+		return c, segment.ErrKeyGone
+	}
 	h.read = append(h.read, object)
 	return c, nil
 }
@@ -174,6 +186,18 @@ func (h *held) Blocks(_ context.Context, n int64, each func(b *ledger.Block) err
 	return nil
 }
 
+func (h *held) Block(_ context.Context, n int64) (*ledger.Block, error) {
+	if h.noObjects {
+		return nil, errAway
+	}
+	for _, b := range h.blocks {
+		if b.N == n && n != h.badBlock {
+			return b, nil
+		}
+	}
+	return nil, ledger.ErrBehind
+}
+
 func (h *held) Mark(context.Context) (domain.Mark, bool, error) {
 	if h.noTables {
 		return domain.Mark{}, false, errAway
@@ -187,6 +211,8 @@ type world struct {
 	h                    *held
 	url                  string
 	reader, admin, guest string
+	service              *Service
+	issuer               *testkit.Issuer
 	anna, ben            domain.Listed
 	lines                [][]byte
 }
@@ -197,6 +223,7 @@ func newWorld(t *testing.T) *world {
 	issuer := testkit.NewIssuer(t, cache, clock)
 	w := &world{t: t, h: &held{records: map[string][]domain.Held{}, stretches: map[string][]domain.Stretch{}, segments: map[string]segment.Content{}}}
 	service := &Service{Senders: w.h, Index: w.h, Segments: w.h, Chain: w.h, Marks: w.h}
+	w.service = service
 	rt := authz.NewRouter(authz.Deps{Limits: httpx.Limits{Product: "vor", Cache: cache, Clock: clock, Proxies: 1}, BaseURL: issuer.Base,
 		InstallState: func(context.Context) (string, error) { return "installed", nil }, Verifier: issuer.Verifier()})
 	Register(rt, func() *Service { return service })
@@ -204,7 +231,7 @@ func newWorld(t *testing.T) *world {
 	t.Cleanup(server.Close)
 	w.url = server.URL
 	w.reader, w.admin = issuer.Token(t, map[string]any{"role": "reader"}), issuer.Token(t, map[string]any{"role": "admin"})
-	w.guest = issuer.Token(t, nil)
+	w.guest, w.issuer = issuer.Token(t, nil), issuer
 
 	// Two senders. The first has a run of five records in two segments, and an installation log.
 	key := func(alg string) domain.SenderKey {
@@ -252,7 +279,23 @@ func newWorld(t *testing.T) *world {
 // get asks a route and gives the status, the body and the code of an error.
 func (w *world) get(token, path string) (int, map[string]any, string) {
 	w.t.Helper()
-	r, err := http.NewRequestWithContext(w.t.Context(), http.MethodGet, w.url+path, nil)
+	return w.call(http.MethodGet, token, path)
+}
+
+// call asks a route with a method and gives the status, the body and the code of an error.
+func (w *world) call(method, token, path string) (int, map[string]any, string) {
+	w.t.Helper()
+	return w.send(method, token, path, "")
+}
+
+// send asks a route with a body.
+func (w *world) send(method, token, path, sent string) (int, map[string]any, string) {
+	w.t.Helper()
+	var content io.Reader
+	if sent != "" {
+		content = strings.NewReader(sent)
+	}
+	r, err := http.NewRequestWithContext(w.t.Context(), method, w.url+path, content)
 	require.NoError(w.t, err)
 	r.Header.Set("Authorization", "Bearer "+token)
 	answer, err := http.DefaultClient.Do(r)

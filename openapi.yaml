@@ -391,6 +391,106 @@ paths:
                         bytes: { type: string, contentEncoding: base64, description: "with content: the stored bytes" }
                   next_from_seq: { type: integer, description: "there when more records follow" }
         "default": { $ref: "#/components/responses/Error" }
+  /vor/v1/senders/{id}/streams/{stream}/verify:
+    post:
+      operationId: verifyStream
+      summary: Check a stored run in place, with the keys of its sender and against the ledger (vor.records.read).
+      description: >-
+        Reads the stored bytes of the run and checks them with the verifier of the log format: the chain of the records,
+        the seals under the keys that the ledger has for the sender, and the installation log as far as the device sent
+        it. Then it checks that the segment entries of the ledger cover record 1 to the last without a gap or an overlap,
+        and that each entry names the hash of its last record. The answer is 200 with a verdict, also when the verdict is
+        a fault. The request has no body. Errors: 400 invalid_request (the installation log is no run), 404
+        sender_not_found, 404 stream_not_found, 413 verify_too_large above 200,000 records, 503 store_unavailable with
+        details.store index, objects or database, 503 key_service_unavailable.
+      parameters:
+        - { name: id, in: path, required: true, schema: { $ref: "#/components/schemas/SenderID" } }
+        - { name: stream, in: path, required: true, schema: { type: string }, description: "the id of a run" }
+      responses:
+        "200":
+          description: the verdict
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [verdict, records, sealed_through]
+                properties:
+                  verdict:
+                    type: string
+                    enum: [proven, not_ended, fault]
+                    description: >-
+                      proven: the run has ended and nothing is wrong. not_ended: nothing is wrong up to the record
+                      `records`, and the run has no end yet. fault: see `fault`.
+                  records: { type: integer, description: "how many records were gone over" }
+                  sealed_through: { type: integer, description: "the last record that a valid seal covers, or 0" }
+                  fault:
+                    type: object
+                    required: [kind]
+                    properties:
+                      kind:
+                        type: string
+                        description: >-
+                          A fault of the log format (link, seq, seal, unsealed-tail and others), or one that only the
+                          ledger shows: cover (the entries leave a gap or overlap), head (an entry names another hash
+                          than the record has), count (more or fewer records than the entries say), segment (a stored
+                          segment does not open or is gone), key (the key of a stored segment was destroyed), block
+                          (a block does not open).
+                      seq: { type: integer, description: "the record where it was found" }
+                      block: { type: integer, description: "the block of the entry that it was held against" }
+                  faults: { type: integer, description: "how many classes of faults there are; fault is the first" }
+        "default": { $ref: "#/components/responses/Error" }
+  /vor/v1/exports:
+    post:
+      operationId: createExport
+      summary: Ask for the export of a run, or for a copy of the whole ledger (vor.export and vor.content.read).
+      description: >-
+        The answer comes before the files are made. Ask the export by its id until it is ready. The export of a run is two
+        files. `<run>.jsonl` is the run in the export format of the log (`aviary-export/v1`), written from the stored
+        bytes, with the keys of the sender, the seals and the entries of the installation log: the verifier of the log
+        format checks it without Vör. A run that has not ended, or that has a fault, is written too, and the header of
+        the file says so. `<run>.vor.jsonl` is the evidence: line 1 says what it is about, then comes one line for each
+        block that holds an entry about the sender or the stream and for each block that begins an epoch after the first
+        of these, with the signed header, every entry hash and the lines that concern the run; the last line is the
+        newest signed header. A copy of the ledger is one file `ledger.tar` with every block under its name, not
+        compressed. Once the files are made, the ledger gets an entry `export` that names the export, the run, the hash
+        of the file and who asked, and only then the files can be fetched. Errors: 400 invalid_request, 403 forbidden,
+        404 sender_not_found, 404 stream_not_found, 413 export_too_large above 200,000 records, 503 store_unavailable.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                sender: { $ref: "#/components/schemas/SenderID" }
+                stream: { type: string, description: "the id of a run; with sender" }
+                ledger: { type: boolean, description: "true for a copy of the whole ledger; then without sender and stream" }
+      responses:
+        "202":
+          description: the export, in the state pending
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Export" }
+        "default": { $ref: "#/components/responses/Error" }
+  /vor/v1/exports/{id}:
+    get:
+      operationId: getExport
+      summary: One export, and once it is ready the addresses of its files (vor.export).
+      description: >-
+        While the files are not made, or the ledger has not yet its entry, the answer is 409 export_not_ready with
+        details.state. A ready export has its files, each with a signed address that is good for 10 minutes; every call
+        signs new ones. The files are removed after `vor.export.keep_hours`, and the export then has the state removed.
+        Errors: 404 export_not_found, 409 export_not_ready, 503 store_unavailable.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, pattern: "^vxp_" } }
+      responses:
+        "200":
+          description: the export
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Export" }
+        "default": { $ref: "#/components/responses/Error" }
   /vor/v1/ledger/head:
     get:
       operationId: getLedgerHead
@@ -489,6 +589,37 @@ components:
         state: { type: string }
         first_ts: { type: string, format: date-time, description: "the earliest time that a record says" }
         last_ts: { type: string, format: date-time }
+    Export:
+      type: object
+      required: [id, state, asked_at, remove_at]
+      properties:
+        id: { type: string, pattern: "^vxp_" }
+        state:
+          type: string
+          enum: [pending, made, ready, failed, removed]
+          description: >-
+            pending: the files are being made. made: the files are there, and the ledger has not yet its entry. ready:
+            the files can be fetched. failed: the files could not be made, or the entry did not come in time. removed:
+            the files are gone.
+        asked_at: { type: string, format: date-time }
+        remove_at: { type: string, format: date-time, description: "when the files are removed" }
+        sender: { $ref: "#/components/schemas/SenderID" }
+        device_id: { type: string }
+        stream: { type: string }
+        ledger: { type: boolean, description: "true for a copy of the whole ledger" }
+        by: { type: string, description: "the reference of who asked; in a ready export" }
+        block: { type: integer, description: "the block of the entry export; in a ready export" }
+        files:
+          type: array
+          description: in a ready export
+          items:
+            type: object
+            required: [name, sha384, bytes, url]
+            properties:
+              name: { type: string }
+              sha384: { type: string, description: "the SHA-384 hash of the file, as sha384: and 96 hex characters" }
+              bytes: { type: integer }
+              url: { type: string, description: "a signed address for one GET, good for 10 minutes" }
     Block:
       type: object
       required: [n, hash, at, header, entry_hashes]

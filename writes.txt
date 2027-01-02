@@ -1,5 +1,6 @@
 entry.clock
 entry.epoch
+entry.export
 entry.fork
 entry.idle
 entry.person

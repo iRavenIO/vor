@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strconv"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/settings"
 	"github.com/iRavenIO/vor/internal/domain"
 	"github.com/iRavenIO/vor/internal/index"
+	ingestion "github.com/iRavenIO/vor/internal/ingest"
 	"github.com/iRavenIO/vor/internal/ledger"
 	"github.com/iRavenIO/vor/internal/segment"
 	"github.com/iRavenIO/vor/internal/store"
@@ -160,6 +162,22 @@ func (p *program) consumeIndex(ctx context.Context, kick chan<- struct{}) {
 	})
 	if err != nil && ctx.Err() == nil {
 		logx.Event(ctx, "index.commands_not_read", logx.ErrorKind("queue"))
+	}
+}
+
+// consumeNotes gives each command that an export was made to the exporter, which writes the entry of it. A command that
+// cannot be read is not taken again.
+func (p *program) consumeNotes(ctx context.Context, exporter *ingestion.Exporter) {
+	err := p.queue.Consume(ctx, "VOR", "note", []string{domain.NoteCommand}, func(ctx context.Context, m queue.Message) error {
+		var note domain.ExportNote
+		if err := json.Unmarshal(m.Data, &note); err != nil {
+			logx.Event(ctx, "export.note_dropped", logx.ErrorKind("form"))
+			return nil
+		}
+		return exporter.Note(ctx, note)
+	})
+	if err != nil && ctx.Err() == nil {
+		logx.Event(ctx, "export.notes_not_read", logx.ErrorKind("queue"))
 	}
 }
 

@@ -358,6 +358,15 @@ func (o *objects) Delete(ctx context.Context, key string) error {
 	return s.Delete(ctx, key)
 }
 
+// Presign makes an address that allows one method on one object for a while.
+func (o *objects) Presign(ctx context.Context, method, key string, life time.Duration) (string, error) {
+	s, err := o.store(ctx)
+	if err != nil {
+		return "", err
+	}
+	return s.Presign(ctx, method, key, life)
+}
+
 // epochKeys gives the public receipt keys of an epoch.
 func (p *program) epochKeys(ctx context.Context, epoch int64) (record.Keys, error) {
 	all, err := p.keys.All(ctx)
@@ -381,6 +390,10 @@ func (p *program) epochKeys(ctx context.Context, epoch int64) (record.Keys, erro
 func (p *program) newRegistry(o *objects) *ingestion.Registry {
 	return ingestion.NewRegistry(ingestion.RegistryOptions{Rows: p.senderRows(), Chain: ledger.Reader{Objects: o, Keys: p.epochKeys},
 		Events: p.queue, Alerts: Alerts{Queue: p.queue}, Clock: clock.System{}})
+}
+
+func (p *program) exportRows() *store.Exports {
+	return &store.Exports{DB: p.db, Tenant: p.tenant, Clock: clock.System{}}
 }
 
 func (p *program) senderRows() *store.Senders {
@@ -594,6 +607,9 @@ func (p *program) keepLedger(ctx context.Context) error {
 	sweeps.Go(func() { indexer.Run(ctx, blocks) })
 	sweeps.Go(func() { p.announce(ctx, p.written) })
 	sweeps.Go(func() { p.consumeIndex(ctx, blocks) })
+	exporter := &ingestion.Exporter{Exports: p.exportRows(), People: who, Ledger: l,
+		Blocks: ledger.Reader{Objects: o.of(sealed), Keys: p.epochKeys}, Events: p.queue}
+	sweeps.Go(func() { p.consumeNotes(ctx, exporter) })
 	p.senders.Store(service)
 	// Only ingest removes a waiting segment for its age.
 	sweeps.Go(func() { service.RunSweep(ctx) })

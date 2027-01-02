@@ -222,7 +222,7 @@ For the head of a stream that is neither in memory nor in the cache, the index p
 
 ## Reading
 
-`vor query` reads only: it appends nothing, holds no receipt key and writes nothing to the object store.
+`vor query` appends nothing to the ledger and holds no receipt key. The only objects that it writes and removes are the files of the exports, under `export/` in the working area.
 
 | Route | Permission | Gives |
 |---|---|---|
@@ -238,6 +238,42 @@ For the head of a stream that is neither in memory nor in the cache, the index p
 - What a record says is byte for byte what the sender sent; for an entry of the installation log it is the body. Vör holds each record that it reads against the index and gives none that differs.
 - `owner` is the reference of the person or the key that enrolled the sender, as the ledger names it. No route shows the reason of a retirement.
 - Times are RFC 3339 with milliseconds. A name in the address that a route does not know is `400 invalid_request`. A sender or a stream that is not there is `404 sender_not_found` or `404 stream_not_found`.
+
+## Checking a run in place
+
+`POST /vor/v1/senders/{id}/streams/{stream}/verify` (`vor.records.read`, no body) checks a run where it lies. It reads the stored bytes and gives them to the verifier of the log format: the chain of the records, the seals under the keys that the ledger has for the sender, and the installation log as far as the device sent it. Then it holds the run against the ledger: the `segment` entries must cover record 1 to the last without a gap or an overlap, and each must name the hash of its last record. The index only says in which blocks the entries stand. What they say is read in the blocks.
+
+The answer is `200` with a verdict, also when the verdict is a fault:
+
+| Verdict | Meaning |
+|---|---|
+| `proven` | The run has ended and nothing is wrong |
+| `not_ended` | Nothing is wrong up to the record `records`, and the run has no end yet |
+| `fault` | `fault` names the first one: its `kind`, and the record (`seq`) or the block where it was found. `faults` counts the classes |
+
+A fault is one of the log format (`link`, `seq`, `seal` and others), or one that only the ledger shows: `cover` (the entries leave a gap or overlap), `head` (an entry names another hash than the record has), `count` (more or fewer records than the entries say), `segment` (a stored segment does not open or is gone), `key` (its key was destroyed), `block` (a block does not open). One check goes over at most 200,000 records. A longer run is `413 verify_too_large`. A store that does not answer is `503`, never a verdict.
+
+## Taking a run out
+
+Somebody who trusts nobody takes a run out of Vör and checks it elsewhere.
+
+| Route | Permission | Does |
+|---|---|---|
+| `POST /vor/v1/exports` | `vor.export` and `vor.content.read` | Asks for an export with `{"sender","stream"}`, or for a copy of the whole ledger with `{"ledger":true}`. Answers `202` with an id `vxp_...` before the files are made |
+| `GET /vor/v1/exports/{id}` | `vor.export` | The export. While it is not ready: `409 export_not_ready`. Ready: its files, each with its SHA-384 hash and a signed address that is good for 10 minutes. Every call signs new addresses |
+
+The export of a run is two files:
+
+- `<run>.jsonl` is the run in the export format of the log (`aviary-export/v1`), written from the stored bytes with the log's own code: the header, the records, the keys of the sender, the seals and the entries of the installation log. Aviary's `aviary-verify` checks it and needs nothing of Vör. A run that has not ended, or that has a fault, is written too, and the header says so.
+- `<run>.vor.jsonl` is the evidence. Line 1 is `{"schema":"vor-evidence/v1","origin","tenant","device_id","stream","made_at"}`. Then comes one line for each block that holds an entry about the sender, the run or its installation log, and for each block after the first of these that begins an epoch: `{"header":"<base64 of the signed header>","entry_hashes":[...],"entries":["<the lines that concern the run>"]}`. The last line is `{"head":"<base64 of the newest signed header>"}`.
+
+A copy of the ledger is one file `ledger.tar`: every block up to the newest under its name, not compressed.
+
+- The files lie in clear under `export/<id>/` in the working area. They are the only content in clear in the store, and `vor query` removes them after `vor.export.keep_hours` (24 at the start). The export then has the state `removed`.
+- The ledger says that a run was taken out. When the files are made, `vor query` sends the command `odin.cmd.vor.note`, and `vor ingest` writes one entry `export` with the id, the run, the SHA-384 hash of the run file (or of `ledger.tar`) and who asked, as a reference. The same command twice gives one entry. Only then the files can be fetched, and the event `odin.vor.export.made` follows.
+- The states are `pending`, `made` (the files are there, the entry is not), `ready`, `failed` and `removed`. An export fails when something stored does not open, when a store is away, or when the entry does not come within 30 minutes. Its files are removed then. Ask again.
+- Who asked is kept in no table. It is in the command only, and the ledger and the row of the export hold the reference.
+- One export takes at most 200,000 records. A longer run is `413 export_too_large`.
 
 ## The settings in the ledger
 
