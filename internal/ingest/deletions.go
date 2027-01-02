@@ -267,6 +267,22 @@ type Deleted struct {
 	CompleteOn time.Time
 }
 
+// through gives the last record of a stream that ended, as the ledger says now.
+func (d *Deleter) through(ctx context.Context, h history) (int64, error) {
+	if err := d.apply(ctx); err != nil {
+		return 0, err
+	}
+	rows, err := d.Rows.Of(ctx, h.device, h.stream)
+	if err != nil {
+		return 0, unavailable(err)
+	}
+	out := h.ended
+	for _, row := range rows {
+		out = max(out, row.Last)
+	}
+	return out, nil
+}
+
 // shown gives the newest deletion of a stream as it stands now.
 func (d *Deleter) shown(ctx context.Context, is domain.Sender, stream string) (Deleted, bool, error) {
 	rows, err := d.Rows.Of(ctx, is.DeviceID, stream)
@@ -386,7 +402,8 @@ func (s *Service) round(ctx context.Context, by caller, id, stream string, throu
 	if h.last() == 0 {
 		return is, false, errs.New("stream_not_found")
 	}
-	if h.ended >= h.last() || (through > 0 && h.ended >= through) {
+	// A stream that ended for its age alone goes on, so a deletion of all of it still has something to say.
+	if h.closed || (through > 0 && h.ended >= through) || (cause == domain.CauseRetention && h.ended >= h.last()) {
 		return is, true, nil
 	}
 	last := through
@@ -441,7 +458,7 @@ func (s *Service) Range(ctx context.Context, row domain.Deletion) (Range, error)
 	if err != nil {
 		return Range{}, err
 	}
-	out := Range{Stream: segment.Stream{Owner: is.Owner, Device: row.Device, ID: row.Stream}, Whole: h.ended >= h.last()}
+	out := Range{Stream: segment.Stream{Owner: is.Owner, Device: row.Device, ID: row.Stream}, Whole: h.closed}
 	if !out.Whole {
 		out.Keys = h.keys(row.Last)
 	}
@@ -474,7 +491,10 @@ func (s *Service) history(ctx context.Context, is domain.Sender, stream string) 
 				}
 				// The tombstone may be in a block that the index has not reached.
 				if closed {
-					h.ended = max(h.ended, at.seq)
+					h.ended, h.closed = max(h.ended, at.seq), true
+				}
+				if h.ended, err = s.Deletions.through(ctx, h); err != nil {
+					return begin, err
 				}
 				if head, ok := h.ends(at.seq); ok && head == at.hash && h.last() == at.seq {
 					return h, nil

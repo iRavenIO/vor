@@ -50,6 +50,8 @@ type IndexedBlock struct {
 type IndexedEnd struct {
 	Sender, Stream string
 	Last           int64
+	// Open tells that the stream goes on: its records ended for their age.
+	Open bool
 }
 
 // StreamOpen is the state of a stream that can still take records.

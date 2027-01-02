@@ -194,6 +194,8 @@ type history struct {
 	spans []span
 	// ended is the last record that a tombstone ended, or 0.
 	ended int64
+	// closed says that a tombstone ended the whole stream, so that it takes nothing more.
+	closed bool
 }
 
 // with gives the history with the segment of one more entry, if it is the next one.
@@ -223,6 +225,7 @@ func (h history) take(b *ledger.Block) history {
 		case ledger.KindTombstone:
 			if _, one := stretchOf(e); one.ok {
 				h.ended = max(h.ended, one.last)
+				h.closed = h.closed || (one.last >= h.last() && !byAge(e))
 			}
 		}
 	}

@@ -701,6 +701,7 @@ func (p *program) follow(parent context.Context, o *areas, soon func() <-chan ti
 	p.senders.Store(service)
 	// Only ingest removes a waiting segment for its age.
 	sweeps.Go(func() { service.RunSweep(ctx) })
+	sweeps.Go(func() { service.RunAge(ctx) })
 	l.Run(ctx)
 	// The rest ends with it, and what it still says is of no use to anybody.
 	cancel()

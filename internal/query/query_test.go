@@ -508,6 +508,13 @@ func TestStreams(t *testing.T) {
 	require.Equal(t, 4.0, answer["records"].([]any)[0].(map[string]any)["seq"])
 	status, _, code = w.call("POST", w.admin, "/vor/v1/senders/"+w.anna.ID+"/streams/"+run+"/verify")
 	require.Equal(t, [2]any{410, "stream_deleted"}, [2]any{status, code})
+	// Every record ended for its age: the stream goes on, and its route says why nothing is left.
+	w.h.ended[deviceOne+"/"+run][0].Last, w.h.ended[deviceOne+"/"+run][0].Cause = 5, domain.CauseRetention
+	status, answer, _ = w.get(w.admin, "/vor/v1/senders/"+w.anna.ID+"/streams/"+run)
+	require.Equal(t, [4]any{200, 5.0, "retention", 6.0}, [4]any{status, answer["ended_through"], answer["ended_cause"], answer["readable_from"]})
+	status, answer, _ = w.get(w.admin, "/vor/v1/senders/"+w.anna.ID+"/streams/"+run+"/records")
+	require.Equal(t, 200, status)
+	require.Empty(t, answer["records"])
 	// The index may know before the table does.
 	w.h.ended = nil
 	for i := range w.h.streams {

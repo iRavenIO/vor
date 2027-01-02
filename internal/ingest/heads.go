@@ -103,6 +103,11 @@ func headsOf(ctx context.Context, b *ledger.Block, before func(id streamID) (hea
 			is.forked, is.saved = true, false
 			is.forkSeq, _ = e.Value.Get("seq").Whole()
 			is.forkHeld, _ = record.ParseHash(text)
+		case e.Kind == ledger.KindTombstone && byAge(e):
+			// The stream goes on after an end by age, also when every record of it ended.
+			if !known {
+				continue
+			}
 		case e.Kind == ledger.KindTombstone:
 			// A tombstone up to the head ends the stream. One over its first records leaves the rest as it stands.
 			// One that names no last record is taken as the end of all of it.
@@ -196,6 +201,12 @@ func (h *heads) below(ctx context.Context) error {
 	return nil
 }
 
+// byAge tells whether a tombstone ends records for their age alone.
+func byAge(e ledger.Entry) bool {
+	cause, _ := e.Value.Get("cause").Text()
+	return cause == domain.CauseRetention
+}
+
 // cut notes tombstones of streams whose head is not known. It is called with the lock.
 func (h *heads) cut(cuts map[streamID]int64) {
 	for id, last := range cuts {
@@ -286,7 +297,7 @@ func (h *heads) judge(now state, before map[streamID]head, entries []ledger.Entr
 			if !known || last.unclear || last.closed || s.first != 1 || behind {
 				return nil, errMoved
 			}
-			if s.last >= last.seq {
+			if s.last >= last.seq && !byAge(e) {
 				last.closed, last.saved = true, false
 			}
 			after[id] = last

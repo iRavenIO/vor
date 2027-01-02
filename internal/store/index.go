@@ -122,7 +122,10 @@ func (x *Index) Write(ctx context.Context, b domain.IndexedBlock) error {
 			"SETTINGS mutations_sync = 2"), x.Tenant, s.Sender, s.Stream, uint64(s.Last)); err != nil {
 			return err
 		}
-		if ended[one] = max(ended[one], uint64(s.Last)); !contains(touched, one) {
+		if !s.Open {
+			ended[one] = max(ended[one], uint64(s.Last))
+		}
+		if !contains(touched, one) {
 			touched = append(touched, one)
 		}
 	}

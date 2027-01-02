@@ -121,6 +121,8 @@ type caller struct {
 	hash string
 	// ref is set for an act on the word of somebody whose reference is in the ledger already. Nothing else is set then.
 	ref string
+	// system is set for what Vör does by itself: nobody acts.
+	system bool
 	// second is who confirmed the act of this caller, where two persons are needed.
 	second *caller
 }
@@ -140,7 +142,7 @@ func callerOf(c credential.Caller) caller {
 
 // people are those whose references the entry of an act needs, and by makes the member "by" of them.
 func (c caller) people() []persons.Person {
-	if c.ref != "" {
+	if c.ref != "" || c.system {
 		return nil
 	}
 	out := []persons.Person{c.owner}
@@ -170,6 +172,9 @@ func (c caller) confirmed(refs []string) []record.Member {
 }
 
 func (c caller) by(refs []string) record.Value {
+	if c.system {
+		return record.ObjectValue(text("kind", "system"))
+	}
 	if c.ref != "" {
 		return record.ObjectValue(text("kind", persons.KindPerson), text("ref", c.ref))
 	}

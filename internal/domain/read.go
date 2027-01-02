@@ -19,6 +19,8 @@ type StreamHead struct {
 	Stream
 	// Ended is the last of the first records that a tombstone ended, or 0. The records after it are there.
 	Ended int64
+	// EndedCause is why the last of them ended: request, retention or erasure.
+	EndedCause string
 	// Head is the hash of the record Seq, and Block the block that holds it.
 	Head  string
 	Block int64
