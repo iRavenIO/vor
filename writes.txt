@@ -6,3 +6,4 @@ entry.person
 entry.segment
 entry.sender
 entry.setting
+entry.timestamp

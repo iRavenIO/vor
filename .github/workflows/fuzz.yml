@@ -1,13 +1,13 @@
-# Feeds the readers of blocks, of batches and of a time server's answer with chance input. It is not a required check: what chance finds is not the fault of the
+# Feeds the readers of blocks, of batches, of a time server's answer and of a time stamp token with chance input. It is not a required check: what chance finds is not the fault of the
 # change that it runs on.
 name: Fuzz
 
 on:
   pull_request:
-    paths: ["internal/ledger/**", "internal/ingest/**", "internal/clock/**", ".github/workflows/fuzz.yml"]
+    paths: ["internal/ledger/**", "internal/ingest/**", "internal/clock/**", "internal/stamp/**", ".github/workflows/fuzz.yml"]
   push:
     branches: [main]
-    paths: ["internal/ledger/**", "internal/ingest/**", "internal/clock/**", ".github/workflows/fuzz.yml"]
+    paths: ["internal/ledger/**", "internal/ingest/**", "internal/clock/**", "internal/stamp/**", ".github/workflows/fuzz.yml"]
 
 permissions:
   contents: read
@@ -44,3 +44,4 @@ jobs:
           go-version-file: go.mod
       - run: go test -run '^$' -fuzz FuzzReadBatch -fuzztime 60s -fuzzminimizetime 1x ./internal/ingest
       - run: go test -run '^$' -fuzz FuzzOffsetOf -fuzztime 60s -fuzzminimizetime 1x ./internal/clock
+      - run: go test -run '^$' -fuzz FuzzParse -fuzztime 60s -fuzzminimizetime 1x ./internal/stamp
