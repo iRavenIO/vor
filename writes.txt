@@ -3,6 +3,7 @@ entry.alert
 entry.checked
 entry.clock
 entry.epoch
+entry.erasure
 entry.export
 entry.fork
 entry.hold

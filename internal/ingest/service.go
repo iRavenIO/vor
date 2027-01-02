@@ -49,6 +49,10 @@ func init() {
 type People interface {
 	Append(ctx context.Context, people []persons.Person, entries func(refs []string) ([]record.Value, error)) (*ledger.Receipt, error)
 	Find(ctx context.Context, p persons.Person) ([]string, error)
+	// References gives every reference of the person that has this one, and Erase destroys the openings of one that has a
+	// tombstone.
+	References(ctx context.Context, ref string) ([]string, error)
+	Erase(ctx context.Context, ref string) error
 }
 
 // Follower reads the newest blocks. *ledger.Ledger is one.
@@ -116,6 +120,9 @@ type Service struct {
 	// "copied" when the segments are written and the block is not yet. Tests set it.
 	Between func(step string)
 
+	// Erasures keep what a restore must not forget of the erasures.
+	Erasures ErasureRows
+	erasing  erasing
 	counters
 }
 

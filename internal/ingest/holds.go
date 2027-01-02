@@ -17,7 +17,7 @@ import (
 
 func init() {
 	errs.Register("hold_not_found", 404, "No such hold stands.")
-	errs.Register("person_not_found", 404, "No sender belongs to a person with this reference.")
+	errs.Register("person_not_found", 404, "There is no such person, or no sender belongs to them.")
 }
 
 // HoldAsked is what a hold is to cover: a stream of a sender, a sender, the senders of a person, or everything.

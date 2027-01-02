@@ -51,6 +51,8 @@ type Keys interface {
 // TakenOut are the exports of a stream whose files are still there.
 type TakenOut interface {
 	OfStream(ctx context.Context, device, stream string) ([]domain.Export, error)
+	// Naming gives those that say who people are.
+	Naming(ctx context.Context) ([]domain.Export, error)
 	Removed(ctx context.Context, id string) error
 }
 
@@ -235,6 +237,22 @@ func (d *Deleter) remove(ctx context.Context, row domain.Deletion) error {
 	if err != nil {
 		return unavailable(err)
 	}
+	if err := d.drop(ctx, taken); err != nil {
+		return err
+	}
+	// The id of the event is that of the deletion, so a copy that tells it again tells the same one.
+	if err := d.Events.PublishAs(ctx, deletedEvent, "evt_"+strings.TrimPrefix(row.ID, "vdl_"), queue.Actor{}, map[string]any{"deletion_id": row.ID, "device_id": row.Device,
+		"stream": row.Stream, "first": row.First, "last": row.Last, "block": row.Block}); err != nil {
+		return unavailable(err)
+	}
+	if err := d.Rows.Removed(ctx, row.ID, d.Clock.Now()); err != nil {
+		return unavailable(err)
+	}
+	return nil
+}
+
+// drop removes the files of exports.
+func (d *Deleter) drop(ctx context.Context, taken []domain.Export) error {
 	for _, x := range taken {
 		for _, f := range x.Files {
 			if err := d.Files.Delete(ctx, f.Key); err != nil {
@@ -244,14 +262,6 @@ func (d *Deleter) remove(ctx context.Context, row domain.Deletion) error {
 		if err := d.Exports.Removed(ctx, x.ID); err != nil {
 			return unavailable(err)
 		}
-	}
-	// The id of the event is that of the deletion, so a copy that tells it again tells the same one.
-	if err := d.Events.PublishAs(ctx, deletedEvent, "evt_"+strings.TrimPrefix(row.ID, "vdl_"), queue.Actor{}, map[string]any{"deletion_id": row.ID, "device_id": row.Device,
-		"stream": row.Stream, "first": row.First, "last": row.Last, "block": row.Block}); err != nil {
-		return unavailable(err)
-	}
-	if err := d.Rows.Removed(ctx, row.ID, d.Clock.Now()); err != nil {
-		return unavailable(err)
 	}
 	return nil
 }

@@ -3,6 +3,7 @@ package ingest
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"time"
 
@@ -230,13 +231,43 @@ type acted struct {
 	at    int64
 	read  bool
 	users int
+	// devices are those of the senders that an entry names together with the reference, and gone says that a tombstone
+	// ended the opening.
+	devices map[string]bool
+	gone    bool
 }
 
 // take takes up what a block says of the reference.
 func (a *acted) take(b *ledger.Block, ref string) {
-	if slices.ContainsFunc(b.Entries, func(e ledger.Entry) bool { return actedIn(e, ref) }) {
+	for _, e := range b.Entries {
+		if erasedRef(e) == ref {
+			a.gone = true
+		}
+		if !actedIn(e, ref) {
+			continue
+		}
 		a.at = max(a.at, b.At)
+		if device, _ := e.Value.Get("device_id").Text(); device != "" {
+			if a.devices == nil {
+				a.devices = map[string]bool{}
+			}
+			a.devices[device] = true
+		}
 	}
+}
+
+// keepsOpening tells why the opening of a reference stays now: a hold covers an entry that names it, or the class acts does.
+func (r rules) keepsOpening(ref string, a acted, now time.Time) Kept {
+	for _, id := range slices.Sorted(maps.Keys(r.holds)) {
+		if h := r.holds[id]; h.Covers("", "", ref) || a.devices[h.Device] {
+			return Kept{Reason: KeptHeld, Hold: id}
+		}
+	}
+	until := a.at + domain.ActsFloor(r.classes, now.UnixMicro())*day.Microseconds()
+	if a.at == 0 || now.UnixMicro() >= until {
+		return Kept{}
+	}
+	return Kept{Reason: KeptActs, Until: until}
 }
 
 // actedIn tells whether an entry names a reference as who acted, for whom, or who confirmed it.
@@ -301,18 +332,27 @@ func (r *Rules) keepsActor(ref string, now rules, earlier [][]ledger.Entry) erro
 	if a == nil || !a.read {
 		return errNotReady
 	}
-	clock := r.o.Clock.Now().UnixMicro()
-	last := a.at
+	if a.gone {
+		return errMoved
+	}
+	at := r.o.Clock.Now()
+	is := *a
 	for _, entries := range earlier {
-		if slices.ContainsFunc(entries, func(e ledger.Entry) bool { return actedIn(e, ref) }) {
-			last = clock
+		switch {
+		case slices.ContainsFunc(entries, func(e ledger.Entry) bool { return erasedRef(e) == ref }):
+			return errMoved
+		case slices.ContainsFunc(entries, func(e ledger.Entry) bool { return actedIn(e, ref) }):
+			is.at = at.UnixMicro()
 		}
 	}
-	until := last + domain.ActsFloor(now.classes, clock)*day.Microseconds()
-	if last == 0 || clock >= until {
+	switch kept := now.keepsOpening(ref, is, at); kept.Reason {
+	case "":
 		return nil
+	case KeptHeld:
+		return errs.New("held", map[string]any{"hold": kept.Hold})
+	default:
+		return errs.New("retained", map[string]any{"until": time.UnixMicro(kept.Until).UTC().Format(time.RFC3339)})
 	}
-	return errs.New("retained", map[string]any{"until": time.UnixMicro(until).UTC().Format(time.RFC3339)})
 }
 
 // ConfirmChange carries out a change of a class or a move of a sender that another member asked for. The entry names both.

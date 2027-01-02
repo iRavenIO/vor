@@ -51,6 +51,10 @@ type wish struct {
 	Key    *persons.Person `json:"key,omitempty"`
 	Reason string          `json:"reason"`
 	Change *wanted         `json:"change,omitempty"`
+	// Erase is the reference of a person who is to be erased, and Policy says that the floors which the organisation chose
+	// itself end for it.
+	Erase  string `json:"erase,omitempty"`
+	Policy bool   `json:"policy,omitempty"`
 }
 
 // wanted is a change of a class, or the move of a sender to another one.
@@ -194,7 +198,7 @@ func (s *Service) second(ctx context.Context, by caller, id string) (said wish, 
 // Confirm carries out a deletion that another member asked for. The tombstone names both.
 func (s *Service) Confirm(ctx context.Context, by caller, id string) (Deleted, error) {
 	said, asked, err := s.second(ctx, by, id)
-	if errors.Is(err, errNotAsked) || (err == nil && said.Change != nil) {
+	if errors.Is(err, errNotAsked) || (err == nil && (said.Change != nil || said.Erase != "")) {
 		err = errs.New("deletion_not_found")
 	}
 	if err != nil {

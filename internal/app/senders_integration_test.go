@@ -60,6 +60,8 @@ type sending struct {
 	twoPersons bool
 	// delay is the setting vor.retention.delay_days.
 	delay int64
+	// judged, when it is there, is the clock by which a copy that is made later judges what may end.
+	judged clock.Clock
 }
 
 // held is the object store of a copy, with two ways to trouble the writing of segments.
@@ -138,6 +140,10 @@ func (s *sending) copy(t *testing.T) *sendingCopy {
 	q, objects := s.stack.Queue(), s.stack.Blob(product)
 	rows := &store.Senders{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}}
 	reg := ingestion.NewRegistry(ingestion.RegistryOptions{Rows: rows, Chain: s.reader, Events: q, Alerts: s.alerts, Clock: clock.System{}})
+	judged := s.judged
+	if judged == nil {
+		judged = clock.System{}
+	}
 	set := newEntered(&store.Settings{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}}, func(string) string { return "35" })
 	area := &held{Store: objects, meet: s.meet}
 	segments := segment.New(segment.Options{Sealed: area, Working: area, Sealer: p.sealer, Clock: clock.System{}, Tenant: s.stack.Tenant})
@@ -145,7 +151,7 @@ func (s *sending) copy(t *testing.T) *sendingCopy {
 		Keys: segments, Exports: &store.Exports{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}},
 		Files: area, Events: q, Clock: clock.System{}, KeepDays: func() int64 { return 35 }}
 	rules := ingestion.NewRules(ingestion.RulesOptions{Rows: &store.Rules{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}},
-		Chain: s.reader, Alerts: s.alerts, Events: q, Clock: clock.System{}, Moved: reg.Moved})
+		Chain: s.reader, Alerts: s.alerts, Events: q, Clock: judged, Moved: reg.Moved})
 	notes := &ingestion.NoteKeeper{Rows: &store.Notes{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}}, Chain: s.reader, Files: objects,
 		Clock: clock.System{}, Ready: rules.Ready, KeepDays: func() int64 { return 3650 }, CopyDays: func() int64 { return 35 }}
 	reviews := &ingestion.ReviewKeeper{Rows: &store.Reviews{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}}, Chain: s.reader, Alerts: s.alerts,
@@ -156,7 +162,7 @@ func (s *sending) copy(t *testing.T) *sendingCopy {
 		Origin: s.issuer.Base, Gather: func() time.Duration { return 10 * time.Millisecond }, Judge: judgeAll(reg.Judge, set.Judge, rules.Judge, notes.Judge), Seen: seeAll(reg, set, rules, deletions, notes, reviews), Senders: reg.Senders})
 	who := persons.New(persons.Options{Objects: objects, Sealer: p.sealer, Rows: &store.Persons{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}},
 		Chain: s.reader, Ledger: l, Alerts: s.alerts, Clock: clock.System{}, Tenant: s.stack.Tenant})
-	service := &ingestion.Service{Registry: reg, Ledger: l, People: who, Labels: rows, Cache: s.stack.Cache(), Clock: clock.System{}, Origin: s.issuer.Base,
+	service := &ingestion.Service{Registry: reg, Ledger: l, People: who, Labels: rows, Cache: s.stack.Cache(), Clock: judged, Origin: s.issuer.Base,
 		Notes: &note.Notes{Objects: objects, Sealer: p.sealer, Clock: clock.System{}, Tenant: s.stack.Tenant},
 		Hints: &ingestion.Hints{Cache: s.stack.Cache(), Sealer: p.sealer, Clock: clock.System{}, Tenant: s.stack.Tenant}, AutoApprove: func() bool { return false }}
 	service.Segments, service.Deletions, service.Rules, service.Kept, service.Reviews = segments, deletions, rules, notes, reviews
@@ -168,6 +174,7 @@ func (s *sending) copy(t *testing.T) *sendingCopy {
 	service.Accepter, service.Renewer, service.Introduced = l, l, who
 	service.Again = &ingestion.Again{Rows: p.restores(), End: service.EndAgain}
 	service.DelayDays = func() int64 { return s.delay }
+	service.Erasures = &store.Erasures{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}}
 	service.Asking = &ingestion.Asking{Rows: &store.Asked{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}}, Sealer: p.sealer,
 		Tenant: s.stack.Tenant, Two: func() bool { return s.twoPersons }}
 	rt := authz.NewRouter(authz.Deps{Limits: httpx.Limits{Product: product, Cache: s.stack.Cache(), Clock: clock.System{}, Proxies: 1},

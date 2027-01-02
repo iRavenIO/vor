@@ -259,13 +259,14 @@ func TestRules_AnErasure(t *testing.T) {
 		require.NoError(t, err)
 		r := newRules()
 		require.NoError(t, r.fold(e, 1, 0, at.UnixMicro()))
-		err = r.forbids(h, 5, domain.CauseErasure, at.Add(time.Hour))
+		require.Equal(t, "retained", codeOf(r.forbids(h, 5, domain.CauseErasure, false, at.Add(time.Hour))), "one person alone")
+		err = r.forbids(h, 5, domain.CauseErasure, true, at.Add(time.Hour))
 		if want == "" {
 			require.NoError(t, err)
 		} else {
 			require.Equal(t, want, codeOf(err), ground)
 		}
-		require.Equal(t, "retained", codeOf(r.forbids(h, 5, domain.CauseRequest, at.Add(time.Hour))), ground)
+		require.Equal(t, "retained", codeOf(r.forbids(h, 5, domain.CauseRequest, true, at.Add(time.Hour))), ground)
 	}
 }
 

@@ -109,6 +109,17 @@ func (x *taken) OfStream(_ context.Context, device, stream string) (out []domain
 	return out, nil
 }
 
+func (x *taken) Naming(context.Context) (out []domain.Export, err error) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	for _, e := range x.rows {
+		if e.Evidence != nil && e.Evidence.Identities && !slices.Contains(x.removed, e.ID) {
+			out = append(out, e)
+		}
+	}
+	return out, nil
+}
+
 func (x *taken) Removed(_ context.Context, id string) error {
 	x.mu.Lock()
 	defer x.mu.Unlock()

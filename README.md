@@ -405,6 +405,38 @@ The classes and the holds come from the ledger. The tables `vor_class` and `vor_
 
 **The first records only.** A tombstone can end the records 1 to n of a stream and leave the rest: only the data keys that the segments of these records name are destroyed, and a key is that of one month. The end by age does this, and no route. Such a stream is read from record n + 1 on. Its route says n as `ended_through`, the reason as `ended_cause` and n + 1 as `readable_from`. It cannot be checked in place or taken out (`410 stream_deleted` with `details.through`).
 
+## Erasing a person
+
+Somebody asks that their data is erased. One act does all of it.
+
+| Route | Permission | Does |
+|---|---|---|
+| `POST /vor/v1/acts/persons/{ref}/erase` | `vor.records.delete` | Erases the person with `{"reason","policy":false}`. The answer lists what ended and what stays, each with the reason and the date |
+| `GET /vor/v1/persons/{ref}/erasure` | `vor.ledger.read` | How the erasure stands: `kept`, `begun`, `removed` or `complete` |
+
+- The senders of the person are retired, and their labels go. Their streams end, and the notes that the person wrote. Then the file that says who the reference is is destroyed, and what finds the person again.
+- What must stay is kept, and ends by itself on its day. The ledger has an entry `erasure`, so a lost database does not make Vör forget it.
+
+| Reason | What is kept | Until |
+|---|---|---|
+| `held` | What a hold covers | The hold is released |
+| `law`, `claims` | Streams in a class with such a floor | The floor ends |
+| `policy` | Streams in a class whose floor the organisation chose itself | The floor ends, or two persons end it |
+| `acts` | The name behind the reference of somebody who did something in Vör | A year after the last act, or the longest floor of any class if that is more |
+
+- **A floor of the organisation's own.** The answer has `"offered": true`. Send the request with `"policy": true`, and another member confirms it at `POST /vor/v1/acts/deletions/{id}/confirm`. This needs two persons always. An installation with one person cannot do it.
+- With `vor.delete.two_person` on, every erasure waits for a second person.
+- Nobody can delete something and then erase themself to hide it: the floor `acts` keeps the name. To enrol a sender is an act too.
+- A stream ends as a whole, when its newest record may end.
+- Vör reads the whole ledger to say how an erasure stands.
+- After a restore that gave up the request, Vör asks for the erasure again and carries it out, as long as the database still knew of it. What two persons had ended before the day of its floor needs two persons again. Until then nobody reads it.
+- Whoever comes back after the request is not erased again without a new one. After the end of the old reference they get another.
+- A key is somebody of its own. What a key of the person did stays under the reference of the key, with the id of the key. Erase that reference too where the id tells who it was.
+- Records that wait for their seal end after they are in the ledger, or after 7 days.
+- Evidence packages that name people are removed when the name goes, and packages with a sample of a stream when the stream ends.
+
+**What stays in the ledger:** the reference, the ids of devices and streams, counts, hashes and times. They name nobody, but they still join the acts of one person without a name. Files that were downloaded, and what was sent to another system, are not reached. Whether the law gives somebody the right to an erasure is for the organisation to judge.
+
 ## Retention classes
 
 Some records must be kept for a time. A class gives its senders a floor, and nobody goes below it, the owner included. Vör says "kept at least until". It never says that a rule or a law is met.

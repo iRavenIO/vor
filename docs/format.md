@@ -72,7 +72,8 @@ Entries that `vor-verify` reads and that a later version writes:
 
 | Kind | Members |
 |---|---|
-| `tombstone` | For a person: `ref`, `by` |
+| `tombstone` | For a person: `ref`, `cause` (`erasure`), `by`, `second` (optional: who confirmed it) |
+| `erasure` | `ref` (whose erasure was asked for), `said`, `note`, `by`, `second` (optional: who confirmed it) |
 | `retention` | `class` (name), `min_days`, `max_days` (optional), `ground` (`law`, `claims`, `policy`), `from` (time from which it counts; absent: the time of its block), `state`, `by`, `second` (optional: who confirmed it) |
 | `withdrawn` | `class` and `from` of a change that does not count yet: it is taken back. Also `state`, `by` |
 | `review` | `scope` (`stream`, `sender`, `tenant`), `device_id`, `stream` (as the scope needs them), `from` and `to` (the time it covers), `result` (`clean` or `findings`), `said`, `note`, `by` |

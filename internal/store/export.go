@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"slices"
 
 	"github.com/iRavenIO/odin/pkg/clock"
 	"github.com/iRavenIO/odin/pkg/rq"
@@ -119,6 +120,19 @@ func (s *Exports) Before(ctx context.Context, asked int64, limit int, state, or 
 
 // OfStream gives the exports of one stream whose files are there or are being made, the oldest first.
 func (s *Exports) OfStream(ctx context.Context, device, stream string) ([]domain.Export, error) {
+	return s.standing(ctx, func(e domain.Export) bool {
+		sample := func(is domain.Sample) bool { return is.Stream == stream }
+		return (e.Device == device && e.Stream == stream) || (e.Evidence != nil && slices.ContainsFunc(e.Evidence.Samples, sample))
+	})
+}
+
+// Naming gives the evidence packages that say who people are.
+func (s *Exports) Naming(ctx context.Context) ([]domain.Export, error) {
+	return s.standing(ctx, func(e domain.Export) bool { return e.Evidence != nil && e.Evidence.Identities })
+}
+
+// standing gives the exports whose files are there and that wanted says yes to.
+func (s *Exports) standing(ctx context.Context, wanted func(e domain.Export) bool) ([]domain.Export, error) {
 	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT " + exportColumns + " FROM vor_export WHERE tenant_id = ? AND state IN (?, ?)" +
 		" ORDER BY created_at, id", Args: []any{s.Tenant, domain.ExportReady, domain.ExportMade}})
 	if err != nil {
@@ -130,7 +144,7 @@ func (s *Exports) OfStream(ctx context.Context, device, stream string) ([]domain
 		if err != nil {
 			return nil, err
 		}
-		if e.Device == device && e.Stream == stream {
+		if wanted(e) {
 			out = append(out, e)
 		}
 	}
