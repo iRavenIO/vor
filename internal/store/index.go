@@ -19,7 +19,7 @@ type Trace interface {
 	Insert(ctx context.Context, table string, rows [][]any) error
 }
 
-// Index is the index of one ledger in ClickHouse: five tables that replace a row with the same key.
+// Index is the index of one ledger in ClickHouse: tables that replace a row with the same key.
 type Index struct {
 	// Conn gives the connection to the store that is set now. domain.ErrNoIndex: there is none.
 	Conn   func(ctx context.Context) (Trace, error)
@@ -28,7 +28,7 @@ type Index struct {
 }
 
 // IndexTables are the tables of the index, in the order in which a block is written.
-var IndexTables = []string{"records", "segments", "streams", "access", "ledger"}
+var IndexTables = []string{"records", "acts", "segments", "streams", "access", "ledger"}
 
 // atOnce is how many rows one insert carries.
 const atOnce = 20000
@@ -96,15 +96,24 @@ func (x *Index) Write(ctx context.Context, b domain.IndexedBlock) error {
 		return err
 	}
 	rows = nil
+	for _, a := range b.Acts {
+		kinds, ids, by := []string{}, []string{}, []string{}
+		for _, e := range a.Evidence {
+			kinds, ids, by = append(kinds, e.Kind), append(ids, e.ID), append(by, e.By)
+		}
+		rows = append(rows, []any{x.Tenant, a.PlaceKind, a.Place, a.PlaceID, micros(a.Ts), a.Sender, a.Stream, uint64(a.Seq), a.Action, a.Class,
+			a.Digest, a.For, a.By, a.Run, a.Kit, a.KitDigest, a.Policy, uint32(a.PolicyVersion), a.Grant, a.Block, kinds, ids, by, a.Trust,
+			uint32(a.Closed), uint32(a.Nth), uint32(a.Most), flag(a.Try), a.Result, a.ResultRule, uint32(a.Unknown), uint64(b.N)})
+	}
+	if err := insert(ctx, conn, x.table("acts"), rows); err != nil {
+		return err
+	}
+	rows = nil
 	type stream struct{ sender, id string }
 	var touched []stream
 	for _, s := range b.Segments {
-		ahead := uint8(0)
-		if s.Ahead {
-			ahead = 1
-		}
 		rows = append(rows, []any{x.Tenant, s.Sender, s.Stream, uint64(s.First), uint64(s.Last), s.Head, s.Object, s.ObjectHash,
-			s.PlainHash, s.Key, uint64(s.SealSeq), s.SealTs, ahead, s.Class, uint64(b.N)})
+			s.PlainHash, s.Key, uint64(s.SealSeq), s.SealTs, flag(s.Ahead), s.Class, uint64(b.N)})
 		if one := (stream{s.Sender, s.Stream}); !contains(touched, one) {
 			touched = append(touched, one)
 		}
@@ -118,9 +127,11 @@ func (x *Index) Write(ctx context.Context, b domain.IndexedBlock) error {
 	ended := map[stream]uint64{}
 	for _, s := range b.Ended {
 		one := stream{s.Sender, s.Stream}
-		if err := conn.Exec(ctx, x.sql("ALTER TABLE {vor}.records DELETE WHERE tenant = ? AND sender = ? AND stream = ? AND seq <= ? "+
-			"SETTINGS mutations_sync = 2"), x.Tenant, s.Sender, s.Stream, uint64(s.Last)); err != nil {
-			return err
+		for _, table := range []string{"records", "acts"} {
+			if err := conn.Exec(ctx, x.sql("ALTER TABLE {vor}."+table+" DELETE WHERE tenant = ? AND sender = ? AND stream = ? AND seq <= ? "+
+				"SETTINGS mutations_sync = 2"), x.Tenant, s.Sender, s.Stream, uint64(s.Last)); err != nil {
+				return err
+			}
 		}
 		if !s.Open {
 			ended[one] = max(ended[one], uint64(s.Last))
@@ -161,6 +172,13 @@ func (x *Index) Write(ctx context.Context, b domain.IndexedBlock) error {
 		rows = append(rows, []any{x.Tenant, uint64(b.N), uint32(e.I), at, e.Kind, e.Sender, e.Stream})
 	}
 	return insert(ctx, conn, x.table("ledger"), rows)
+}
+
+func flag(is bool) uint8 {
+	if is {
+		return 1
+	}
+	return 0
 }
 
 func contains[T comparable](all []T, one T) bool {
@@ -241,14 +259,14 @@ func (x *Index) Covering(ctx context.Context, device, stream string, seq int64) 
 	return int64(n), object, found, err
 }
 
-// Empty removes every row of this ledger from the five tables, and answers when they are gone.
+// Empty removes every row of this ledger from the tables, and answers when they are gone.
 func (x *Index) Empty(ctx context.Context) error {
 	conn, err := x.Conn(ctx)
 	if err != nil {
 		return err
 	}
 	// The entries go first: with them gone the index has reached nothing, whatever else is still there.
-	for _, table := range []string{"ledger", "access", "streams", "segments", "records"} {
+	for _, table := range []string{"ledger", "access", "streams", "segments", "acts", "records"} {
 		if err := conn.Exec(ctx, x.sql("ALTER TABLE {vor}."+table+" DELETE WHERE tenant = ? SETTINGS mutations_sync = 2"), x.Tenant); err != nil {
 			return err
 		}
@@ -262,6 +280,11 @@ var dumps = map[string]string{
 	"records": "SELECT concat(sender, ' ', stream, ' ', toString(seq), ' ', hex(hash16), ' ', toString(toUnixTimestamp64Micro(ts)), ' ', " +
 		"kind, ' ', origin, ' ', outcome, ' ', toString(toUnixTimestamp64Micro(received_at)), ' ', toString(block)) " +
 		"FROM {vor}.records FINAL WHERE tenant = ? ORDER BY sender, stream, seq",
+	"acts": "SELECT concat(place_kind, ' ', place, ' ', place_id, ' ', toString(toUnixTimestamp64Micro(ts)), ' ', sender, ' ', stream, ' ', toString(seq), ' ', " +
+		"action, ' ', class, ' ', digest, ' ', for_ref, ' ', by_ref, ' ', run, ' ', kit, ' ', kit_digest, ' ', policy, ' ', toString(policy_version), ' ', " +
+		"grant_id, ' ', rule_block, ' ', toString(evidence_kind), ' ', toString(evidence_id), ' ', toString(evidence_by), ' ', trust, ' ', toString(closed), " +
+		"' ', toString(nth), ' ', toString(most), ' ', toString(try), ' ', result, ' ', result_rule, ' ', toString(unknown), ' ', toString(block)) " +
+		"FROM {vor}.acts FINAL WHERE tenant = ? ORDER BY place_kind, place, place_id, ts, sender, stream, seq",
 	"segments": "SELECT concat(sender, ' ', stream, ' ', toString(first), ' ', toString(last), ' ', head, ' ', object, ' ', object_hash, ' ', " +
 		"plain_hash, ' ', key, ' ', toString(seal_seq), ' ', toString(seal_ts), ' ', toString(ahead), ' ', class, ' ', toString(block)) " +
 		"FROM {vor}.segments FINAL WHERE tenant = ? ORDER BY sender, stream, first",

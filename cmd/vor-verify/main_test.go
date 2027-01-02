@@ -254,8 +254,8 @@ func TestTimeStamps(t *testing.T) {
 // The program must run where there is no Odin: it takes the standard library, the log's own package and the checks.
 func TestImports_NothingOfOdin(t *testing.T) {
 	allowed := []string{"github.com/iRavenIO/aviary/go/record", "github.com/iRavenIO/vor/internal/verify",
-		"github.com/iRavenIO/vor/internal/stamp"}
-	direct := exec.Command("go", "list", "-f", `{{join .Imports "\n"}}`, ".", "../../internal/verify", "../../internal/stamp")
+		"github.com/iRavenIO/vor/internal/stamp", "github.com/iRavenIO/vor/internal/event"}
+	direct := exec.Command("go", "list", "-f", `{{join .Imports "\n"}}`, ".", "../../internal/verify", "../../internal/stamp", "../../internal/event")
 	direct.Env = append(os.Environ(), "GOWORK=off")
 	named, err := direct.CombinedOutput()
 	require.NoError(t, err, string(named))

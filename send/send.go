@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/iRavenIO/aviary/go/record"
+	"github.com/iRavenIO/vor/internal/event"
 )
 
 var (
@@ -324,6 +325,9 @@ func (s *Sender) Append(events ...Event) error {
 		}
 	}
 	for i, e := range events {
+		if path, _ := event.Check(e.Action, e.Attrs); path != "" {
+			return fmt.Errorf("event %d of %d: %w: %s of %s", i+1, len(events), record.ErrRefused, path, e.Action)
+		}
 		made, err := s.record(e, now, at).Make()
 		if err != nil {
 			return fmt.Errorf("event %d of %d: %w", i+1, len(events), err)
@@ -455,7 +459,7 @@ func (s *Sender) step(ctx context.Context) (more bool, err error) {
 			s.looked = time.Time{} // Vör lost something, perhaps of other streams too
 			return true, nil
 		case no.Code == "stream_fork", no.Code == "stream_deleted",
-			no.Code == "batch_refused" && (no.Reason == "link" || no.Reason == "hash"):
+			no.Code == "batch_refused" && (no.Reason == "link" || no.Reason == "hash" || no.Reason == "member"):
 			if stop := s.stop(last.Stream, no.Code, last.Seq-int64(len(lines))+1); stop != nil {
 				return true, stop
 			}

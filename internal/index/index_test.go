@@ -1,9 +1,11 @@
 package index
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -69,6 +71,7 @@ type rows struct {
 	records  map[string]domain.IndexedRecord
 	segments map[string]domain.IndexedSegment
 	entries  map[string]domain.IndexedEntry
+	acts     []domain.IndexedAct
 	writes   int
 	fail     error
 }
@@ -98,6 +101,7 @@ func (r *rows) Write(_ context.Context, b domain.IndexedBlock) error {
 	for _, one := range b.Records {
 		r.records[fmt.Sprintf("%s/%s/%d", one.Sender, one.Stream, one.Seq)] = one
 	}
+	r.acts = append(r.acts, b.Acts...)
 	for _, one := range b.Segments {
 		r.segments[fmt.Sprintf("%s/%s/%d", one.Sender, one.Stream, one.First)] = one
 	}
@@ -438,4 +442,36 @@ func TestRead_TheLogOfAService(t *testing.T) {
 	require.Empty(t, row(4).Kind)
 	require.Empty(t, row(5).Kind)
 	require.NotContains(t, fmt.Sprintf("%+v", w.rows.records), "usr_")
+}
+
+// An act is in the table of the acts by its ids and words. What the form does not name is counted and goes nowhere, and an act
+// that is not of the form is a record like any other.
+func TestRead_Acts(t *testing.T) {
+	w := newWorld(t)
+	w.owners[device] = owner
+	all, err := os.ReadFile("../event/testdata/act-1.jsonl")
+	require.NoError(t, err)
+	lines := bytes.Split(bytes.TrimSpace(all), []byte("\n"))
+	lines = append(lines, bytes.Replace(lines[0], []byte(`"attrs":{`), []byte(`"attrs":{"body":"Dear Anna",`), 1),
+		bytes.Replace(lines[0], []byte(`"class":"write"`), []byte(`"class":"Dear Anna"`), 1))
+	object := fmt.Sprintf("seg/%s/%s/%012d-%012d-0123456789abcdef.seg", device, w.run, 1, 5)
+	w.store.content[object] = segment.Content{RecordSchema: record.SchemaService, First: 1, Last: 5, Records: lines}
+	w.block(record.ObjectValue(str("kind", ledger.KindSegment), str("device_id", device), str("stream", w.run),
+		number("first", 1), number("last", 5), str("head", hashOf("h")), str("object", object), str("object_hash", hashOf("o")),
+		str("plain_hash", hashOf("p")), str("key", "key/"+device+"/"+w.run+"/202701.key"), number("seal_seq", 5),
+		number("seal_ts", start.UnixMicro())))
+	require.NoError(t, w.x.Sweep(t.Context()))
+	require.Len(t, w.rows.records, 5)
+	require.Len(t, w.rows.acts, 4)
+	var results []string
+	for i, a := range w.rows.acts {
+		require.Equal(t, []any{device, w.run, int64(i + 1)}, []any{a.Sender, a.Stream, a.Seq})
+		require.NotZero(t, a.Ts)
+		results = append(results, a.Result)
+	}
+	require.Equal(t, []string{"sent", "held", "refused", "sent"}, results)
+	require.True(t, w.rows.acts[1].Try)
+	require.Equal(t, 1, w.rows.acts[3].Unknown)
+	require.EqualValues(t, 1, w.x.UnknownMembers())
+	require.NotContains(t, fmt.Sprintf("%+v", w.rows), "Dear")
 }
