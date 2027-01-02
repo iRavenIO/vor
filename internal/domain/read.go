@@ -17,6 +17,8 @@ type Stream struct {
 // StreamHead is a stream with its head and its seals, as the index has them.
 type StreamHead struct {
 	Stream
+	// Ended is the last of the first records that a tombstone ended, or 0. The records after it are there.
+	Ended int64
 	// Head is the hash of the record Seq, and Block the block that holds it.
 	Head  string
 	Block int64

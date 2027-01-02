@@ -322,3 +322,62 @@ func TestDelete_TheInstallationLog(t *testing.T) {
 	w.sent(2)
 	require.Len(t, w.stones(), 1)
 }
+
+// About is the index as it lists the blocks of a stream.
+type aboutIndex struct {
+	*viaLedger
+	lacks int64
+	asked int
+}
+
+func (x *aboutIndex) About(ctx context.Context, device, stream string) (out []int64, err error) {
+	x.asked++
+	_, err = x.segments(ctx, device, stream, func(n int64, _ ledger.Entry, _ stretch) error {
+		if n != x.lacks {
+			out = append(out, n)
+		}
+		return nil
+	})
+	return out, err
+}
+
+// The index only says where to look: one that lacks a block never hides a segment from the judge.
+func TestHistory_TheIndexSparesReading(t *testing.T) {
+	w := newWaiting(t)
+	run, last := w.sent(2)
+	w.d.Add(t, run, 2)
+	next := w.d.Seal(t, run)
+	took, err := w.c.Take(t.Context(), anna, w.sealed(w.d, run, last+1, next))
+	require.NoError(t, err)
+	want, err := w.c.history(t.Context(), w.sender(), run)
+	require.NoError(t, err)
+	require.Len(t, want.spans, 2)
+	for _, lacks := range []int64{0, took.Block, took.Block - 1} {
+		x := &aboutIndex{viaLedger: &viaLedger{c: w.c}, lacks: lacks}
+		w.c.Index = x
+		got, err := w.c.history(t.Context(), w.sender(), run)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+		require.Equal(t, 1, x.asked)
+	}
+}
+
+// A stream that forked is deleted like any other, and a second deletion is the first one again.
+func TestDelete_AStreamThatForked(t *testing.T) {
+	s := newSending(t)
+	ctx := t.Context()
+	_, err := s.c.Take(ctx, anna, batchOf(t, s.d, s.run, 1, 5))
+	require.NoError(t, err)
+	other, _ := s.log(t, s.run)
+	_, err = s.c.Take(ctx, anna, batchOf(t, other, s.run, 1, 5))
+	require.Equal(t, "stream_fork", codeOf(err))
+	got, err := s.c.Delete(ctx, ben, s.is.ID, s.run, "a reason")
+	require.NoError(t, err)
+	require.EqualValues(t, 5, got.Last)
+	again, err := s.c.Delete(ctx, ben, s.is.ID, s.run, "a reason")
+	require.NoError(t, err)
+	require.Equal(t, got.ID, again.ID)
+	require.Len(t, s.w.stones(), 1)
+	_, err = s.c.Take(ctx, anna, batchOf(t, s.d, s.run, 1, 5))
+	require.Equal(t, "stream_deleted", codeOf(err))
+}

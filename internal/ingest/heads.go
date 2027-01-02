@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"strings"
 	"sync"
@@ -54,11 +55,11 @@ type head struct {
 }
 
 func (h head) usable() error {
-	if h.forked {
-		return errs.New("stream_fork", map[string]any{"seq": h.forkSeq, "held": h.forkHeld.String()})
-	}
 	if h.closed {
 		return errs.New("stream_deleted")
+	}
+	if h.forked {
+		return errs.New("stream_fork", map[string]any{"seq": h.forkSeq, "held": h.forkHeld.String()})
 	}
 	if h.unclear {
 		return errUnclear
@@ -81,9 +82,11 @@ func stretchOf(e ledger.Entry) (streamID, stretch) {
 	return streamID{text("device_id"), text("stream")}, stretch{first, last, hash, one && two && three && first >= 1 && last >= first}
 }
 
-// headsOf gives the heads of the streams that a block names. before gives what is known from the blocks below it.
-func headsOf(ctx context.Context, b *ledger.Block, before func(id streamID) (head, bool)) map[streamID]head {
-	out := map[streamID]head{}
+// headsOf gives the heads of the streams that a block names. before gives what is known from the blocks below it. cuts are
+// the tombstones of streams whose head nobody knows yet, by the last record that they end: an older block tells whether
+// that was the head.
+func headsOf(ctx context.Context, b *ledger.Block, before func(id streamID) (head, bool)) (out map[streamID]head, cuts map[streamID]int64) {
+	out, cuts = map[streamID]head{}, map[streamID]int64{}
 	for _, e := range b.Entries {
 		if e.Kind != ledger.KindSegment && e.Kind != ledger.KindTombstone && e.Kind != ledger.KindFork {
 			continue
@@ -103,7 +106,12 @@ func headsOf(ctx context.Context, b *ledger.Block, before func(id streamID) (hea
 		case e.Kind == ledger.KindTombstone:
 			// A tombstone up to the head ends the stream. One over its first records leaves the rest as it stands.
 			// One that names no last record is taken as the end of all of it.
-			if last, named := e.Value.Get("last").Whole(); !named || !known || is.unclear || last >= is.seq {
+			last, named := e.Value.Get("last").Whole()
+			if named && !known {
+				cuts[id] = max(cuts[id], last)
+				continue
+			}
+			if !named || is.unclear || last >= is.seq {
 				is.closed, is.saved, is.loose = true, false, is.loose || !known
 			}
 		case !s.ok || is.unclear || (known && !is.loose && s.first != is.seq+1):
@@ -114,7 +122,7 @@ func headsOf(ctx context.Context, b *ledger.Block, before func(id streamID) (hea
 		}
 		out[id] = is
 	}
-	return out
+	return out, cuts
 }
 
 // heads holds the head of every stream that the blocks after low, up to top, name. It begins with the first block that this
@@ -131,13 +139,15 @@ type heads struct {
 	lowHash, topHash record.Hash
 	epoch            int64
 	streams          map[streamID]head
+	// cuts are the tombstones that were met before the head of their stream was known, by the last record that they end.
+	cuts map[streamID]int64
 	// want is the lowest block that somebody needs. moved is closed when low goes down.
 	want  int64
 	moved chan struct{}
 }
 
 func newHeads(c Chain) *heads {
-	return &heads{chain: c, kick: make(chan struct{}, 1), streams: map[streamID]head{}, want: math.MaxInt64, moved: make(chan struct{})}
+	return &heads{chain: c, kick: make(chan struct{}, 1), streams: map[streamID]head{}, cuts: map[streamID]int64{}, want: math.MaxInt64, moved: make(chan struct{})}
 }
 
 // see takes up a block at the top. One that is there already changes nothing.
@@ -152,9 +162,9 @@ func (h *heads) see(ctx context.Context, b *ledger.Block) error {
 	case b.N != h.top+1:
 		return fmt.Errorf("heads: block %d does not follow block %d", b.N, h.top)
 	}
-	for id, is := range headsOf(ctx, b, func(id streamID) (head, bool) { is, ok := h.streams[id]; return is, ok }) {
-		h.streams[id] = is
-	}
+	found, cuts := headsOf(ctx, b, func(id streamID) (head, bool) { is, ok := h.streams[id]; return is, ok })
+	maps.Copy(h.streams, found)
+	h.cut(cuts)
 	h.top, h.topHash, h.epoch = b.N, b.Hash, b.Epoch
 	return nil
 }
@@ -171,18 +181,34 @@ func (h *heads) below(ctx context.Context) error {
 	if b.Hash != hash {
 		return fmt.Errorf("%w: block %d is not the one that the next names", ledger.ErrBehind, n)
 	}
-	found := headsOf(ctx, b, func(streamID) (head, bool) { return head{}, false })
+	found, cuts := headsOf(ctx, b, func(streamID) (head, bool) { return head{}, false })
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.cut(cuts)
 	for id, is := range found {
 		if _, newer := h.streams[id]; !newer {
-			h.streams[id] = is
+			h.streams[id] = h.closedBy(id, is)
 		}
 	}
 	h.low, h.lowHash = n-1, b.Prev
 	close(h.moved)
 	h.moved = make(chan struct{})
 	return nil
+}
+
+// cut notes tombstones of streams whose head is not known. It is called with the lock.
+func (h *heads) cut(cuts map[streamID]int64) {
+	for id, last := range cuts {
+		h.cuts[id] = max(h.cuts[id], last)
+	}
+}
+
+// closedBy gives a head from an older block as a tombstone above it leaves it. It is called with the lock.
+func (h *heads) closedBy(id streamID, is head) head {
+	if last, ok := h.cuts[id]; ok && last >= is.seq {
+		is.closed, is.saved = true, false
+	}
+	return is
 }
 
 func (h *heads) wanted() (int64, bool) {
@@ -244,7 +270,8 @@ func (h *heads) judge(now state, before map[streamID]head, entries []ledger.Entr
 			continue // a tombstone of a person names no stream
 		}
 		if e.Kind == ledger.KindTombstone {
-			// A tombstone ends a stream as it stands: from its first record to its head, whatever became of the sender.
+			// A tombstone ends a stream as it stands, or its first records only, whatever became of the sender. That the
+			// place it names is one of the stream is for the rules to ask: they have all of its segments.
 			if !there || !s.ok {
 				return nil, errMoved
 			}
@@ -252,10 +279,13 @@ func (h *heads) judge(now state, before map[streamID]head, entries []ledger.Entr
 			if !known && (!h.begun || h.low >= is.Block) {
 				return nil, errNotReady
 			}
-			if !known || last.unclear || last.closed || s.first != 1 || s.last != last.seq || s.head != last.hash {
+			behind := last.seq > 0 && (s.last > last.seq || (s.last == last.seq && s.head != last.hash))
+			if !known || last.unclear || last.closed || s.first != 1 || behind {
 				return nil, errMoved
 			}
-			last.closed, last.saved = true, false
+			if s.last >= last.seq {
+				last.closed, last.saved = true, false
+			}
 			after[id] = last
 			continue
 		}
@@ -406,8 +436,8 @@ func (h *heads) add(id streamID, is head) head {
 	if newer, ok := h.streams[id]; ok {
 		return newer
 	}
-	h.streams[id] = is
-	return is
+	h.streams[id] = h.closedBy(id, is)
+	return h.streams[id]
 }
 
 func (h *heads) newest() (n int64, hash record.Hash, epoch int64) {
@@ -483,7 +513,8 @@ func (s *Service) confirm(ctx context.Context, id streamID, at hint) (head, bool
 			return head{}, false
 		}
 	}
-	is, ok := headsOf(ctx, b, func(streamID) (head, bool) { return head{}, false })[id]
+	found, _ := headsOf(ctx, b, func(streamID) (head, bool) { return head{}, false })
+	is, ok := found[id]
 	return is, ok && is.usable() == nil
 }
 

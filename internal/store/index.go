@@ -114,15 +114,15 @@ func (x *Index) Write(ctx context.Context, b domain.IndexedBlock) error {
 	}
 	// A stream's row is counted anew from the rows of its segments and records, so that a second time gives the same.
 	rows = nil
-	// What came out of the records of an ended stream goes. Its segments stay: they say what the ledger says.
-	ended := map[stream]bool{}
+	// What came out of the ended records goes. Their segments stay: they say what the ledger says.
+	ended := map[stream]uint64{}
 	for _, s := range b.Ended {
 		one := stream{s.Sender, s.Stream}
-		if err := conn.Exec(ctx, x.sql("ALTER TABLE {vor}.records DELETE WHERE tenant = ? AND sender = ? AND stream = ? "+
-			"SETTINGS mutations_sync = 2"), x.Tenant, s.Sender, s.Stream); err != nil {
+		if err := conn.Exec(ctx, x.sql("ALTER TABLE {vor}.records DELETE WHERE tenant = ? AND sender = ? AND stream = ? AND seq <= ? "+
+			"SETTINGS mutations_sync = 2"), x.Tenant, s.Sender, s.Stream, uint64(s.Last)); err != nil {
 			return err
 		}
-		if ended[one] = true; !contains(touched, one) {
+		if ended[one] = max(ended[one], uint64(s.Last)); !contains(touched, one) {
 			touched = append(touched, one)
 		}
 	}
@@ -138,7 +138,7 @@ func (x *Index) Write(ctx context.Context, b domain.IndexedBlock) error {
 			return err
 		}
 		state := domain.StreamOpen
-		if ended[s] {
+		if ended[s] > 0 && ended[s] >= last {
 			state = domain.StreamDeleted
 		}
 		rows = append(rows, []any{x.Tenant, s.sender, s.id, first.UTC(), newest.UTC(), last, count, state})

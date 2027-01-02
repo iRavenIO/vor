@@ -2,6 +2,7 @@ package verify
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/iRavenIO/aviary/go/record"
@@ -9,6 +10,9 @@ import (
 
 // FaultRetention: something ended before the floor of its class allowed it, or a class was made weaker.
 const FaultRetention = "retention"
+
+// FaultState: an entry names another digest of the classes and the holds than the one that the entries give.
+const FaultState = "state"
 
 // FaultEnded: the first part of the stream ended, and this version cannot check the rest of the run file.
 const FaultEnded = "ended"
@@ -80,12 +84,18 @@ type acts struct {
 	segments map[string][]received
 	// stamped are the numbers of the blocks that hold a time from outside.
 	stamped []int64
+	// whole says that every block is read. The evidence of a run has only some, which do not give the state.
+	whole bool
+	// rules and holds are what the member state of an entry is the digest of.
+	rules map[string][]record.Value
+	holds map[string]record.Value
 	// judged tells that a floor was held against a time, and own that no time from outside lay between.
 	judged, own bool
 }
 
 func newActs(who Who) *acts {
-	return &acts{who: who, commits: map[string][]record.Hash{}, classes: map[string][]change{}, segments: map[string][]received{}}
+	return &acts{who: who, commits: map[string][]record.Hash{}, classes: map[string][]change{}, segments: map[string][]received{},
+		rules: map[string][]record.Value{}, holds: map[string]record.Value{}}
 }
 
 func streamOf(e Entry) string { return e.text("device_id") + "\x00" + e.text("stream") }
@@ -119,8 +129,58 @@ func (a *acts) actor(by record.Value) string {
 	return fmt.Sprintf("actor not opened (%s)", ref)
 }
 
+// picked gives an object with these members of an entry, as far as it has them.
+func picked(e Entry, names ...string) record.Value {
+	var members []record.Member
+	for _, name := range names {
+		if v := e.Value.Get(name); v.Kind() != record.Absent {
+			members = append(members, record.Field(name, v))
+		}
+	}
+	return record.ObjectValue(members...)
+}
+
+// state is the digest of the classes and the holds that stand, as docs/format.md defines it.
+func (a *acts) state() string {
+	var classes, holds []record.Value
+	for _, name := range slices.Sorted(maps.Keys(a.rules)) {
+		classes = append(classes, record.ObjectValue(record.Field("class", record.TextValue(name)), record.Field("changes", record.ArrayValue(a.rules[name]...))))
+	}
+	for _, id := range slices.Sorted(maps.Keys(a.holds)) {
+		holds = append(holds, a.holds[id])
+	}
+	line, err := record.ObjectValue(record.Field("classes", record.ArrayValue(classes...)), record.Field("holds", record.ArrayValue(holds...))).Canonical()
+	if err != nil {
+		return ""
+	}
+	return "sha384:" + record.DigestOf(line).SHA384
+}
+
+// stated takes an entry into the classes and the holds, and holds the state that it names against the one after it. An
+// entry that names none is not checked.
+func (a *acts) stated(b Block, e Entry) *Found {
+	switch e.Kind {
+	case kindRetention:
+		a.rules[e.text("class")] = append(a.rules[e.text("class")], picked(e, "ground", "min_days", "max_days", "from"))
+	case kindHold:
+		a.holds[e.text("id")] = picked(e, "id", "scope", "device_id", "stream", "ref")
+	case kindRelease:
+		delete(a.holds, e.text("hold"))
+	case kindChecked:
+	default:
+		return nil
+	}
+	if state := e.text("state"); a.whole && state != "" && state != a.state() {
+		return &Found{Kind: FaultState, Block: b.N, Detail: "the state of the entry " + e.Kind + " is not that of the classes and the holds after it"}
+	}
+	return nil
+}
+
 // see takes an entry into the state. It gives a fault when the entry is one that the entries before it forbid.
 func (a *acts) see(b Block, e Entry) *Found {
+	if found := a.stated(b, e); found != nil {
+		return found
+	}
 	switch e.Kind {
 	case kindPerson:
 		if commit, ok := record.ParseHash(e.text("commit")); ok {

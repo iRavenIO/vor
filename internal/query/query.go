@@ -173,16 +173,22 @@ func (s *Service) stream(ctx context.Context, id, stream string) (domain.Listed,
 	if err != nil {
 		return is, domain.StreamHead{}, away(ctx, "database", err)
 	}
-	if len(ended) > 0 {
-		return is, domain.StreamHead{}, errs.New("stream_deleted")
+	var through int64
+	for _, d := range ended {
+		through = max(through, d.Last)
 	}
 	head, found, err := s.Index.Stream(ctx, is.DeviceID, stream)
 	if err != nil {
 		return is, head, away(ctx, "index", err)
 	}
+	// An index that has not reached the records after the ended ones yet says deleted for a moment, never the reverse.
+	if through > 0 && (!found || through >= head.Seq) {
+		return is, head, errs.New("stream_deleted")
+	}
 	if !found {
 		return is, head, errs.New("stream_not_found")
 	}
+	head.Ended = through
 	// The index may know of the tombstone before the table does.
 	if head.State == domain.StreamDeleted {
 		return is, head, errs.New("stream_deleted")
@@ -205,10 +211,12 @@ type Record struct {
 // Records gives at most limit records of a stream from a sequence on, and the sequence of the next one, or 0 when none
 // follows. With content each has its stored bytes, read from its segment and held against the index.
 func (s *Service) Records(ctx context.Context, id, stream string, from int64, kind string, limit int, content bool) (out []Record, next int64, err error) {
-	is, _, err := s.stream(ctx, id, stream)
+	is, head, err := s.stream(ctx, id, stream)
 	if err != nil {
 		return nil, 0, err
 	}
+	// The index may still have what it took from the ended records.
+	from = max(from, head.Ended+1)
 	// One more than asked tells whether a record follows. No segment is opened for it.
 	rows, err := s.Index.Records(ctx, is.DeviceID, stream, from, kind, limit+1)
 	if err != nil {

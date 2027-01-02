@@ -41,13 +41,15 @@ type IndexedBlock struct {
 	Records  []IndexedRecord
 	Segments []IndexedSegment
 	Entries  []IndexedEntry
-	// Ended are the streams that a tombstone of the block ends.
+	// Ended are the stretches that a tombstone of the block ends.
 	Ended []IndexedEnd
 }
 
-// IndexedEnd names a stream that a tombstone ends. The index then holds nothing that came out of its records.
+// IndexedEnd names the records of a stream that a tombstone ends, from the first to Last. The index then holds nothing
+// that came out of them.
 type IndexedEnd struct {
 	Sender, Stream string
+	Last           int64
 }
 
 // StreamOpen is the state of a stream that can still take records.

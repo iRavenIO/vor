@@ -3,6 +3,7 @@ package query
 import (
 	"context"
 	"errors"
+	"maps"
 	"math"
 	"slices"
 
@@ -113,6 +114,10 @@ func (s *Service) Stored(ctx context.Context, id, stream string, most int64) (St
 	if err != nil {
 		return out, err
 	}
+	if head.Ended > 0 {
+		// The code of the log checks a run from its first record on.
+		return out, errs.New("stream_deleted", map[string]any{"through": head.Ended})
+	}
 	if head.Seq > most {
 		return out, errs.New("verify_too_large", map[string]any{"records": head.Seq, "most": most})
 	}
@@ -128,6 +133,16 @@ func (s *Service) Stored(ctx context.Context, id, stream string, most int64) (St
 		return out, err
 	}
 	// The installation log of the device, as far as it sent it: its entries say which runs there are and how they ended.
+	// One that was deleted, or its first entries, is taken as one that was never sent.
+	gone, err := s.Deletions.Of(ctx, is.DeviceID, record.StreamInstall)
+	if err != nil {
+		return out, away(ctx, "database", err)
+	}
+	if len(gone) > 0 {
+		out.Run.Records, out.Run.Seals = slices.Values(out.Lines), seals
+		out.Blocks = ordered(blocks)
+		return out, nil
+	}
 	_, bodies, installSeals, damaged, err := s.read(ctx, is, record.StreamInstall, map[int64]*ledger.Block{})
 	if err != nil || damaged != nil {
 		out.Damaged = damaged
@@ -142,16 +157,17 @@ func (s *Service) Stored(ctx context.Context, id, stream string, most int64) (St
 		out.Run.Install = append(out.Run.Install, entry)
 	}
 	out.Run.Records, out.Run.Seals = slices.Values(out.Lines), append(seals, installSeals...)
-	for _, n := range slices.Sorted(func(yield func(int64) bool) {
-		for n := range blocks {
-			if !yield(n) {
-				return
-			}
-		}
-	}) {
-		out.Blocks = append(out.Blocks, blocks[n])
-	}
+	out.Blocks = ordered(blocks)
 	return out, nil
+}
+
+// ordered gives blocks in the order of their numbers.
+func ordered(blocks map[int64]*ledger.Block) []*ledger.Block {
+	var out []*ledger.Block
+	for _, n := range slices.Sorted(maps.Keys(blocks)) {
+		out = append(out, blocks[n])
+	}
+	return out
 }
 
 // Verify checks a stored run in place: with the keys of its sender, and against the entries of the ledger.

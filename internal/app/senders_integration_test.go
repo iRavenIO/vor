@@ -140,17 +140,20 @@ func (s *sending) copy(t *testing.T) *sendingCopy {
 	area := &held{Store: objects, meet: s.meet}
 	segments := segment.New(segment.Options{Sealed: area, Working: area, Sealer: p.sealer, Clock: clock.System{}, Tenant: s.stack.Tenant})
 	deletions := &ingestion.Deleter{Rows: &store.Deletions{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}}, Chain: s.reader,
-		Owner: (&owners{rows: rows}).Owner, Keys: segments, Exports: &store.Exports{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}},
+		Keys: segments, Exports: &store.Exports{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}},
 		Files: area, Events: q, Clock: clock.System{}, KeepDays: func() int64 { return 35 }}
-	l := ledger.New(ledger.Options{Reader: s.reader, Marks: &store.Marks{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}},
+	rules := ingestion.NewRules(ingestion.RulesOptions{Rows: &store.Rules{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}},
+		Chain: s.reader, Alerts: s.alerts, Clock: clock.System{}})
+	l := ledger.New(ledger.Options{Newer: []string{"retention", "hold", "release"}, Reader: s.reader, Marks: &store.Marks{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}},
 		Alerts: s.alerts, Queue: q, Clock: clock.System{}, Epoch: keys.epoch, Signers: keys.signers, Tenant: s.stack.Tenant,
-		Origin: s.issuer.Base, Gather: func() time.Duration { return 10 * time.Millisecond }, Judge: judgeBoth(reg, set), Seen: seeAll(reg, set, deletions), Senders: reg.Senders})
+		Origin: s.issuer.Base, Gather: func() time.Duration { return 10 * time.Millisecond }, Judge: judgeAll(reg, set, rules), Seen: seeAll(reg, set, rules, deletions), Senders: reg.Senders})
 	who := persons.New(persons.Options{Objects: objects, Sealer: p.sealer, Rows: &store.Persons{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}},
 		Chain: s.reader, Ledger: l, Alerts: s.alerts, Clock: clock.System{}, Tenant: s.stack.Tenant})
 	service := &ingestion.Service{Registry: reg, Ledger: l, People: who, Labels: rows, Cache: s.stack.Cache(), Clock: clock.System{}, Origin: s.issuer.Base,
 		Notes: &note.Notes{Objects: objects, Sealer: p.sealer, Clock: clock.System{}, Tenant: s.stack.Tenant},
 		Hints: &ingestion.Hints{Cache: s.stack.Cache(), Sealer: p.sealer, Clock: clock.System{}, Tenant: s.stack.Tenant}, AutoApprove: func() bool { return false }}
-	service.Segments, service.Deletions = segments, deletions
+	service.Segments, service.Deletions, service.Rules = segments, deletions, rules
+	deletions.Range = service.Range
 	service.Chain, service.Alerts, service.MaxBatch = l, s.alerts, func() int64 { return 8 << 20 }
 	service.MaxWaiting, service.MaxWaitingSender = func() int64 { return 256 << 20 }, func() int64 { return 1024 << 20 }
 	rt := authz.NewRouter(authz.Deps{Limits: httpx.Limits{Product: product, Cache: s.stack.Cache(), Clock: clock.System{}, Proxies: 1},

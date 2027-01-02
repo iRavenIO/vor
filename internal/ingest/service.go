@@ -72,9 +72,11 @@ type Service struct {
 	Notes    *note.Notes
 	// Deletions finishes what a tombstone begins.
 	Deletions *Deleter
-	Cache     cache.Client
-	Hints     *Hints
-	Clock     clock.Clock
+	// Rules are what a deletion is judged by.
+	Rules *Rules
+	Cache cache.Client
+	Hints *Hints
+	Clock clock.Clock
 	// Origin is the base address of the installation, for which a statement must be made.
 	Origin string
 	// AutoApprove tells whether an enrolment is approved at once.

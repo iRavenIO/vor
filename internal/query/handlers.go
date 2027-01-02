@@ -340,6 +340,9 @@ func oneStream(s *Service, w http.ResponseWriter, r *http.Request) error {
 	out := streamOf(id, is.Stream)
 	delete(out, "seq")
 	out["head"] = map[string]any{"seq": is.Seq, "hash": is.Head, "block": is.Block}
+	if is.Ended > 0 {
+		out["ended_through"] = is.Ended
+	}
 	seals := map[string]any{"held": is.Seals, "newest_seq": is.SealSeq}
 	if is.SealTs > 0 {
 		seals["newest_ts"] = stamp(is.SealTs)
