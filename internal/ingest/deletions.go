@@ -307,7 +307,7 @@ func (s *Service) EndFirst(ctx context.Context, by caller, id, stream string, th
 func (s *Service) end(ctx context.Context, by caller, id, stream string, through int64, reason string) (Deleted, error) {
 	var kept note.Note
 	named := false
-	out, err := s.tombstone(ctx, by, id, stream, through, func(refs []string) (note.Note, error) {
+	out, err := s.tombstone(ctx, by, id, stream, through, domain.CauseRequest, func(refs []string) (note.Note, error) {
 		if kept.ID == "" {
 			var err error
 			// The author is who acts.
@@ -327,14 +327,14 @@ func (s *Service) end(ctx context.Context, by caller, id, stream string, through
 	return out, err
 }
 
-func (s *Service) tombstone(ctx context.Context, by caller, id, stream string, through int64, why func(refs []string) (note.Note, error),
-	dropped func()) (Deleted, error) {
+func (s *Service) tombstone(ctx context.Context, by caller, id, stream string, through int64, cause string,
+	why func(refs []string) (note.Note, error), dropped func()) (Deleted, error) {
 	if stream != segment.Installation && !record.IsRunID(stream) {
 		return Deleted{}, errs.New("stream_not_found")
 	}
 	written := false
 	for range tries + 1 {
-		is, done, err := s.round(ctx, by, id, stream, through, why)
+		is, done, err := s.round(ctx, by, id, stream, through, cause, why)
 		if err == nil && !done {
 			// Records may have come in between the reading and the tombstone. Then the next round ends them too.
 			written = true
@@ -360,7 +360,7 @@ func (s *Service) tombstone(ctx context.Context, by caller, id, stream string, t
 }
 
 // round reads the stream from the ledger and writes one tombstone. done says that there was nothing left to end.
-func (s *Service) round(ctx context.Context, by caller, id, stream string, through int64,
+func (s *Service) round(ctx context.Context, by caller, id, stream string, through int64, cause string,
 	why func(refs []string) (note.Note, error)) (is domain.Sender, done bool, err error) {
 	now, err := s.current(ctx)
 	if err != nil {
@@ -399,9 +399,13 @@ func (s *Service) round(ctx context.Context, by caller, id, stream string, throu
 		if err != nil {
 			return nil, err
 		}
-		return []record.Value{record.ObjectValue(text("kind", ledger.KindTombstone), text("device_id", is.DeviceID), text("stream", stream),
+		members := []record.Member{text("kind", ledger.KindTombstone), text("device_id", is.DeviceID), text("stream", stream),
 			record.Field("first", record.WholeValue(1)), record.Field("last", record.WholeValue(last)), text("head", head.String()),
-			text("cause", domain.CauseRequest), record.Field("by", by.by(refs)), text("said", kept.Said), text("note", kept.ID))}, nil
+			text("cause", cause), record.Field("by", by.by(refs))}
+		if kept.ID != "" {
+			members = append(members, text("said", kept.Said), text("note", kept.ID))
+		}
+		return []record.Value{record.ObjectValue(members...)}, nil
 	})
 }
 

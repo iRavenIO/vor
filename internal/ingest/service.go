@@ -75,6 +75,10 @@ type Service struct {
 	Notes    *note.Notes
 	// Kept finds the notes again and removes them.
 	Kept *NoteKeeper
+	// Accepter and Introduced are what accepts a restore, and Again what it gave up.
+	Accepter   Accepter
+	Introduced Introduced
+	Again      *Again
 	// Deletions finishes what a tombstone begins.
 	Deletions *Deleter
 	// Rules are what a deletion is judged by.
@@ -111,6 +115,8 @@ type caller struct {
 	forUser bool
 	// hash stands for the owner and the key in the cache.
 	hash string
+	// ref is set for an act on the word of somebody whose reference is in the ledger already. Nothing else is set then.
+	ref string
 }
 
 func callerOf(c credential.Caller) caller {
@@ -128,6 +134,9 @@ func callerOf(c credential.Caller) caller {
 
 // people are those whose references the entry of an act needs, and by makes the member "by" of them.
 func (c caller) people() []persons.Person {
+	if c.ref != "" {
+		return nil
+	}
 	if c.key == nil {
 		return []persons.Person{c.owner}
 	}
@@ -135,6 +144,9 @@ func (c caller) people() []persons.Person {
 }
 
 func (c caller) by(refs []string) record.Value {
+	if c.ref != "" {
+		return record.ObjectValue(text("kind", persons.KindPerson), text("ref", c.ref))
+	}
 	if c.key == nil {
 		return record.ObjectValue(text("kind", persons.KindPerson), text("ref", refs[0]))
 	}

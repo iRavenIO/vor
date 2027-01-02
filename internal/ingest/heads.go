@@ -560,6 +560,9 @@ type Head struct {
 // Heads gives the heads of streams of a sender of the caller, and the number and the hash of a block. No head is older than
 // that block, and one can be newer.
 func (s *Service) Heads(ctx context.Context, by caller, device string, streams []string, known []byte) ([]Head, int64, record.Hash, error) {
+	if !s.Again.Ready() {
+		return nil, 0, record.Hash{}, errNotReady
+	}
 	is, err := s.Own(ctx, by, device)
 	if err != nil {
 		return nil, 0, record.Hash{}, err

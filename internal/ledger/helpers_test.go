@@ -155,7 +155,7 @@ func (m *marks) SetMark(_ context.Context, n domain.Mark) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.sets++
-	if m.mark == nil || n.N > m.mark.N {
+	if m.mark == nil || n.Epoch > m.mark.Epoch || (n.Epoch == m.mark.Epoch && n.N > m.mark.N) {
 		m.mark = &n
 	}
 	return nil

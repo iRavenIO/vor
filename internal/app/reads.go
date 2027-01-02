@@ -38,7 +38,7 @@ func (p *program) keepReads(ctx context.Context) {
 			Tenant: p.tenant}),
 		Chain:     chain,
 		Marks:     &store.Marks{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
-		Deletions: &store.Deletions{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
+		Deletions: store.Withheld{Deletions: &store.Deletions{DB: p.db, Tenant: p.tenant, Clock: clock.System{}}, Restores: p.restores()},
 		Notes:     &store.Notes{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
 		Texts:     &note.Reader{Objects: o.of(working), Opener: p.sealer, Tenant: p.tenant},
 	}

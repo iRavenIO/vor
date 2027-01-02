@@ -111,7 +111,7 @@ func (o *owners) Owner(ctx context.Context, device string) (string, error) {
 }
 
 // newIndexer makes the indexer of this program over the sealed area.
-func (p *program) newIndexer(o *areas, rows *store.Index) *index.Indexer {
+func (p *program) newIndexer(o *areas, rows index.Rows) *index.Indexer {
 	return index.New(index.Options{Chain: ledger.Reader{Objects: o.of(sealed), Keys: p.epochKeys},
 		Segments: segment.New(segment.Options{Sealed: o.of(sealed), Working: o.of(working), Sealer: p.sealer, Clock: clock.System{}, Tenant: p.tenant}),
 		Rows:     rows, Owners: &owners{rows: p.senderRows()}, Alerts: Alerts{Queue: p.queue}, Clock: clock.System{}})

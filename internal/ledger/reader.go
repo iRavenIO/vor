@@ -225,31 +225,37 @@ func (r Reader) Blocks(ctx context.Context, n int64, each func(b *Block) error) 
 
 // hash reads the header of a block alone and gives its hash.
 func (r Reader) hash(ctx context.Context, n int64) (record.Hash, error) {
+	_, hash, err := r.header(ctx, n)
+	return hash, err
+}
+
+// header reads the header of a block alone and checks who signed it.
+func (r Reader) header(ctx context.Context, n int64) (Header, record.Hash, error) {
 	body, err := r.Objects.Get(ctx, Key(n))
 	if err != nil {
-		return record.Hash{}, unavailable(err)
+		return Header{}, record.Hash{}, unavailable(err)
 	}
 	defer func() { _ = body.Close() }()
 	line, err := bufio.NewReader(io.LimitReader(body, maxHeader)).ReadBytes('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
-		return record.Hash{}, unavailable(err)
+		return Header{}, record.Hash{}, unavailable(err)
 	}
 	signed, _, err := firstLine(line)
 	if err != nil {
-		return record.Hash{}, &damaged{n, err}
+		return Header{}, record.Hash{}, &damaged{n, err}
 	}
 	keys, err := r.keysOf(ctx, n, signed)
 	if err != nil {
-		return record.Hash{}, err
+		return Header{}, record.Hash{}, err
 	}
 	h, hash, err := openHeader(signed, keys)
 	if err != nil {
-		return record.Hash{}, &damaged{n, err}
+		return Header{}, record.Hash{}, &damaged{n, err}
 	}
 	if h.N != n {
-		return record.Hash{}, &damaged{n, errors.New("its number is not its name")}
+		return Header{}, record.Hash{}, &damaged{n, errors.New("its number is not its name")}
 	}
-	return hash, nil
+	return h, hash, nil
 }
 
 // after calls each with the number of every object in the ledger above n, in order.

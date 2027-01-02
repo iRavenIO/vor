@@ -311,6 +311,9 @@ func (s *Service) Take(ctx context.Context, by caller, b Batch) (Taken, error) {
 
 // take is Take. owned is set once the caller is known to own the sender.
 func (s *Service) take(ctx context.Context, by caller, whole Batch, owned *bool) (Taken, error) {
+	if !s.Again.Ready() {
+		return Taken{}, errNotReady
+	}
 	var (
 		before, last    record.Hash
 		wrote           *written

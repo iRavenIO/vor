@@ -33,7 +33,7 @@ func (c *sendingCopy) reading(t *testing.T, x *indexed) *sendingCopy {
 		Segments:  segment.New(segment.Options{Sealed: c.objects, Working: c.objects, Sealer: p.sealer, Clock: clock.System{}, Tenant: c.stack.Tenant}),
 		Chain:     c.reader,
 		Marks:     &store.Marks{DB: c.db, Tenant: c.stack.Tenant, Clock: clock.System{}},
-		Deletions: &store.Deletions{DB: c.db, Tenant: c.stack.Tenant, Clock: clock.System{}},
+		Deletions: store.Withheld{Deletions: &store.Deletions{DB: c.db, Tenant: c.stack.Tenant, Clock: clock.System{}}, Restores: p.restores()},
 		Notes:     &store.Notes{DB: c.db, Tenant: c.stack.Tenant, Clock: clock.System{}},
 		Texts:     &note.Reader{Objects: c.objects, Opener: p.sealer, Tenant: c.stack.Tenant},
 	}

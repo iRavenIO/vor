@@ -237,6 +237,14 @@ func (s *Service) Sweep(ctx context.Context) {
 // Aged is how many waiting segments this copy removed for their age, since its start.
 func (s *Service) Aged() float64 { return float64(s.aged.Load()) }
 
+// Ignored is how many signed headers of senders proved nothing, since the last start of the ledger in this copy.
+func (s *Service) Ignored() float64 {
+	if l, ok := s.Ledger.(interface{ Ignored() int64 }); ok {
+		return float64(l.Ignored())
+	}
+	return 0
+}
+
 // RunSweep sweeps at once and then each hour, until ctx ends.
 func (s *Service) RunSweep(ctx context.Context) {
 	tick := time.NewTicker(sweepEvery)
