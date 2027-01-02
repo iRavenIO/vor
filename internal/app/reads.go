@@ -55,7 +55,7 @@ func (p *program) keepReads(ctx context.Context) {
 		Rows: p.exportRows(), Commands: p.queue, Clock: clock.System{}, Tenant: p.tenant, Origin: p.baseURL,
 		KeepHours:  func() int64 { return p.settings.Int("vor.export.keep_hours") },
 		SilentDays: func() int64 { return p.settings.Int("vor.senders.silent_days") },
-		Openings:   persons.New(persons.Options{Objects: o.of(sealed), Sealer: p.sealer, Tenant: p.tenant})}
+		Openings:   persons.New(persons.Options{Objects: o.of(working), Sealer: p.sealer, Tenant: p.tenant})}
 	reads.Exports = exports
 	p.reads.Store(reads)
 	defer p.reads.Store(nil)
