@@ -370,7 +370,7 @@ func (s *Service) round(ctx context.Context, by caller, id, stream string, throu
 	if !ok {
 		return is, false, errs.New("sender_not_found")
 	}
-	if err := s.Rules.ready(ctx); err != nil {
+	if err := s.Rules.Ready(ctx); err != nil {
 		return is, false, err
 	}
 	s.Rules.watch(streamID{is.DeviceID, stream})

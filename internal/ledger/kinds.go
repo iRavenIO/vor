@@ -257,14 +257,15 @@ var kinds = map[string]object{
 	},
 	// The records first to last of a stream ended: the data keys that their segments name are destroyed, and nobody reads
 	// them again. head is the hash of record last. said is the hash of why, and note the text beside the chain. That the
-	// stream stands there is for package ingest to ask.
+	// stream stands there is for package ingest to ask. One that names a note and no stream ends the note: its object is
+	// removed, and what the entry of the note says of it stays.
 	KindTombstone: {
 		"kind":      {form: words{KindTombstone}},
-		"device_id": {form: device{}},
-		"stream":    {form: stream{}},
-		"first":     {form: whole{}},
-		"last":      {form: whole{}},
-		"head":      {form: hashed{}},
+		"device_id": {form: device{}, optional: true},
+		"stream":    {form: stream{}, optional: true},
+		"first":     {form: whole{}, optional: true},
+		"last":      {form: whole{}, optional: true},
+		"head":      {form: hashed{}, optional: true},
 		"cause":     {form: words{"request", "retention", "erasure"}},
 		"by":        {form: actor},
 		"said":      {form: hashed{}, optional: true},

@@ -7,6 +7,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/clock"
 	"github.com/iRavenIO/vor/internal/export"
 	"github.com/iRavenIO/vor/internal/ledger"
+	"github.com/iRavenIO/vor/internal/note"
 	querying "github.com/iRavenIO/vor/internal/query"
 	"github.com/iRavenIO/vor/internal/segment"
 	"github.com/iRavenIO/vor/internal/store"
@@ -38,6 +39,8 @@ func (p *program) keepReads(ctx context.Context) {
 		Chain:     chain,
 		Marks:     &store.Marks{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
 		Deletions: &store.Deletions{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
+		Notes:     &store.Notes{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
+		Texts:     &note.Reader{Objects: o.of(working), Opener: p.sealer, Tenant: p.tenant},
 	}
 	exports := &export.Service{Runs: reads, Index: p.indexRows(t), Chain: chain, Files: o.of(working), Sealed: o.of(sealed),
 		Rows: p.exportRows(), Commands: p.queue, Clock: clock.System{}, Tenant: p.tenant, Origin: p.baseURL,

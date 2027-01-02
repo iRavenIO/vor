@@ -29,6 +29,7 @@ func TestSettings_AWrongValueIsRefused(t *testing.T) {
 		"vor.ledger.block_ms":              {200, 10000, 1000},
 		"vor.check.hours":                  {1, 168, 24},
 		"vor.backup.keep_days":             {1, 3650, 35},
+		"vor.notes.keep_days":              {0, 36500, 3650},
 		"vor.time.max_offset_ms":           {10, 60000, 1000},
 		"vor.export.keep_hours":            {1, 168, 24},
 		"vor.time.stamp_minutes":           {5, 1440, 60},
@@ -39,7 +40,7 @@ func TestSettings_AWrongValueIsRefused(t *testing.T) {
 		require.Equal(t, n[2], d.Default, name)
 		// How long copies are kept is the owner's: an administrator cannot change it.
 		role := "admin"
-		if name == "vor.backup.keep_days" {
+		if name == "vor.backup.keep_days" || name == "vor.notes.keep_days" {
 			role = "owner"
 		}
 		require.Equal(t, role, d.WriteRole, name)

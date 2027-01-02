@@ -236,7 +236,7 @@ For the head of a stream that is neither in memory nor in the cache, the index p
 - Seeing that a record is there and reading what it says are two permissions. `content=true` without `vor.content.read` is `403`, before anything is read.
 - Each kind of thing comes from its own store: the senders from the database, the lists of streams and records from the index, what a record says from its segment, the blocks from the object store. While the index is away the lists answer `503 store_unavailable` with `details.store` `index`; the ledger routes and one sender still answer.
 - What a record says is byte for byte what the sender sent; for an entry of the installation log it is the body. Vör holds each record that it reads against the index and gives none that differs.
-- `owner` is the reference of the person or the key that enrolled the sender, as the ledger names it. No route shows the reason of a retirement.
+- `owner` is the reference of the person or the key that enrolled the sender, as the ledger names it. The reason of a retirement is a note.
 - Times are RFC 3339 with milliseconds. A name in the address that a route does not know is `400 invalid_request`. A sender or a stream that is not there is `404 sender_not_found` or `404 stream_not_found`.
 
 ## Checking a run in place
@@ -346,6 +346,16 @@ What is said and is no fault:
 What it does not do yet, and which issue it waits for: a run whose first records ended (a `tombstone` from record 1) gets the fault `ended`, because the code of the log cannot check a run that does not begin at record 1 (iRavenIO/aviary#70). The evidence of a run does not show `person` entries, so `run --who` names an actor only when the evidence shows the entry. Both are iRavenIO/vor#88.
 
 The stored forms are described in [docs/format.md](docs/format.md), exactly enough to write another verifier. `testdata/format/` holds a small ledger in these forms, and a second verifier in `format_test.go`, which shares no code with the first, checks it.
+
+## Notes
+
+A person types a reason for a deletion or for the end of a sender. No text goes into the ledger: the entry has the hash `said` and the id `note`, and the text lies sealed beside the chain.
+
+- **Reading.** `GET /vor/v1/notes/{id}` gives the text, when it was written and the reference of its author (`vor.content.read`). `query` reads the entry from its signed block and holds the text against `said`. A text that does not fit, or an object that is missing although nobody removed it, answers `409 note_differs`. A note can be read once `ingest` has entered its row, a moment after the act.
+- **Removing.** `POST /vor/v1/acts/notes/{id}/remove` (the owner) writes one entry `tombstone` that names the note, and then removes the object. The state is `begun` until a read finds no object, then `removed`, and `complete` after `vor.backup.keep_days`, as with a deletion. The hash stays in the ledger and says nothing without the salt, which goes with the text.
+- **By age.** `vor.notes.keep_days` (3,650 at the start, 0 keeps them) removes older notes in the same way, with `by` `system`. Only the owner changes it.
+- **A hold over everything** refuses both with `409 held`. A hold over a stream, a sender or a person does not cover a note.
+- **Objects that no entry names.** A service can stop between the note and its entry, and a copy of the store can bring a removed note back. Each hour `ingest` looks for such objects older than a day, asks the whole ledger, and removes what it does not name.
 
 ## The settings in the ledger
 

@@ -28,7 +28,7 @@ var errRule = errors.New("the entry does not fit the classes and the holds that 
 
 func init() {
 	errs.Register("retained", 409, "The records are younger than the class of their sender keeps them. details.until says when they may be deleted.")
-	errs.Register("held", 409, "A hold stands over the stream. details.hold names it.")
+	errs.Register("held", 409, "A hold stands over what was to be deleted. details.hold names it.")
 	errs.Register("state_unknown", 503, "The classes and the holds are being read again from the ledger. Nothing is deleted until then.")
 }
 
@@ -259,6 +259,16 @@ func (h history) keys(last int64) []string {
 }
 
 const day = 24 * time.Hour
+
+// forbidsNote tells why a note may not end now: a hold over everything stands. A note is of no stream.
+func (r rules) forbidsNote() error {
+	for _, id := range slices.Sorted(maps.Keys(r.holds)) {
+		if r.holds[id].Covers("", "", "") {
+			return errs.New("held", map[string]any{"hold": id})
+		}
+	}
+	return nil
+}
 
 // forbids tells why the records 1 to last of a stream may not end now: a hold stands over it, or a segment of them is
 // younger than its class keeps it. It gives nil when nothing forbids it.
