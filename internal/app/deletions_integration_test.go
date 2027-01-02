@@ -9,8 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iRavenIO/odin/pkg/clock"
 	"github.com/iRavenIO/odin/pkg/rq"
+	"github.com/iRavenIO/vor/internal/export"
 	"github.com/iRavenIO/vor/internal/ledger"
+	"github.com/iRavenIO/vor/internal/store"
 	checks "github.com/iRavenIO/vor/internal/verify"
 	"github.com/stretchr/testify/require"
 )
@@ -39,6 +42,9 @@ func TestDeletion_ARunEndsAndItsKeysAreDestroyed(t *testing.T) {
 	d := c.device(t, enrols, admin, deviceOne, 1)
 	x := c.index(t)
 	r := c.reading(t, x)
+	r.reads.Exports = &export.Service{Runs: r.reads, Index: x.rows, Chain: c.reader, Files: c.objects, Sealed: c.objects,
+		Rows: &store.Exports{DB: c.db, Tenant: c.stack.Tenant, Clock: clock.System{}}, Commands: &noted{queue: c.stack.Queue()},
+		Clock: clock.System{}, Tenant: c.stack.Tenant, Origin: s.issuer.Base, KeepHours: func() int64 { return 24 }}
 	ctx := t.Context()
 	told := s.eventsOf(t, "odin.vor.stream.>")
 
