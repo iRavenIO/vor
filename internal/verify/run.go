@@ -390,6 +390,9 @@ func CheckRun(in RunFiles) (Report, error) {
 		return r, nil
 	}
 	r.say("%d records, sealed through record %d", r.Records, said.SealedThrough)
+	if said.Relayed > 0 {
+		r.say("%d of them are the word of another system: nobody can prove what happened to them before the sender learned them", said.Relayed)
+	}
 	c.held(headers)
 	r.ClosedByCore = said.ClosedByCore
 	switch {

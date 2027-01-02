@@ -5,7 +5,7 @@ go 1.27.0
 require (
 	github.com/ClickHouse/clickhouse-go/v2 v2.52.0
 	github.com/getkin/kin-openapi v0.154.0
-	github.com/iRavenIO/aviary/go/record v0.1.0
+	github.com/iRavenIO/aviary/go/record v0.1.1-0.20270102060449-1f84f0e3c8a8
 	github.com/iRavenIO/aviary/go/recordsqlite v0.0.0-20270101202649-5f4034fc40cb
 	github.com/iRavenIO/odin v0.0.0-20270102043325-d56c6d1d1bdd
 	github.com/minio/minio-go/v7 v7.4.1

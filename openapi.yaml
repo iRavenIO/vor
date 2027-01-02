@@ -181,7 +181,7 @@ paths:
               type: string
               description: >-
                 Line 1: {"schema":"vor-batch/v1","device_id","stream","record_schema","first","records","seals","known"}.
-                record_schema is aviary-event/v1 for a run and aviary-install/v1 for the stream install.
+                record_schema is aviary-event/v1 for a run, odin-event/v1 for the log of a service, and aviary-install/v1 for the stream install.
                 records and seals count the lines that follow. known is optional: the newest signed header that the sender holds (header of a receipt), in base64.
                 When the store lacks that block the answer is 503 ledger_behind. One that Vör did not sign is ignored.
       responses:
@@ -907,8 +907,8 @@ paths:
                         seq: { type: integer }
                         hash16: { type: string, description: "the first 16 bytes of the hash, in hex" }
                         ts: { type: string, format: date-time, description: "the time that the record says; absent when it says none" }
-                        kind: { type: string }
-                        origin: { type: string }
+                        kind: { type: string, description: "of a service's own act its name, for example user.sign-in; empty when it is no such word or longer than 64 characters" }
+                        origin: { type: string, description: "of a service's own act service or relayed" }
                         outcome: { type: string }
                         received_at: { type: string, format: date-time, description: "the time of the block that holds it" }
                         block: { type: integer }

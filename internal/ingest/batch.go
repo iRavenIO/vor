@@ -140,9 +140,9 @@ func ReadBatch(body []byte, most int64) (Batch, error) {
 		}
 		out.Seals = append(out.Seals, signed)
 	}
-	// The log of a run and the installation log are taken. Every other schema is for a later version.
+	// The log of a run, that of a service and the installation log are taken. Every other schema is for a later version.
 	switch {
-	case out.RecordSchema == record.Schema && record.IsRunID(out.Stream):
+	case (out.RecordSchema == record.Schema || out.RecordSchema == record.SchemaService) && record.IsRunID(out.Stream):
 	case out.RecordSchema == installSchema && out.Stream == record.StreamInstall:
 		bodies := make([][]byte, len(out.Records))
 		for i, line := range out.Records {

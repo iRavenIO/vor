@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -412,4 +413,29 @@ func TestRead_AKindOfALaterVersion(t *testing.T) {
 	require.Equal(t, domain.IndexedEntry{I: 1}, w.rows.entries["1/1"])
 	require.Empty(t, w.rows.records)
 	require.Empty(t, w.rows.segments)
+}
+
+// The name of a service's act is its kind in the index. Whom it concerned stays in the record.
+func TestRead_TheLogOfAService(t *testing.T) {
+	w := newWorld(t)
+	w.owners[device] = owner
+	lines, _ := apitest.ServiceLog(t, device, w.run, 3, apitest.SignersOf(t, 1)...)
+	service := func(action string) []byte {
+		return []byte(`{"action":"` + action + `","outcome":"ok","schema":"odin-event/v1","trust":"service"}`)
+	}
+	lines = append(lines, service("Anna Smith"), service(strings.Repeat("a", 65)))
+	object := fmt.Sprintf("seg/%s/%s/%012d-%012d-0123456789abcdef.seg", device, w.run, 1, 5)
+	w.store.content[object] = segment.Content{RecordSchema: record.SchemaService, First: 1, Last: 5, Records: lines}
+	w.block(record.ObjectValue(str("kind", ledger.KindSegment), str("device_id", device), str("stream", w.run),
+		number("first", 1), number("last", 5), str("head", hashOf("h")), str("object", object), str("object_hash", hashOf("o")),
+		str("plain_hash", hashOf("p")), str("key", "key/"+device+"/"+w.run+"/202701.key"), number("seal_seq", 5),
+		number("seal_ts", start.UnixMicro())))
+	require.NoError(t, w.x.Sweep(t.Context()))
+	row := func(seq int) domain.IndexedRecord { return w.rows.records[fmt.Sprintf("%s/%s/%d", device, w.run, seq)] }
+	require.Equal(t, []string{"role.changed-by-an-administrator", "service", "ok"}, []string{row(1).Kind, row(1).Origin, row(1).Outcome})
+	require.Equal(t, "relayed", row(3).Origin)
+	require.NotZero(t, row(3).Ts)
+	require.Empty(t, row(4).Kind)
+	require.Empty(t, row(5).Kind)
+	require.NotContains(t, fmt.Sprintf("%+v", w.rows.records), "usr_")
 }

@@ -41,7 +41,8 @@ type Stretch struct {
 // Run is a stored run with everything it is held against.
 type Run struct {
 	RunID, DeviceID string
-	// Records are the stored lines from record 1 on, without their line feeds. They are gone over once.
+	// Records are the stored lines from record 1 on, without their line feeds. They are gone over twice, the first time only to
+	// the first record.
 	Records iter.Seq[[]byte]
 	// Seals of the run and of the installation log, oldest first, and the entries of the installation log.
 	Seals   [][]byte
@@ -69,10 +70,27 @@ type Verdict struct {
 	Count int
 	// ClosedByCore: the end of the run was written by the core on the word of the place.
 	ClosedByCore bool
+	// Relayed is how many records of a service are the word of another system, up to the time when the service learned it.
+	Relayed int
 }
 
 func fault(kind string, seq, block int64, records int64) Verdict {
 	return Verdict{State: Fault, Kind: kind, Seq: seq, Block: block, Records: records, Count: 1}
+}
+
+// SchemaOf gives the schema that a log has: that of its first record. It is the one of a service or else that of a run.
+func SchemaOf(records iter.Seq[[]byte]) string {
+	if records != nil {
+		for line := range records {
+			if first, err := record.Read(line); err == nil {
+				if schema, _ := first.Get("schema").Text(); schema == record.SchemaService {
+					return record.SchemaService
+				}
+			}
+			break
+		}
+	}
+	return record.Schema
 }
 
 // Check holds a stored run against the keys of its sender and against what the ledger says of it.
@@ -87,7 +105,7 @@ func Check(r Run) Verdict {
 			}
 		}
 	}
-	return Cover(record.Log{RunID: r.RunID, DeviceID: r.DeviceID, Records: stored, Seals: r.Seals, Install: r.Install, Keys: r.Keys,
+	return Cover(record.Log{RunID: r.RunID, Schema: SchemaOf(r.Records), DeviceID: r.DeviceID, Records: stored, Seals: r.Seals, Install: r.Install, Keys: r.Keys,
 		Policy: r.Policy}, r.Stretches)
 }
 
@@ -137,7 +155,7 @@ func Cover(log record.Log, stretches []Stretch) Verdict {
 	if seq != last {
 		return fault(FaultCount, seq+1, 0, seq)
 	}
-	out := Verdict{State: Proven, Records: seq, ClosedByCore: said.ClosedByCore}
+	out := Verdict{State: Proven, Records: seq, ClosedByCore: said.ClosedByCore, Relayed: said.Relayed}
 	if said.SealedThrough != nil {
 		out.SealedThrough = *said.SealedThrough
 	}
