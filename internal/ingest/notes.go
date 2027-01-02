@@ -407,6 +407,10 @@ type RemovedNote struct {
 // RemoveNote ends a note: the ledger gets a tombstone that names it, and then its object is removed. A second removal is
 // the first one again. A hold over everything refuses it.
 func (s *Service) RemoveNote(ctx context.Context, by caller, id string) (RemovedNote, error) {
+	return s.removeNote(ctx, by, id, domain.CauseRequest)
+}
+
+func (s *Service) removeNote(ctx context.Context, by caller, id, cause string) (RemovedNote, error) {
 	if !ids.Valid(id, "vnt") {
 		return RemovedNote{}, errs.New("note_not_found")
 	}
@@ -433,7 +437,7 @@ func (s *Service) RemoveNote(ctx context.Context, by caller, id string) (Removed
 			return RemovedNote{}, err
 		}
 		err = s.append(ctx, by, func(refs []string) ([]record.Value, error) {
-			return []record.Value{noteStone(id, domain.CauseRequest, by.by(refs))}, nil
+			return []record.Value{noteStone(id, cause, by.by(refs))}, nil
 		})
 		// Another act may have ended it. The next round finds that.
 		if err != nil && !errors.Is(err, errMoved) {

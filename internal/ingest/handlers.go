@@ -64,6 +64,7 @@ func Register(rt *authz.Router, service func() *Service) {
 		httpx.Idempotent())
 	rt.Handle("POST /vor/v1/acts/deletions/{id}/confirm", with(confirmDeletion), authz.Rule{Permission: "vor.records.confirm"}, httpx.Idempotent())
 	classes := authz.Rule{Permission: "vor.retention.write"}
+	rt.Handle("POST /vor/v1/acts/persons/{ref}/erase", with(erasePerson), authz.Rule{Permission: "vor.records.delete"}, httpx.Idempotent())
 	rt.Handle("PUT /vor/v1/acts/retention/{class}", with(putClass), classes, httpx.Idempotent())
 	rt.Handle("POST /vor/v1/acts/retention/{class}/withdraw", with(withdrawClass), classes, httpx.Idempotent())
 	rt.Handle("POST /vor/v1/acts/senders/{id}/class", with(moveSender), classes, httpx.Idempotent())
@@ -327,11 +328,46 @@ func deleteStream(s *Service, w http.ResponseWriter, r *http.Request) error {
 	return answerDeleted(w, is)
 }
 
+func erasePerson(s *Service, w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Reason string `json:"reason"`
+		Policy bool   `json:"policy"`
+	}
+	if err := httpx.Decode(r, &in, 0); err != nil {
+		return err
+	}
+	if note.Check(in.Reason) != nil {
+		return httpx.Invalid("reason")
+	}
+	ref := r.PathValue("ref")
+	// The end of a floor that the organisation chose itself needs two persons, also where a deletion needs one.
+	if in.Policy || s.Asking.Two() {
+		asked, err := s.AskErasure(r.Context(), by(r), ref, in.Reason, in.Policy)
+		if err != nil {
+			return err
+		}
+		return httpx.JSON(w, http.StatusAccepted, map[string]any{"id": asked.ID, "ref": ref, "policy": in.Policy, "state": domain.DeletionAsked,
+			"asked_at": asked.At.UTC().Format(time.RFC3339Nano), "ends_at": asked.Ends.UTC().Format(time.RFC3339Nano)})
+	}
+	is, err := s.Erase(r.Context(), by(r), ref, in.Reason, false)
+	if err != nil {
+		return err
+	}
+	return httpx.JSON(w, http.StatusOK, is.Shown())
+}
+
 func confirmDeletion(s *Service, w http.ResponseWriter, r *http.Request) error {
 	if r.ContentLength != 0 {
 		if err := httpx.Decode(r, &struct{}{}, 0); err != nil {
 			return err
 		}
+	}
+	gone, erasure, err := s.ConfirmErasure(r.Context(), by(r), r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	if erasure {
+		return httpx.JSON(w, http.StatusOK, gone.Shown())
 	}
 	is, err := s.Confirm(r.Context(), by(r), r.PathValue("id"))
 	if err != nil {

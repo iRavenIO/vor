@@ -8,8 +8,8 @@ import (
 	"github.com/iRavenIO/vor/internal/domain"
 )
 
-// Restores are the accepted restores that the tables know (vor_restored), and the deletions that they gave up
-// (vor_deletion_again).
+// Restores are the accepted restores that the tables know (vor_restored), and the deletions and the erasures that they
+// gave up (vor_deletion_again, vor_erasure_again).
 type Restores struct {
 	DB     *rq.DB
 	Tenant string
@@ -28,10 +28,10 @@ func (s *Restores) Known(ctx context.Context) (epoch, indexed int64, err error) 
 
 // copies are the tables that only copy what the ledger says. Each is made again from it.
 var copies = []string{"vor_sender", "vor_sender_key", "vor_entered", "vor_person", "vor_person_erased", "vor_person_applied",
-	"vor_class", "vor_hold", "vor_rule_applied", "vor_note", "vor_note_applied", "vor_deletion_applied", "vor_review", "vor_review_applied"}
+	"vor_class", "vor_hold", "vor_rule_applied", "vor_note", "vor_note_applied", "vor_deletion_applied", "vor_review", "vor_review_applied", "vor_erasure"}
 
 // Begin empties every copy of the ledger, all or nothing, and keeps the deletions whose tombstone was at the block from or
-// later, so that they are carried out again. An earlier tombstone still stands, but the store may have its data keys again:
+// later, and the erasures that were asked for then, so that they are carried out again. An earlier tombstone still stands, but the store may have its data keys again:
 // it is open until a read finds them gone. by is who accepted the restore. Where the tables know this restore already,
 // nothing changes.
 func (s *Restores) Begin(ctx context.Context, epoch, from int64, by string) error {
@@ -43,6 +43,10 @@ func (s *Restores) Begin(ctx context.Context, epoch, from int64, by string) erro
 		" ORDER BY block, place ON CONFLICT (tenant_id, device_id, stream) DO UPDATE SET last_seq = MAX(last_seq, excluded.last_seq)," +
 		" cause = excluded.cause, said = excluded.said, note = excluded.note, by_ref = excluded.by_ref, updated_at = excluded.updated_at",
 		Args: []any{by, now, now, s.Tenant, from, s.Tenant, epoch}}}
+	stmts = append(stmts, rq.Stmt{SQL: "INSERT INTO vor_erasure_again (ref, said, note, by_ref, tenant_id, created_at, updated_at)" +
+		" SELECT ref, said, note, ?, tenant_id, ?, ? FROM vor_erasure WHERE tenant_id = ? AND block >= ? AND " + first +
+		" ON CONFLICT (tenant_id, ref) DO UPDATE SET said = excluded.said, note = excluded.note, by_ref = excluded.by_ref, updated_at = excluded.updated_at",
+		Args: []any{by, now, now, s.Tenant, from, s.Tenant, epoch}})
 	stmts = append(stmts,
 		rq.Stmt{SQL: "DELETE FROM vor_deletion WHERE tenant_id = ? AND block >= ? AND " + first, Args: []any{s.Tenant, from, s.Tenant, epoch}},
 		rq.Stmt{SQL: "UPDATE vor_deletion SET removed_at = 0, updated_at = ? WHERE tenant_id = ? AND " + first, Args: []any{now, s.Tenant, s.Tenant, epoch}})

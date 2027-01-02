@@ -319,10 +319,20 @@ var kinds = map[string]object{
 		"note":      {form: id("vnt")},
 		"by":        {form: actor},
 	},
+	// Somebody asked that the person behind ref is erased. What a hold or a floor keeps ends later, and this entry is how Vör
+	// remembers it. said is the hash of why, and note the text beside the chain.
+	KindErasure: {
+		"kind":   {form: words{KindErasure}},
+		"ref":    {form: id("vp")},
+		"said":   {form: hashed{}},
+		"note":   {form: id("vnt")},
+		"by":     {form: actor},
+		"second": {form: actor, optional: true},
+	},
 	// The records first to last of a stream ended: the data keys that their segments name are destroyed, and nobody reads
 	// them again. head is the hash of record last. said is the hash of why, and note the text beside the chain. That the
 	// stream stands there is for package ingest to ask. One that names a note and no stream ends the note: its object is
-	// removed, and what the entry of the note says of it stays.
+	// removed, and what the entry of the note says of it stays. One that names a ref ends the opening of that person.
 	KindTombstone: {
 		"kind":      {form: words{KindTombstone}},
 		"device_id": {form: device{}, optional: true},
@@ -336,6 +346,7 @@ var kinds = map[string]object{
 		"second": {form: actor, optional: true},
 		"said":   {form: hashed{}, optional: true},
 		"note":   {form: id("vnt"), optional: true},
+		"ref":    {form: id("vp"), optional: true},
 	},
 	// A change of a class counts from the time from. state is the digest of the classes and the holds after the entry.
 	KindRetention: {
@@ -441,11 +452,11 @@ var reserved = []string{"copy", "witness", "tree", "renewal", "repaired"}
 // numbers has the number of the form of each kind, as forms.txt lists it.
 var numbers = map[string]int{kindEpoch: 1, kindIdle: 1, KindPerson: 1, KindSender: 1, KindSegment: 1, KindSetting: 1, KindClock: 1, KindFork: 1,
 	KindTimestamp: 1, KindExport: 1, KindTombstone: 1, KindHold: 1, KindRelease: 1, KindRetention: 1, KindWithdrawn: 1, KindAccess: 1, KindReview: 1,
-	KindWriter: 1, KindAlert: 1, KindChecked: 1}
+	KindWriter: 1, KindAlert: 1, KindChecked: 1, KindErasure: 1}
 
 // written are the kinds that this version writes.
 var written = []string{kindEpoch, kindIdle, KindPerson, KindSender, KindSegment, KindSetting, KindClock, KindFork, KindTimestamp, KindExport, KindTombstone, KindHold, KindRelease,
-	KindRetention, KindWithdrawn, KindAccess, KindReview, KindWriter, KindAlert, KindChecked}
+	KindRetention, KindWithdrawn, KindAccess, KindReview, KindWriter, KindAlert, KindChecked, KindErasure}
 
 // Forms gives every kind of entry that this version knows, as the name of its line in forms.txt, with its number. A kind
 // without a number has 0, which no line can say.

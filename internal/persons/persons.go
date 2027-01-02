@@ -65,6 +65,8 @@ type Rows interface {
 	Of(ctx context.Context, ref string) ([]domain.Commitment, int64, error)
 	Erased(ctx context.Context) (map[string]int64, error)
 	Tied(ctx context.Context) (map[string]int64, error)
+	Remaining(ctx context.Context) (map[string]int64, error)
+	Removed(ctx context.Context, ref string, at time.Time) error
 	NotErased(ctx context.Context, ref string, block int64) error
 	Tie(ctx context.Context, lookup, ref string) (string, error)
 	TieAgain(ctx context.Context, lookup, ref string) error
@@ -588,6 +590,9 @@ func (s *Persons) Erase(ctx context.Context, ref string) error {
 	}
 	if err := s.remove(ctx, there); err != nil {
 		return err
+	}
+	if err := s.o.Rows.Removed(ctx, ref, s.o.Clock.Now()); err != nil {
+		return unavailable(err)
 	}
 	logx.Event(ctx, "persons.erased")
 	return nil

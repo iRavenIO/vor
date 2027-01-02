@@ -94,6 +94,9 @@ type Service struct {
 	Commands Commands
 	// TraceWithin is how long a read waits for its entry, and 0 for the time that the README names.
 	TraceWithin time.Duration
+	// Erased says when the openings of an erased person were gone, and CopyDays how long a copy of the store is kept.
+	Erased   Erased
+	CopyDays func() int64
 	// Sessions remembers which sessions of auditors the ledger has. Without it no auditor is served.
 	Sessions Sessions
 	Clock    clock.Clock
@@ -102,6 +105,11 @@ type Service struct {
 // Notes are the rows of the notes. *store.Notes is one.
 type Notes interface {
 	One(ctx context.Context, id string) (domain.Note, bool, error)
+}
+
+// Erased are the rows of the erased persons. *store.Persons is one.
+type Erased interface {
+	Gone(ctx context.Context, ref string) (time.Time, error)
 }
 
 // Texts opens notes. *note.Reader is one.

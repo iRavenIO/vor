@@ -8,6 +8,7 @@ entry.alert 1
 entry.checked 1
 entry.clock 1
 entry.epoch 1
+entry.erasure 1
 entry.export 1
 entry.fork 1
 entry.hold 1

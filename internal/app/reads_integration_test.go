@@ -50,6 +50,8 @@ func (c *sendingCopy) reading(t *testing.T, x *indexed) *sendingCopy {
 		Classes:   &store.Rules{DB: c.db, Tenant: c.stack.Tenant, Clock: clock.System{}},
 		Reviews:   &store.Reviews{DB: c.db, Tenant: c.stack.Tenant, Clock: clock.System{}},
 		Accesses:  x.rows,
+		Erased:    &store.Persons{DB: c.db, Tenant: c.stack.Tenant, Clock: clock.System{}},
+		CopyDays:  func() int64 { return 35 },
 		Commands:  noting{&ingestion.Reads{People: c.people, Ledger: c.ledger, Blocks: c.reader, Clock: clock.System{}}},
 		Clock:     clock.System{},
 	}

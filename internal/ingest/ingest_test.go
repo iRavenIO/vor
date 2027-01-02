@@ -303,6 +303,8 @@ type people struct {
 	refs *sync.Map
 	// lost makes the answer of the next append get lost after the block was written.
 	lost func() bool
+	// erased are the references whose openings were destroyed.
+	erased []string
 }
 
 func (p *people) ref(who persons.Person) string {
@@ -331,6 +333,16 @@ func (p *people) Find(_ context.Context, who persons.Person) ([]string, error) {
 		return nil, nil
 	}
 	return []string{p.ref(who)}, nil
+}
+
+// References gives the one reference that a person has here, also when nobody knows it.
+func (p *people) References(_ context.Context, ref string) ([]string, error) {
+	return []string{ref}, nil
+}
+
+func (p *people) Erase(_ context.Context, ref string) error {
+	p.erased = append(p.erased, ref)
+	return nil
 }
 
 type noSeal struct{}
@@ -369,6 +381,8 @@ type world struct {
 	// two says that a deletion needs two persons, and waits are those that wait for the second.
 	two   bool
 	waits *waits
+	// askedFor are the rows of the erasures.
+	askedFor *erasures
 	// ring has the receipt keys.
 	ring *apitest.Ring
 }
@@ -378,7 +392,7 @@ func newWorld(t *testing.T) *world {
 	return &world{t: t, clock: c, ring: apitest.NewRing(t, signers(t, 1), 21), cache: testkit.Cache(c), store: &memory{objects: map[string][]byte{}},
 		db:   &tables{rows: map[string]domain.Sender{}, labels: map[string]string{}, heard: map[string]int64{}},
 		told: &told{on: map[string]map[string]any{}, raised: map[string]int{}, events: map[string][]string{}}, refs: &sync.Map{},
-		ended: &ended{}, ruled: &ruledRows{}, noteRows: &notedRows{}, reviewRows: &reviewedRows{}, taken: &taken{}, waits: &waits{}}
+		ended: &ended{}, ruled: &ruledRows{}, noteRows: &notedRows{}, reviewRows: &reviewedRows{}, taken: &taken{}, waits: &waits{}, askedFor: &erasures{}}
 }
 
 type copyOf struct {
@@ -442,6 +456,7 @@ func (w *world) copy() *copyOf {
 		Asking:      &Asking{Rows: w.waits, Sealer: noSeal{}, Tenant: "tnt_one", Two: func() bool { return w.two }},
 		Hints:       &Hints{Cache: w.cache, Sealer: noSeal{}, Clock: w.clock, Tenant: "tnt_one"},
 		DelayDays:   func() int64 { return 7 },
+		Erasures:    w.askedFor,
 		AutoApprove: func() bool { return w.auto }}}
 	deletions.Range, notes.Ledger = out.Range, l
 	out.Silence = &Silence{Rows: w.db, Registry: reg, Clock: w.clock, Days: func() int64 { return 14 }}

@@ -156,6 +156,8 @@ func (s *safe) Open(_ context.Context, key, sealed, aad string) ([]byte, error) 
 
 // tables do what store.Persons does.
 type tables struct {
+	// removed says when the openings of an erased reference were gone.
+	removed     map[string]time.Time
 	mu          sync.Mutex
 	applied     int64
 	commitments []domain.Commitment
@@ -247,6 +249,24 @@ func (r *tables) Erased(context.Context) (map[string]int64, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return maps.Clone(r.erased), nil
+}
+
+func (r *tables) Remaining(context.Context) (map[string]int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := maps.Clone(r.erased)
+	maps.DeleteFunc(out, func(ref string, _ int64) bool { return !r.removed[ref].IsZero() })
+	return out, nil
+}
+
+func (r *tables) Removed(_ context.Context, ref string, at time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.removed == nil {
+		r.removed = map[string]time.Time{}
+	}
+	r.removed[ref] = at
+	return nil
 }
 
 func (r *tables) Tied(context.Context) (map[string]int64, error) {
@@ -718,12 +738,18 @@ func TestErase_NothingJoinsThePersonToTheOldReference(t *testing.T) {
 	}
 	gone()
 	require.Len(t, w.objects.names(), 1)
+	require.Equal(t, w.clock.Now(), w.rows.removed[ref])
 
 	// Older copies of the store and of the database are put back.
 	w.rows.putBack(database.copy())
 	w.objects.objects = maps.Clone(objects)
+	w.clock.Add(time.Hour)
 	require.NoError(t, w.copy().Sweep(t.Context()))
 	gone()
+	require.Equal(t, w.clock.Now(), w.rows.removed[ref], "they are gone since now")
+	w.clock.Add(time.Hour)
+	require.NoError(t, w.copy().Sweep(t.Context()))
+	require.Equal(t, w.clock.Now().Add(-time.Hour), w.rows.removed[ref], "nothing was there any more")
 	require.Empty(t, w.alerts.on)
 
 	// The person acts before any sweep.

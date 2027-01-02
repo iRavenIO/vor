@@ -112,6 +112,10 @@ func (s *Persons) eraseAgain(ctx context.Context, all []object) (map[string]int6
 	if err != nil {
 		return nil, unavailable(err)
 	}
+	remaining, err := s.o.Rows.Remaining(ctx)
+	if err != nil {
+		return nil, unavailable(err)
+	}
 	openings := map[string][]object{}
 	for _, o := range all {
 		openings[o.ref] = append(openings[o.ref], o)
@@ -137,6 +141,11 @@ func (s *Persons) eraseAgain(ctx context.Context, all []object) (map[string]int6
 			continue
 		}
 		gone += len(openings[ref])
+		if _, yes := remaining[ref]; yes || len(openings[ref]) > 0 {
+			if err := s.o.Rows.Removed(ctx, ref, s.o.Clock.Now()); err != nil {
+				faults = append(faults, unavailable(err))
+			}
+		}
 	}
 	if gone > 0 {
 		logx.Event(ctx, "persons.erased_again", logx.Count(gone))

@@ -37,6 +37,7 @@ var lists = map[string]string{
 	ledger.KindReview:    Reviews,
 	ledger.KindAlert:     Failures,
 	ledger.KindTombstone: "deletions.jsonl",
+	ledger.KindErasure:   "deletions.jsonl",
 	"epoch":              "keys.jsonl",
 	ledger.KindSetting:   "settings.jsonl", ledger.KindWriter: "settings.jsonl",
 	ledger.KindChecked: "checks.jsonl",

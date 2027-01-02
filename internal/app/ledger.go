@@ -659,6 +659,7 @@ func (p *program) follow(parent context.Context, o *areas, soon func() <-chan ti
 	sweeps.Go(func() { service.Silence.Run(ctx) })
 	service.Again = &ingestion.Again{Rows: p.restores(), End: service.EndAgain}
 	service.Asking = p.newAsking()
+	service.Erasures = &store.Erasures{DB: p.db, Tenant: p.tenant, Clock: clock.System{}}
 	service.DelayDays = func() int64 { return p.settings.Int("vor.retention.delay_days") }
 	sweeps.Go(func() { service.Again.Run(ctx) })
 	notes.Ledger, notes.Ready = l, rules.Ready
@@ -683,6 +684,7 @@ func (p *program) follow(parent context.Context, o *areas, soon func() <-chan ti
 	// Only ingest removes a waiting segment for its age.
 	sweeps.Go(func() { service.RunSweep(ctx) })
 	sweeps.Go(func() { service.RunAge(ctx) })
+	sweeps.Go(func() { service.RunErasures(ctx) })
 	l.Run(ctx)
 	// The rest ends with it, and what it still says is of no use to anybody.
 	cancel()

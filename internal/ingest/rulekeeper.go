@@ -269,6 +269,7 @@ func (r *Rules) Judge(calls [][]ledger.Entry) []error {
 				}
 			case e.Kind == ledger.KindTombstone && id.stream != "":
 				cause, _ := e.Value.Get("cause").Text()
+				_, two := e.Value.Get("second").Get("ref").Text()
 				head, ends := h.ends(s.last)
 				switch {
 				case !r.fresh():
@@ -278,7 +279,7 @@ func (r *Rules) Judge(calls [][]ledger.Entry) []error {
 				case !s.ok || s.first != 1 || !ends || head != s.head || h.closed || (s.last <= h.ended && (byAge(e) || s.last < h.last())):
 					out[i] = errMoved
 				default:
-					if out[i] = next.forbids(h, s.last, cause, r.o.Clock.Now()); out[i] == nil {
+					if out[i] = next.forbids(h, s.last, cause, two, r.o.Clock.Now()); out[i] == nil {
 						h.ended, h.closed = s.last, s.last == h.last() && !byAge(e)
 						histories[id] = h
 					}

@@ -47,6 +47,8 @@ func (p *program) keepReads(ctx context.Context) {
 		Classes:   &store.Rules{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
 		Reviews:   &store.Reviews{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
 		Accesses:  p.indexRows(t),
+		Erased:    &store.Persons{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
+		CopyDays:  func() int64 { return p.settings.Int("vor.backup.keep_days") },
 		Commands:  p.queue,
 		Sessions:  p.cache,
 		Clock:     clock.System{},

@@ -446,7 +446,7 @@ paths:
       summary: Confirms a deletion that another member asked for (vor.records.confirm, which the owner and an admin have).
       description: |
         Takes Idempotency-Key. It serves the deletions that wait because vor.delete.two_person is on, and then does what
-        deleteStream does without it. The entry `tombstone` names who asked as `by` and who confirmed as `second`.
+        deleteStream does without it. It also serves the erasures that wait, and then does what erasePerson does. The entry `tombstone` names who asked as `by` and who confirmed as `second`.
         Errors: 403 member_needed for a key that acts for no member, 404 deletion_not_found (also after the 7 days, and
         once it was carried out), 409 same_person for the member who asked, also through a key of theirs, and the errors
         of deleteStream.
@@ -457,7 +457,10 @@ paths:
           description: the deletion as it stands
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/Deletion" }
+              schema:
+                oneOf:
+                  - { $ref: "#/components/schemas/Deletion" }
+                  - { $ref: "#/components/schemas/Erasure" }
         "default": { $ref: "#/components/responses/Error" }
   /vor/v1/acts/retention/{class}:
     put:
@@ -499,6 +502,53 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/AskedChange" }
+        "default": { $ref: "#/components/responses/Error" }
+  /vor/v1/acts/persons/{ref}/erase:
+    post:
+      operationId: erasePerson
+      summary: Erases a person (vor.records.delete).
+      description: |
+        Takes Idempotency-Key. The ledger gets an entry `erasure`. The senders of the person are retired, their streams and the
+        notes that the person wrote end with a `tombstone` of the cause `erasure`, and then what says who the person is is
+        destroyed. What a hold or a floor keeps stays, and Vör ends it by itself when nothing keeps it any more. The answer
+        names each part with the reason and the date. With `offered` true two persons can end now what a floor of the
+        organisation's own choice keeps: send the request again with `policy` true, and another member confirms it at
+        /vor/v1/acts/deletions/{id}/confirm, whatever vor.delete.two_person says. That setting makes every erasure wait for a
+        second person. The same request again changes nothing that is done.
+        Errors: 403 member_needed, 404 person_not_found, 409 version_conflict, 503 state_unknown, 503 ledger_behind.
+      parameters:
+        - { name: ref, in: path, required: true, schema: { type: string }, description: "the reference of the person, vp_ and a ULID" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              additionalProperties: false
+              properties:
+                reason: { type: string, minLength: 1 }
+                policy: { type: boolean, default: false, description: "end also what a floor with the ground policy keeps" }
+      responses:
+        "200":
+          description: what ended now, and what stays until when
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Erasure" }
+        "202":
+          description: it waits for a second person, and nothing is in the ledger
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, ref, policy, state, asked_at, ends_at]
+                properties:
+                  id: { type: string }
+                  ref: { type: string }
+                  policy: { type: boolean }
+                  state: { type: string, enum: [asked] }
+                  asked_at: { type: string, format: date-time }
+                  ends_at: { type: string, format: date-time }
         "default": { $ref: "#/components/responses/Error" }
   /vor/v1/acts/retention/{class}/withdraw:
     post:
@@ -1043,6 +1093,23 @@ paths:
                   at: { type: string, format: date-time, description: "when it was written" }
                   block: { type: integer, description: "the block with the entry that names it" }
         "default": { $ref: "#/components/responses/Error" }
+  /vor/v1/persons/{ref}/erasure:
+    get:
+      operationId: getErasure
+      summary: How the erasure of a person stands (vor.ledger.read).
+      description: |
+        Read from the whole ledger. The state is `kept` while anything of the person stays, `begun` when all of it ended,
+        `removed` when the keys and the objects were seen to be gone, and `complete` after vor.backup.keep_days more, when no
+        copy of the store holds them. Errors: 404 person_not_found, 404 erasure_not_found.
+      parameters:
+        - { name: ref, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: the erasure
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Erasure" }
+        "default": { $ref: "#/components/responses/Error" }
   /vor/v1/retention:
     get:
       operationId: listRetentionClasses
@@ -1244,6 +1311,35 @@ components:
                   request_id: { type: string }
                   details: { type: object }
   schemas:
+    Erasure:
+      type: object
+      required: [ref, state, block, asked_at, streams, notes, opening, offered, stays, not_reached]
+      properties:
+        ref: { type: string }
+        state: { type: string, enum: [kept, begun, removed, complete] }
+        block: { type: integer, description: "the block of the request" }
+        asked_at: { type: string, format: date-time }
+        removed_at: { type: string, format: date-time }
+        complete_on: { type: string, format: date-time }
+        streams: { type: array, items: { $ref: "#/components/schemas/ErasedPart" } }
+        notes: { type: array, items: { $ref: "#/components/schemas/ErasedPart" } }
+        opening: { $ref: "#/components/schemas/ErasedPart" }
+        offered: { type: boolean, description: "two persons can end now what a floor with the ground policy keeps" }
+        stays: { type: array, items: { type: string }, description: "what the ledger still says afterwards" }
+        not_reached: { type: array, items: { type: string }, description: "copies that Vör cannot end" }
+    ErasedPart:
+      type: object
+      required: [state]
+      description: a stream has sender, device_id and stream, and a note has id
+      properties:
+        state: { type: string, enum: [kept, begun, ended] }
+        reason: { type: string, enum: [held, law, claims, policy, acts] }
+        until: { type: string, format: date-time }
+        hold: { type: string }
+        sender: { type: string }
+        device_id: { type: string }
+        stream: { type: string }
+        id: { type: string }
     SenderID: { type: string, pattern: "^snd_[0-7][0-9a-hjkmnp-tv-z]{25}$" }
     Sender:
       type: object

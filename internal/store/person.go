@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/iRavenIO/odin/pkg/clock"
 	"github.com/iRavenIO/odin/pkg/rq"
@@ -126,6 +127,31 @@ func (s *Persons) Erased(ctx context.Context) (map[string]int64, error) {
 func (s *Persons) Tied(ctx context.Context) (map[string]int64, error) {
 	return s.blocks(ctx, "SELECT e.ref, e.block FROM vor_person_erased e JOIN vor_person_lookup l ON l.tenant_id = e.tenant_id AND l.ref = e.ref"+
 		" WHERE e.tenant_id = ?", s.Tenant)
+}
+
+// Remaining gives those of Erased whose openings nobody has seen gone.
+func (s *Persons) Remaining(ctx context.Context) (map[string]int64, error) {
+	return s.blocks(ctx, "SELECT ref, block FROM vor_person_erased WHERE tenant_id = ? AND removed_at = 0", s.Tenant)
+}
+
+// Removed notes that the openings of an erased reference are gone.
+func (s *Persons) Removed(ctx context.Context, ref string, at time.Time) error {
+	_, err := s.DB.Exec(ctx, rq.Stmt{SQL: "UPDATE vor_person_erased SET removed_at = ?, updated_at = ? WHERE tenant_id = ? AND ref = ?",
+		Args: []any{at.UnixMilli(), s.Clock.Now().UnixMilli(), s.Tenant, ref}})
+	return err
+}
+
+// Gone tells when the openings of an erased reference were gone. The time is zero while they may still be there.
+func (s *Persons) Gone(ctx context.Context, ref string) (time.Time, error) {
+	var at int64
+	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT removed_at FROM vor_person_erased WHERE tenant_id = ? AND ref = ?", Args: []any{s.Tenant, ref}})
+	if err != nil || !rows.Next() {
+		return time.Time{}, err
+	}
+	if err := rows.Scan(&at); err != nil || at == 0 {
+		return time.Time{}, err
+	}
+	return time.UnixMilli(at).UTC(), nil
 }
 
 // NotErased removes a row that says a reference has a tombstone in that block.

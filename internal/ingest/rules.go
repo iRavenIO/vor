@@ -224,14 +224,20 @@ func (h history) take(b *ledger.Block) history {
 		if stretchID(e) != (streamID{h.device, h.stream}) {
 			continue
 		}
-		switch e.Kind {
-		case ledger.KindSegment:
-			h = h.with(e, b.At)
-		case ledger.KindTombstone:
-			if _, one := stretchOf(e); one.ok {
-				h.ended = max(h.ended, one.last)
-				h.closed = h.closed || (one.last >= h.last() && !byAge(e))
-			}
+		h = h.entry(e, b.At)
+	}
+	return h
+}
+
+// entry gives the history with what an entry of the stream says.
+func (h history) entry(e ledger.Entry, at int64) history {
+	switch e.Kind {
+	case ledger.KindSegment:
+		return h.with(e, at)
+	case ledger.KindTombstone:
+		if _, one := stretchOf(e); one.ok {
+			h.ended = max(h.ended, one.last)
+			h.closed = h.closed || (one.last >= h.last() && !byAge(e))
 		}
 	}
 	return h
@@ -284,27 +290,54 @@ func (r rules) forbidsNote() error {
 	return nil
 }
 
-// forbids tells why the records 1 to last of a stream may not end now: a hold stands over it, or a segment of them is
-// younger than its class keeps it. It gives nil when nothing forbids it.
-func (r rules) forbids(h history, last int64, cause string, now time.Time) error {
+// heldBy gives the hold that stands over a stream, or "".
+func (r rules) heldBy(device, stream, owner string) string {
 	for _, id := range slices.Sorted(maps.Keys(r.holds)) {
-		if r.holds[id].Covers(h.device, h.stream, h.owner) {
-			return errs.New("held", map[string]any{"hold": id})
+		if r.holds[id].Covers(device, stream, owner) {
+			return id
 		}
 	}
-	var until int64
+	return ""
+}
+
+// floor is until when the classes of the records 1 to last keep them, in microseconds, or 0. law is the latest end of a
+// floor that the law or a claim gives, which has that ground, and own that of a floor that the organisation chose itself.
+type floor struct {
+	law, own int64
+	ground   string
+}
+
+func (r rules) floor(h history, last int64, now time.Time) (out floor) {
 	for _, s := range h.spans {
 		if s.first > last {
 			break
 		}
 		class := r.class(s.class, now.UnixMicro())
-		// An erasure in a class that the organisation chose itself goes before the floor.
-		if class.MinDays == 0 || (cause == domain.CauseErasure && class.Ground == "policy") {
-			continue
+		until := s.at + class.MinDays*day.Microseconds()
+		switch {
+		case class.MinDays == 0 || until <= now.UnixMicro():
+		case class.Ground == "policy":
+			out.own = max(out.own, until)
+		case until > out.law:
+			out.law, out.ground = until, class.Ground
 		}
-		until = max(until, s.at+class.MinDays*day.Microseconds())
 	}
-	if now.UnixMicro() < until {
+	return out
+}
+
+// forbids tells why the records 1 to last of a stream may not end now: a hold stands over it, or a segment of them is
+// younger than its class keeps it. It gives nil when nothing forbids it. An erasure that two persons want goes before a
+// floor that the organisation chose itself.
+func (r rules) forbids(h history, last int64, cause string, two bool, now time.Time) error {
+	if id := r.heldBy(h.device, h.stream, h.owner); id != "" {
+		return errs.New("held", map[string]any{"hold": id})
+	}
+	is := r.floor(h, last, now)
+	until := is.law
+	if cause != domain.CauseErasure || !two {
+		until = max(until, is.own)
+	}
+	if until > 0 {
 		return errs.New("retained", map[string]any{"until": time.UnixMicro(until).UTC().Format(time.RFC3339)})
 	}
 	return nil

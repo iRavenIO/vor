@@ -7,6 +7,7 @@ GET /vor/v1/keys listKeys
 GET /vor/v1/ledger/blocks listBlocks
 GET /vor/v1/ledger/head getLedgerHead
 GET /vor/v1/notes/{id} getNote
+GET /vor/v1/persons/{ref}/erasure getErasure
 GET /vor/v1/retention listRetentionClasses
 GET /vor/v1/reviews listReviews
 GET /vor/v1/senders listSenders
@@ -22,6 +23,7 @@ POST /vor/v1/acts/holds/{id}/release releaseHold
 POST /vor/v1/acts/ledger/keys renewReceiptKeys
 POST /vor/v1/acts/ledger/restore restoreLedger
 POST /vor/v1/acts/notes/{id}/remove removeNote
+POST /vor/v1/acts/persons/{ref}/erase erasePerson
 POST /vor/v1/acts/retention/{class}/withdraw withdrawRetentionClass
 POST /vor/v1/acts/reviews createReview
 POST /vor/v1/acts/senders/{id}/approve approveSender
