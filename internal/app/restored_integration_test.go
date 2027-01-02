@@ -84,6 +84,7 @@ func TestRestore_TheOwnerAcceptsAnOlderCopy(t *testing.T) {
 			status, answer, _ := c.post(t, owner, more)
 			require.Equal(t, 200, status, answer)
 			signed := answer["receipt"].(map[string]any)["header"].(string)
+			require.NoError(t, c.registry.Keep(ctx))
 			id := s.read(t, "SELECT id FROM vor_sender")[0]
 			act := "/vor/v1/acts/senders/" + id + "/streams/" + gone + "/delete"
 			status, answer = c.call(t, "POST", act, owner, map[string]any{"reason": "the customer asked for it"})
