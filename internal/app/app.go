@@ -134,8 +134,6 @@ type program struct {
 	files    fs.FS
 	settings *settings.Set
 	keys     *store.ReceiptKeys
-	// signers are the receipt keys of the newest epoch, in the ingest service, once they are opened.
-	signers atomic.Pointer[pair]
 	// objects are the areas of the object store, in the ingest service, once the settings are there.
 	objects atomic.Pointer[areas]
 	// senders does the acts on senders, in the ingest service, once the ledger is followed.
@@ -252,7 +250,7 @@ func (p *program) ready(ctx context.Context) bool {
 	ctx, cancel := context.WithTimeout(ctx, checkEvery)
 	defer cancel()
 	return p.settings.Ready() && p.tablesReady(ctx) && p.cache.Ping(ctx) == nil && p.queue.Ping(ctx) == nil &&
-		(p.service != ingest || p.canSign(ctx) && p.storesOpen())
+		(p.service != ingest || p.storesOpen())
 }
 
 // router registers the routes of the service.

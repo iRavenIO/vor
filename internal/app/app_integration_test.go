@@ -175,7 +175,7 @@ func (s *setup) secrets(t *testing.T) []string {
 	p := s.inside(t)
 	keys, err := p.keys.All(t.Context())
 	require.NoError(t, err)
-	require.Len(t, keys, 2)
+	require.NotEmpty(t, keys)
 	var out []string
 	for _, k := range keys {
 		private, err := p.sealer.Open(t.Context(), sealKey, k.SealedPrivate, place(p.tenant, k))
@@ -281,17 +281,17 @@ func TestMigrate_TwoAtOnceMakeOnePair(t *testing.T) {
 	require.NoError(t, faults[0])
 	require.NoError(t, faults[1])
 	require.Len(t, s.read(t, everyKey), 2)
-	opened, err := s.inside(t).openKeys(t.Context())
+	opened, err := pairs{s.inside(t)}.Open(t.Context(), 1)
 	require.NoError(t, err)
-	require.EqualValues(t, 1, opened.epoch)
-	require.Len(t, opened.signers, 2)
+	require.Len(t, opened, 2)
 }
 
 func TestOpenKeys_RefusesWhatIsNotItsOwn(t *testing.T) {
 	s := prepare(t)
 	s.migrate(t)
 	p := s.inside(t)
-	require.True(t, p.canSign(t.Context()))
+	_, err := pairs{p}.Open(t.Context(), 1)
+	require.NoError(t, err)
 	secrets := s.secrets(t)
 
 	var was string
@@ -309,9 +309,11 @@ func TestOpenKeys_RefusesWhatIsNotItsOwn(t *testing.T) {
 	put(base64.StdEncoding.EncodeToString(raw))
 	_, err = p.keys.All(t.Context())
 	require.ErrorContains(t, err, "not the one of its id")
-	require.False(t, s.inside(t).canSign(t.Context()))
+	_, err = pairs{s.inside(t)}.Open(t.Context(), 1)
+	require.Error(t, err)
 	put(was)
-	require.True(t, s.inside(t).canSign(t.Context()))
+	_, err = pairs{s.inside(t)}.Open(t.Context(), 1)
+	require.NoError(t, err)
 
 	for _, change := range []string{
 		// A sealed part of another key does not open in this place.
@@ -322,12 +324,11 @@ func TestOpenKeys_RefusesWhatIsNotItsOwn(t *testing.T) {
 		_, err := s.db.Exec(t.Context(), rq.Stmt{SQL: change})
 		require.NoError(t, err)
 		p := s.inside(t)
-		_, err = p.openKeys(t.Context())
-		require.Error(t, err, change)
+		_, err = pairs{p}.Open(t.Context(), 1)
+		require.ErrorIs(t, err, ledger.ErrKeysClosed, change)
 		for _, secret := range secrets {
 			require.False(t, strings.Contains(err.Error(), secret), "a private key is in the error")
 		}
-		require.False(t, p.canSign(t.Context()), change)
 	}
 }
 
@@ -413,7 +414,7 @@ func (s *setup) firstBlock(t *testing.T) {
 			require.NoError(t, objects.Delete(context.Background(), o.Key))
 		}
 	})
-	b, err := ledger.Reader{Objects: objects, Keys: s.inside(t).epochKeys}.Block(t.Context(), 1)
+	b, err := s.inside(t).blocks(objects).Block(t.Context(), 1)
 	require.NoError(t, err)
 	require.Equal(t, s.stack.Tenant, b.Tenant)
 	require.Equal(t, s.stack.Var("ODIN_BASE_URL"), b.Origin)

@@ -80,6 +80,22 @@ func (l *Ledger) Known(ctx context.Context, signed []byte) error {
 	if err != nil {
 		return err
 	}
+	if there, err := l.holds(ctx, m); err != nil || there {
+		return err
+	}
+	after, err := l.o.Begins(ctx, m.Epoch)
+	if err != nil {
+		return err
+	}
+	exposed, err := l.o.exposed(ctx, after)
+	if err != nil {
+		return err
+	}
+	if exposed {
+		l.ignored.Add(1)
+		logx.Event(ctx, "ledger.known_ignored")
+		return nil
+	}
 	return l.hold(ctx, m)
 }
 

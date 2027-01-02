@@ -39,8 +39,12 @@ func (w *world) begin(t *testing.T, r restoring) {
 	if r.from == 0 {
 		r.from = r.n
 	}
+	previous, keys := record.ArrayValue(), record.ArrayValue()
+	if r.reason != reasonRestored {
+		previous, keys = record.ArrayValue(record.TextValue(w.sign[0].Public().ID()), record.TextValue(w.sign[1].Public().ID())), publicKeysOf(w.sign)
+	}
 	value := record.ObjectValue(record.Field("kind", record.TextValue(kindEpoch)), record.Field("reason", record.TextValue(r.reason)),
-		record.Field("from", record.WholeValue(r.from)), record.Field("previous", record.ArrayValue()), record.Field("keys", record.ArrayValue()),
+		record.Field("from", record.WholeValue(r.from)), record.Field("previous", previous), record.Field("keys", keys),
 		record.Field("skipped", record.ArrayValue(skipped...)))
 	line, err := value.Canonical()
 	require.NoError(t, err)

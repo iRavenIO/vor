@@ -169,9 +169,9 @@ func TestDeletion_ARunEndsAndItsKeysAreDestroyed(t *testing.T) {
 	// The chain holds with the tombstone in it.
 	var blocks [][]byte
 	var ids []string
-	keysOf, err := s.inside(t).openKeys(ctx)
+	keysOf, err := pairs{s.inside(t)}.Open(ctx, 1)
 	require.NoError(t, err)
-	for _, signer := range keysOf.signers {
+	for _, signer := range keysOf {
 		ids = append(ids, signer.Public().ID())
 	}
 	top, _ := s.blocks(t)

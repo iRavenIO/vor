@@ -6,7 +6,6 @@ import (
 
 	"github.com/iRavenIO/odin/pkg/clock"
 	"github.com/iRavenIO/vor/internal/export"
-	"github.com/iRavenIO/vor/internal/ledger"
 	"github.com/iRavenIO/vor/internal/note"
 	querying "github.com/iRavenIO/vor/internal/query"
 	"github.com/iRavenIO/vor/internal/segment"
@@ -30,7 +29,7 @@ func (p *program) keepReads(ctx context.Context) {
 	t := &trace{p: p}
 	defer t.close()
 	o := p.readAreas()
-	chain := ledger.Reader{Objects: o.of(sealed), Keys: p.epochKeys}
+	chain := p.blocks(o.of(sealed))
 	reads := &querying.Service{
 		Senders: p.senderRows(),
 		Index:   p.indexRows(t),

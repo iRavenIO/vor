@@ -188,16 +188,14 @@ func TestIngest_TwoBuckets(t *testing.T) {
 	var running sync.WaitGroup
 	t.Cleanup(func() { stop(); running.Wait() })
 	require.NoError(t, p.settings.Start(ctx, p.cache, p.queue))
-	require.True(t, p.canSign(ctx))
 	both := p.areas()
 	_, err = both.now(ctx)
 	require.NoError(t, err)
 	require.Empty(t, everything(t, c, north), "a look leaves nothing behind")
 	require.Empty(t, everything(t, c, south))
 
-	l, err := p.newLedger(both.of(sealed), p.newRegistry(both.of(sealed)), p.newEntered(), p.newRules(both.of(sealed), func() []string { return nil }), p.newDeleter(both, segment.New(segment.Options{
+	l := p.newLedger(both.of(sealed), p.newRegistry(both.of(sealed)), p.newEntered(), p.newRules(both.of(sealed), func() []string { return nil }), p.newDeleter(both, segment.New(segment.Options{
 		Sealed: both.of(sealed), Working: both.of(working), Sealer: p.sealer, Clock: clock.System{}, Tenant: p.tenant})), p.newNotes(both))
-	require.NoError(t, err)
 	running.Go(func() { l.Run(ctx) })
 	_, err = p.newPersons(both, l).Append(ctx, []persons.Person{anna}, func([]string) ([]record.Value, error) { return nil, nil })
 	require.NoError(t, err)

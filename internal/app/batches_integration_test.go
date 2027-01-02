@@ -93,10 +93,10 @@ func TestBatches_ARunInFiveBatches(t *testing.T) {
 	c := s.copy(t)
 	owner, _, admin := s.tokens(t)
 	d := c.device(t, owner, admin, deviceOne, 1)
-	own, err := s.inside(t).openKeys(t.Context())
+	own, err := pairs{s.inside(t)}.Open(t.Context(), 1)
 	require.NoError(t, err)
 	var public []record.PublicKey
-	for _, k := range own.signers {
+	for _, k := range own {
 		public = append(public, k.Public())
 	}
 	keys := record.KeysOf(public...)

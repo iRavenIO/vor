@@ -58,3 +58,10 @@ func (s *ReceiptKeys) All(ctx context.Context) ([]domain.ReceiptKey, error) {
 	}
 	return out, nil
 }
+
+// Begun notes the first block of an epoch at its keys. What was noted once stays.
+func (s *ReceiptKeys) Begun(ctx context.Context, epoch, n int64) error {
+	_, err := s.DB.Exec(ctx, rq.Stmt{SQL: "UPDATE vor_receipt_key SET from_block = ?, updated_at = ? WHERE tenant_id = ? AND epoch = ? AND from_block = 0",
+		Args: []any{n, s.Clock.Now().UnixMilli(), s.Tenant, epoch}})
+	return err
+}

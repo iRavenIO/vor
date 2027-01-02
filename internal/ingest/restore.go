@@ -44,15 +44,10 @@ type Introduced interface {
 func (s *Service) Restore(ctx context.Context, by caller) (*ledger.Restored, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restoreFor)
 	defer cancel()
-	var refs []string
-	var who []record.Value
 	// The entry that says who the owner is may be among what is lost, so it stands beside the act in any case.
-	for _, p := range by.people() {
-		ref, entry, err := s.Introduced.Introduce(ctx, p)
-		if err != nil {
-			return nil, err
-		}
-		refs, who = append(refs, ref), append(who, entry)
+	refs, who, err := s.introduced(ctx, by)
+	if err != nil {
+		return nil, err
 	}
 	out, err := s.Accepter.Restore(ctx, by.by(refs), who...)
 	switch {

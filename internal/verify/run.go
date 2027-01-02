@@ -53,7 +53,7 @@ func (f Found) String() string {
 
 // Report is the answer of a check.
 type Report struct {
-	// State is Proven, NotEnded, FitsTogether, Connected, Lost or Fault.
+	// State is Proven, NotEnded, RecordProven, FitsTogether, Connected, Lost or Fault.
 	State string
 	// Records is how many records were gone over, and Through the newest sealed record that the entries cover.
 	Records, Through int64
@@ -82,6 +82,8 @@ func (r Report) Verdict() string {
 		return "proven"
 	case NotEnded:
 		return fmt.Sprintf("proven up to record %d, not ended", r.Through)
+	case RecordProven:
+		return "record proven, time of receipt needs the full ledger"
 	case FitsTogether:
 		return "fits together, keys not compared"
 	case Lost:
@@ -96,12 +98,12 @@ func (r Report) Verdict() string {
 }
 
 // Exit is the exit code of the program for the answer: 0 for what is proven and for two headers of one chain, 3 for a
-// header that a restore gave up, and 1 for what is not proven.
+// header that a restore gave up and for records whose time of receipt is not proven, and 1 for what is not proven.
 func (r Report) Exit() int {
 	if r.State == Proven || r.State == NotEnded || r.State == Connected {
 		return 0
 	}
-	if r.State == Lost {
+	if r.State == Lost || r.State == RecordProven {
 		return 3
 	}
 	return 1
@@ -114,9 +116,10 @@ func when(micros int64) string { return time.UnixMicro(micros).UTC().Format("200
 type chain struct {
 	r              *Report
 	origin, tenant string
-	// keys are those that sign the blocks.
-	keys record.Keys
-	last *Header
+	// keys are those that sign the blocks of the epoch, and begun the epochs that came so far.
+	keys  record.Keys
+	begun []begun
+	last  *Header
 	// epoch is the one that an entry began last.
 	epoch int64
 	// whole is set for a copy of the ledger, where no number may be missing.
@@ -127,27 +130,20 @@ type chain struct {
 	named func(Entry) bool
 }
 
-// vorKeys finds the keys that sign the blocks: those of the epoch entries, and of them only the given ones when ids
-// were given. A file brings the bytes of a key. What makes a key one of Vör is its id, which comes from the caller.
-func vorKeys(blocks []Block, ids []string) (record.Keys, error) {
-	var keys []record.PublicKey
+// wellFormed checks the form of the keys in every epoch entry. A file brings the bytes of a key. What makes a key one of Vör is
+// its id, which comes from the caller.
+func wellFormed(blocks []Block) error {
 	for _, b := range blocks {
 		for _, e := range b.Entries {
 			if e.Kind != kindEpoch {
 				continue
 			}
-			found, err := keysOf(e)
-			if err != nil {
-				return nil, err
-			}
-			for _, key := range found {
-				if len(ids) == 0 || slices.Contains(ids, key.ID()) {
-					keys = append(keys, key)
-				}
+			if _, err := keysOf(e); err != nil {
+				return err
 			}
 		}
 	}
-	return record.KeysOf(keys...), nil
+	return nil
 }
 
 // header checks a header that stands alone: who signed it, and for which installation.
@@ -156,7 +152,7 @@ func (c *chain) header(h Header) bool {
 	case h.Epoch != c.epoch:
 		c.r.fail(FaultReceipt, 0, h.N, "the header is of epoch %d, and no entry that is shown begins it", h.Epoch)
 	case !h.SignedBy(c.keys):
-		c.r.fail(FaultReceipt, 0, h.N, "the header is not signed by the keys of Vör")
+		c.r.fail(FaultReceipt, 0, h.N, "the header is not signed by the keys of its epoch")
 	case h.Origin != c.origin || h.Tenant != c.tenant:
 		c.r.fail(FaultReceipt, 0, h.N, "the header was signed for another installation or tenant")
 	default:
@@ -200,7 +196,16 @@ func (c *chain) stands(b Block) bool {
 			c.r.fail(FaultChain, 0, b.N, "the block begins epoch %d, which had begun", b.Epoch)
 			return false
 		}
-		c.epoch = b.Epoch
+		is, err := begunBy(b)
+		if err != nil {
+			c.r.fail(FaultEntries, 0, b.N, "the entry that begins the epoch holds a key that is none")
+			return false
+		}
+		if len(c.begun) > 0 && (is.reason == reasonChanged || is.reason == reasonStolen) && !b.SignedBy(c.keys) {
+			c.r.fail(FaultReceipt, 0, b.N, "the keys before did not sign the block that brings the new ones")
+			return false
+		}
+		c.epoch, c.keys, c.begun = b.Epoch, is.of(is.ids()), append(slices.Clone(c.begun), is)
 	}
 	if !c.header(b.Header) {
 		return false
@@ -215,6 +220,7 @@ func (c *chain) stands(b Block) bool {
 // says takes what the entries of a block say.
 func (c *chain) says(b Block) bool {
 	c.r.sayRestore(b)
+	c.r.sayRenewed(b)
 	for _, e := range b.Entries {
 		if !slices.Contains(known, e.Kind) {
 			c.unknown[e.Kind]++
@@ -307,22 +313,23 @@ func CheckRun(in RunFiles) (Report, error) {
 	if err != nil {
 		return r, err
 	}
-	keys, err := vorKeys(ev.Blocks, in.VorKeys)
-	if err != nil {
+	if err := wellFormed(ev.Blocks); err != nil {
 		return r, err
 	}
 	r.say("run %s of device %s", x.RunID, x.DeviceID)
 	r.say("evidence of %s, tenant %s, made %s", ev.Origin, ev.Tenant, ev.Made)
 
 	// The ledger first: everything after it rests on what its entries say.
-	c := &chain{r: &r, origin: ev.Origin, tenant: ev.Tenant, keys: keys, unknown: map[string]int{}, acts: newActs(in.Who),
+	c := &chain{r: &r, origin: ev.Origin, tenant: ev.Tenant, unknown: map[string]int{}, acts: newActs(in.Who),
 		named: func(e Entry) bool { return e.text("device_id") == x.DeviceID && e.text("stream") == x.RunID }}
 	var stretches []Stretch
+	var headers []placed
 	ended := int64(0)
 	for _, b := range ev.Blocks {
 		if !c.block(b) {
 			return r, nil
 		}
+		headers = append(headers, placed{Header: b.Header, between: int64(len(b.passed()))})
 		for _, e := range b.Entries {
 			if e.text("device_id") != x.DeviceID || e.text("stream") != x.RunID {
 				continue
@@ -334,6 +341,7 @@ func CheckRun(in RunFiles) (Report, error) {
 					r.fail(FaultEntries, 0, b.N, "a segment entry names no hash")
 					return r, nil
 				}
+				headers[len(headers)-1].receipt = true
 				stretches = append(stretches, Stretch{First: e.whole("first"), Last: e.whole("last"), Head: head, Block: b.N})
 			case kindTombstone:
 				ended = max(ended, e.whole("last"))
@@ -342,6 +350,16 @@ func CheckRun(in RunFiles) (Report, error) {
 	}
 	if !c.header(ev.Head) || !c.follows(ev.Head, 0) {
 		return r, nil
+	}
+	headers = append(headers, placed{Header: ev.Head})
+	var late placed
+	unproven := false
+	if len(in.VorKeys) > 0 {
+		proven, ok := c.trusted(in.VorKeys, headers)
+		if !ok {
+			return r, nil
+		}
+		late, unproven = open(headers, proven)
 	}
 	r.say("%d blocks, the newest header is that of block %d of %s", len(ev.Blocks), ev.Head.N, when(ev.Head.At))
 	c.strangers()
@@ -377,6 +395,12 @@ func CheckRun(in RunFiles) (Report, error) {
 		if len(in.VorKeys) == 0 {
 			r.say("no key of Vör was given: the headers were checked with the keys that the evidence brings")
 		}
+	case unproven:
+		r.State = RecordProven
+		if said.State == NotEnded {
+			r.say("the run is proven up to record %d and has not ended", r.Through)
+		}
+		r.say("block %d lies in epoch %d, whose keys were stolen or lost since: only a full copy of the ledger shows when its records came", late.N, late.Epoch)
 	default:
 		r.State = said.State
 	}

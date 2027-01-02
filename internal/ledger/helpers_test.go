@@ -17,6 +17,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/blob"
 	"github.com/iRavenIO/odin/pkg/errs"
 	"github.com/iRavenIO/odin/pkg/testkit"
+	"github.com/iRavenIO/vor/internal/apitest"
 	"github.com/iRavenIO/vor/internal/domain"
 )
 
@@ -192,13 +193,14 @@ type world struct {
 	queue  *testkit.FakeQueue
 	keys   record.Keys
 	sign   []record.Signer
+	t      testing.TB
 }
 
 func newWorld(t testing.TB) *world {
 	t.Helper()
 	c := testkit.Clock(start)
 	return &world{store: newMemory(), marks: &marks{}, alerts: &alerts{}, clock: c, queue: testkit.Queue("tnt_one", c),
-		keys: testKeys(t), sign: testSigners(t)}
+		keys: testKeys(t), sign: testSigners(t), t: t}
 }
 
 func (w *world) options() Options {
@@ -207,7 +209,7 @@ func (w *world) options() Options {
 			return nil, nil
 		}
 		return w.keys, nil
-	}}, Marks: w.marks, Alerts: w.alerts, Queue: w.queue, Clock: w.clock, Epoch: 1, Signers: w.sign, Tenant: "tnt_one",
+	}}, Marks: w.marks, Alerts: w.alerts, Queue: w.queue, Clock: w.clock, Pairs: apitest.NewRing(w.t, w.sign, 11), Tenant: "tnt_one",
 		Origin: "https://odin.test", Gather: func() time.Duration { return 0 }}
 }
 

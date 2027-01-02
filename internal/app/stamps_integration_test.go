@@ -28,15 +28,13 @@ func TestStamps_OverTheRealLedger(t *testing.T) {
 	s.migrate(t)
 	objects := s.emptied(t)
 	p := s.inside(t)
-	keys, err := p.openKeys(t.Context())
-	require.NoError(t, err)
 	alerts := &alerted{on: map[string]any{}}
-	reader := ledger.Reader{Objects: objects, Keys: p.epochKeys}
+	reader := p.blocks(objects)
 	ctx, stop := context.WithCancel(context.Background())
 	var running sync.WaitGroup
 	t.Cleanup(func() { stop(); running.Wait() })
 	l := ledger.New(ledger.Options{Reader: reader, Marks: &store.Marks{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}},
-		Alerts: alerts, Queue: s.stack.Queue(), Clock: clock.System{}, Epoch: keys.epoch, Signers: keys.signers, Tenant: s.stack.Tenant,
+		Alerts: alerts, Queue: s.stack.Queue(), Clock: clock.System{}, Pairs: pairs{p}, Tenant: s.stack.Tenant,
 		Origin: "https://vor.test", Gather: func() time.Duration { return 20 * time.Millisecond }})
 	running.Go(func() { l.Run(ctx) })
 	require.NoError(t, l.Follow(ctx))
@@ -83,7 +81,7 @@ func TestStamps_OverTheRealLedger(t *testing.T) {
 	}
 
 	// A block to stamp: what the clock is worth, as ingest writes it at its start.
-	_, err = l.Append(ctx, record.ObjectValue(record.Field("kind", record.TextValue(ledger.KindClock)),
+	_, err := l.Append(ctx, record.ObjectValue(record.Field("kind", record.TextValue(ledger.KindClock)),
 		record.Field("state", record.TextValue("unknown")), record.Field("sources", record.ArrayValue())))
 	require.NoError(t, err)
 	watch.Look(ctx)

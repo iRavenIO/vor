@@ -128,15 +128,13 @@ func (s *setup) sending(t *testing.T) *sending {
 	out := &sending{setup: s, issuer: testkit.NewIssuer(t, s.stack.Cache(), clock.System{}), alerts: &alerted{on: map[string]any{}}, log: &bytes.Buffer{}}
 	logx.Setup(out.log, "vor", true)
 	t.Cleanup(func() { logx.Setup(os.Stdout, "", false) })
-	out.reader = ledger.Reader{Objects: objects, Keys: s.inside(t).epochKeys}
+	out.reader = s.inside(t).blocks(objects)
 	return out
 }
 
 func (s *sending) copy(t *testing.T) *sendingCopy {
 	t.Helper()
 	p := s.inside(t)
-	keys, err := p.openKeys(t.Context())
-	require.NoError(t, err)
 	q, objects := s.stack.Queue(), s.stack.Blob(product)
 	rows := &store.Senders{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}}
 	reg := ingestion.NewRegistry(ingestion.RegistryOptions{Rows: rows, Chain: s.reader, Events: q, Alerts: s.alerts, Clock: clock.System{}})
@@ -152,7 +150,7 @@ func (s *sending) copy(t *testing.T) *sendingCopy {
 		Clock: clock.System{}, Ready: rules.Ready, KeepDays: func() int64 { return 3650 }, CopyDays: func() int64 { return 35 }}
 	l := ledger.New(ledger.Options{Newest: &newestHead{cache: s.stack.Cache(), tenant: s.stack.Tenant},
 		Later: &store.Marks{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}}, Newer: []string{"retention", "hold", "release"}, Reader: s.reader, Marks: &store.Marks{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}},
-		Alerts: s.alerts, Queue: q, Clock: clock.System{}, Epoch: keys.epoch, Signers: keys.signers, Tenant: s.stack.Tenant,
+		Alerts: s.alerts, Queue: q, Clock: clock.System{}, Pairs: pairs{p}, Tenant: s.stack.Tenant,
 		Origin: s.issuer.Base, Gather: func() time.Duration { return 10 * time.Millisecond }, Judge: judgeAll(reg.Judge, set.Judge, rules.Judge, notes.Judge), Seen: seeAll(reg, set, rules, deletions, notes), Senders: reg.Senders})
 	who := persons.New(persons.Options{Objects: objects, Sealer: p.sealer, Rows: &store.Persons{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}},
 		Chain: s.reader, Ledger: l, Alerts: s.alerts, Clock: clock.System{}, Tenant: s.stack.Tenant})
@@ -164,7 +162,7 @@ func (s *sending) copy(t *testing.T) *sendingCopy {
 	deletions.Range = service.Range
 	service.Chain, service.Alerts, service.MaxBatch = l, s.alerts, func() int64 { return 8 << 20 }
 	service.MaxWaiting, service.MaxWaitingSender = func() int64 { return 256 << 20 }, func() int64 { return 1024 << 20 }
-	service.Accepter, service.Introduced = l, who
+	service.Accepter, service.Renewer, service.Introduced = l, l, who
 	service.Again = &ingestion.Again{Rows: p.restores(), End: service.EndAgain}
 	service.DelayDays = func() int64 { return s.delay }
 	service.Asking = &ingestion.Asking{Rows: &store.Asked{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}}, Sealer: p.sealer,

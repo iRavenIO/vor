@@ -75,6 +75,8 @@ type Service struct {
 	Notes    *note.Notes
 	// Kept finds the notes again and removes them.
 	Kept *NoteKeeper
+	// Renewer replaces the receipt keys.
+	Renewer Renewer
 	// Accepter and Introduced are what accepts a restore, and Again what it gave up.
 	Accepter   Accepter
 	Introduced Introduced
@@ -208,6 +210,8 @@ func fault(ctx context.Context, err error) error {
 		return nil
 	case errors.Is(err, ledger.ErrBehind), errors.Is(err, ledger.ErrNewer):
 		return errs.New("ledger_behind")
+	case errors.Is(err, ledger.ErrKeysClosed):
+		return errs.New("receipt_keys_closed")
 	case errors.As(err, &known) && known.Code != "not_found", errors.Is(err, context.Canceled):
 		return err
 	}

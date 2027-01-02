@@ -29,7 +29,7 @@ The header is canonical JSON with exactly these members:
 | `clock` | text | Only when it has a value: the state of that clock |
 | `count` | whole number | How many entries the block has |
 | `entries` | hash | The hash (zero byte first) over the raw 48 bytes of the hash of each entry, joined in order |
-| `epoch` | whole number | Begins at 1, and is one more, or several more, after each accepted restore. The first entry of the first block of an epoch is `epoch` |
+| `epoch` | whole number | Begins at 1, and is one more, or several more, after each accepted restore and each time the receipt keys are replaced. The first entry of the first block of an epoch is `epoch` |
 | `n` | whole number | The number of the block, from 1 |
 | `origin` | text | The base address of the installation |
 | `prev` | hash | The hash of the header of block n-1, over its line **without the member `signatures`**. In block 1 it is 96 zeros |
@@ -48,7 +48,7 @@ An entry is canonical JSON of an object with a member `kind`. A reader that does
 
 | Kind | Members |
 |---|---|
-| `epoch` | `reason` (`first`, `restored`), `from` (whole number: the first block of the epoch), `previous` (list of hashes: the ids of the keys of the epoch before), `keys` (list of keys in full: the receipt keys that sign the blocks). Block 1 begins with it. For `restored` also `by` (the owner who accepted it), `behind` (list of `epoch`, `n` and `hash`: the later blocks that were known) and `skipped` (list of `n` and `digest`: see below) |
+| `epoch` | `reason` (`first`, `restored`, `changed`, `stolen`, `lost`), `from` (whole number: the first block of the epoch), `previous` (list of hashes: the ids of the keys of the epoch before), `keys` (list of keys in full: the receipt keys that sign the blocks). Block 1 begins with it. For all but `first` also `by` (the owner who asked for it). For `restored` also `behind` (list of `epoch`, `n` and `hash`: the later blocks that were known) and `skipped` (list of `n` and `digest`: see below) |
 | `idle` | none. It keeps the chain moving when nothing happens |
 | `person` | `ref` (reference), `commit` (hash of the opening, see below) |
 | `sender` | `act` (`enrolled`, `approved`, `retired`, `linked`, `classed`, `forked`), `id` (`snd_` and 26 characters), `device_id` (UUID in lower case), `by` (actor); where the act has them: `owner` (reference), `sort` (`device`, `core`, `service`, `collector`), `keys` (list of keys in full), `statement` (base64 of a signed key statement, `aviary-key-change/v1`), `class`, `from` (with `classed`: the time from which the class counts; absent: a move that waits is taken back), `second` (actor: who confirmed a move), `previous` (id of a sender), `said` (hash), `note` (`vnt_` and 26 characters) |
@@ -60,6 +60,8 @@ An entry is canonical JSON of an object with a member `kind`. A reader that does
 | `setting` | `name`, `old`, `new`, `by` |
 | `tombstone` | For records: `device_id`, `stream`, `first`, `last` (the records that ended), `head` (hash of record `last`), `cause` (`request`, `retention`, `erasure`), `by`, `said` (hash of the reason), `note` (`vnt_` and 26 characters: the text beside the chain), `second` (who confirmed it, in the form of `by`; only where two persons were needed). The data keys of those records are destroyed, so their segments stay and open no more. After the cause `retention` the stream can go on, also when `last` was its newest record. After another cause a tombstone over the newest record closes it |
 | `tombstone` | For a note: `note` (the note that ended), `cause` (`request`, `retention`), `by`. It has no `device_id`, no `stream` and no `ref`: in a tombstone that has one of them, `note` is the reason. The object of the note is removed |
+
+**New receipt keys.** When an owner replaces the receipt keys, the next block begins a new epoch with the entry `epoch`, whose `keys` are the new ones. With the reason `changed` or `stolen` the header of that block has the signatures of both pairs: of the keys in `previous` and of the keys in `keys`. With `lost` it has those of the new pair alone. The other blocks of the epoch have the signatures of the new pair. Who holds only the newest ids trusts the keys of an earlier epoch through a block with `changed`, and not through one with `stolen` or `lost`: there a header of the earlier epoch counts only when the chain of `prev` joins it to a later block that counts.
 
 **After a restore.** When an older copy of the object store was put back, an owner can accept the loss. The next block then begins a new epoch with the entry `epoch` and the reason `restored`. Numbers above the last block that is left are used again, so a block is named by its epoch and its number together.
 
