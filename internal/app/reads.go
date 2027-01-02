@@ -9,6 +9,7 @@ import (
 	"github.com/iRavenIO/vor/internal/check"
 	"github.com/iRavenIO/vor/internal/export"
 	"github.com/iRavenIO/vor/internal/note"
+	"github.com/iRavenIO/vor/internal/persons"
 	querying "github.com/iRavenIO/vor/internal/query"
 	"github.com/iRavenIO/vor/internal/segment"
 	"github.com/iRavenIO/vor/internal/store"
@@ -52,7 +53,9 @@ func (p *program) keepReads(ctx context.Context) {
 	}
 	exports := &export.Service{Runs: reads, Index: p.indexRows(t), Chain: chain, Files: o.of(working), Sealed: o.of(sealed),
 		Rows: p.exportRows(), Commands: p.queue, Clock: clock.System{}, Tenant: p.tenant, Origin: p.baseURL,
-		KeepHours: func() int64 { return p.settings.Int("vor.export.keep_hours") }}
+		KeepHours:  func() int64 { return p.settings.Int("vor.export.keep_hours") },
+		SilentDays: func() int64 { return p.settings.Int("vor.senders.silent_days") },
+		Openings:   persons.New(persons.Options{Objects: o.of(sealed), Sealer: p.sealer, Tenant: p.tenant})}
 	reads.Exports = exports
 	p.reads.Store(reads)
 	defer p.reads.Store(nil)

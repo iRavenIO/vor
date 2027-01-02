@@ -90,6 +90,15 @@ func goodPairs(is domain.Sender) bool {
 // digest is the member "senders" of a header: the hash of the canonical list of all senders, sorted by device id. It
 // covers all that the tables hold of a sender, so that a changed row is seen before it is used.
 func (s state) digest() (record.Hash, error) {
+	line, err := record.ArrayValue(s.list()...).Canonical()
+	if err != nil {
+		return record.Hash{}, err
+	}
+	return record.HashOf(line), nil
+}
+
+// list gives every sender as the digest takes it, by device id.
+func (s state) list() []record.Value {
 	var list []record.Value
 	for _, device := range slices.Sorted(maps.Keys(s.devices)) {
 		is := s.senders[s.devices[device]]
@@ -118,11 +127,7 @@ func (s state) digest() (record.Hash, error) {
 		}
 		list = append(list, record.ObjectValue(members...))
 	}
-	line, err := record.ArrayValue(list...).Canonical()
-	if err != nil {
-		return record.Hash{}, err
-	}
-	return record.HashOf(line), nil
+	return list
 }
 
 // fold does what an entry of block n says. The one rule serves the judge of new entries and the reader of old ones, so

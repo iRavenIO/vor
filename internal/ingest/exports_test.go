@@ -95,6 +95,24 @@ func entriesOf(t *testing.T, w *world, kind string) (lines []string, blocks []in
 	return lines, blocks
 }
 
+// An evidence package is no copy of the ledger. With the openings its entry says so, and the trace says it too.
+func TestNote_AnEvidencePackage(t *testing.T) {
+	for _, known := range []bool{false, true} {
+		e := newExporting(t)
+		note := e.made(true)
+		row := e.rows.rows[note.ID]
+		row.Evidence = &domain.EvidenceAsked{From: 1, To: 2, Identities: known}
+		e.rows.rows[note.ID] = row
+		require.NoError(t, e.x.Note(t.Context(), note))
+		lines, _ := e.entries()
+		require.Len(t, lines, 1)
+		require.Equal(t, known, strings.Contains(lines[0], `"identities":true`))
+		read, _ := entriesOf(t, e.w, ledger.KindAccess)
+		require.Contains(t, read[0], `"what":"export"`)
+		require.Equal(t, known, len(read) == 2 && strings.Contains(read[1], `"what":"identity"`))
+	}
+}
+
 func TestNote_OneEntryForAnExport(t *testing.T) {
 	e := newExporting(t)
 	note := e.made(false)

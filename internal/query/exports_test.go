@@ -14,15 +14,22 @@ import (
 
 func init() {
 	errs.Register("export_not_ready", 409, "The files of the export are not ready yet.")
+	errs.Register("export_not_found", 404, "There is no such export.")
 }
 
 // carried is the export service, in memory.
 type carried struct {
-	asked []string
-	by    []credential.Caller
-	one   domain.Export
-	files []ExportFile
-	err   error
+	asked    []string
+	by       []credential.Caller
+	one      domain.Export
+	files    []ExportFile
+	evidence []domain.EvidenceAsked
+	err      error
+}
+
+func (c *carried) AskEvidence(_ context.Context, _ credential.Caller, asked domain.EvidenceAsked) (domain.Export, error) {
+	c.evidence = append(c.evidence, asked)
+	return domain.Export{ID: "vxp_0000000000000000000000000e", State: domain.ExportPending, Evidence: &asked}, nil
 }
 
 func (c *carried) Ask(_ context.Context, by credential.Caller, sender, stream string, whole bool) (domain.Export, error) {

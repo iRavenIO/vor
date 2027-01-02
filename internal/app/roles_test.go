@@ -15,6 +15,8 @@ func TestRoles(t *testing.T) {
 		"vor.senders.read":    {true, true, true, true, true},
 		"vor.records.read":    {true, true, true, true, true},
 		"vor.ledger.read":     {true, true, true, true, true},
+		"vor.evidence.read":   {true, true, true, false, true},
+		"vor.identity.read":   {true, true, false, false, false},
 		"vor.senders.write":   {true, true, false, false},
 		"vor.content.read":    {true, true, false, false},
 		"vor.export":          {true, true, false, false},

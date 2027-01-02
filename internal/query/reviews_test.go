@@ -45,7 +45,7 @@ func TestUncovered(t *testing.T) {
 		"one next to one":  {[][2]int64{{10, 15}, {15, 20}}, nil},
 		"one that is late": {[][2]int64{{25, 30}}, [][2]int64{{10, 20}}},
 	} {
-		require.Equal(t, of.want, uncovered(of.covered, 10, 20), name)
+		require.Equal(t, of.want, domain.Uncovered(of.covered, 10, 20), name)
 	}
 }
 

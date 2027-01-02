@@ -314,7 +314,7 @@ Nobody reads what a record says without an entry in the ledger. `vor query` send
 
 An auditor is somebody from outside who reads for a time. The owner gives the role in Heimdall, with an end.
 
-- An auditor uses every route that a reader uses, and records [reviews](#reviews). Everything else answers `403`: every other act, every export, and sending a log.
+- An auditor uses every route that a reader uses, asks for the [evidence](#the-evidence-for-a-period) of a period, and records [reviews](#reviews). Everything else answers `403`: every other act, every export, and sending a log.
 - The first request of a session writes an entry `access` with `what` `session`, and it is answered only after the entry is in the ledger. The cache remembers which sessions have theirs, so a cache that lost its state gives one entry more. Without the cache an auditor gets `503 trace_unavailable`.
 - Every entry of what an auditor reads has `as` `auditor`. Everybody else has `member`.
 - What records say is closed to an auditor, until the owner grants `vor.content.read` to this one in Heimdall.
@@ -355,6 +355,23 @@ A copy of the ledger is one file `ledger.tar`: every block up to the newest unde
 - The states are `pending`, `made` (the files are there, the entry is not), `ready`, `failed` and `removed`. An export fails when something stored does not open, when a store is away, or when the entry does not come within 30 minutes. Its files are removed then. Ask again.
 - Who asked is kept in no table. It is in the command only, and the ledger and the row of the export hold the reference.
 - One export takes at most 200,000 records. A longer run is `413 export_too_large`.
+
+## The evidence for a period
+
+On the day of an audit somebody asks what was logged, whether logging was ever off, how long records are kept, who read them and who reviewed them. The answers are in the ledger. An evidence package gathers them for a period.
+
+| Route | Permission | Does |
+|---|---|---|
+| `POST /vor/v1/evidence` | `vor.evidence.read` | Asks for a package with `{"from","to","samples":[{"sender","stream"}],"identities":false}`. Answers `202` with an id |
+| `GET /vor/v1/evidence/{id}` | the same as for asking | The package. It is made, entered and removed like an [export](#taking-a-run-out) |
+
+- The owner, an admin, a developer and an auditor have the permission. `samples` also needs `vor.content.read`, and `identities` also `vor.identity.read`.
+- A package is two files. `evidence.tar` has the lists, the signed blocks under `ledger/`, and a `README.txt` that says what each file shows and what the package cannot show. `manifest.json` names each file in it with its SHA-384, and has the newest signed header. The entry `export` in the ledger has the SHA-384 of the manifest.
+- A line of a list is an entry, with the number of its block and its hash. A line with `"computed": true` is no entry: Vör computed it, for example a silence or a stretch that no review covers, and it names the blocks for that. Every block that a line names is in the package.
+- `opening.jsonl` says what stood when the period began. Its classes and holds hash to the `state` of a signed entry, and its senders to the member `senders` of a signed header. [docs/format.md](docs/format.md) says how.
+- At most 20 samples go into a package, and together they have at most 200,000 records. Of a deleted stream there is only what the ledger says of it.
+- Vör goes over the whole ledger for each package, from the first block on.
+- No program checks a whole package yet. `vor-verify run` checks each sample in it.
 
 ## Deleting a stream
 

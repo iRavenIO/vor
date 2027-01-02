@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"encoding/base64"
+	"maps"
 	"regexp"
 	"slices"
 
@@ -286,7 +287,9 @@ var kinds = map[string]object{
 		"device_id":   {form: device{}, optional: true},
 		"stream":      {form: stream{}, optional: true},
 		"file_sha384": {form: hashed{}},
-		"by":          {form: actor},
+		// The files say who the references in them are.
+		"identities": {form: flag{}, optional: true},
+		"by":         {form: actor},
 	},
 	// Somebody read: what the records from to to say, or with verify what a check of a run in place found. Or somebody took
 	// a run out, or with copy the whole ledger. The names of the one who read lie beside the chain, as for every act.
@@ -428,6 +431,9 @@ const (
 	AlertRaised  = "raised"
 	AlertCleared = "cleared"
 )
+
+// Kinds gives every kind of entry that this version writes.
+func Kinds() []string { return slices.Sorted(maps.Keys(kinds)) }
 
 // reserved are the kinds that have a meaning in the form and that this version does not write yet.
 var reserved = []string{"copy", "witness", "tree", "renewal", "repaired"}
