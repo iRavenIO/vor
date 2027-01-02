@@ -77,6 +77,8 @@ type Service struct {
 	Notes    *note.Notes
 	// Kept finds the notes again and removes them.
 	Kept *NoteKeeper
+	// Reviews keep the list of the reviews.
+	Reviews *ReviewKeeper
 	// Silence tells of the senders that send nothing.
 	Silence *Silence
 	// Renewer replaces the receipt keys.

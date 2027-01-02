@@ -48,6 +48,7 @@ func Register(rt *authz.Router, service func() *Service) {
 	rt.Handle("GET /vor/v1/notes/{id}", with(oneNote), content)
 	rt.Handle("GET /vor/v1/retention", with(listClasses), chain)
 	rt.Handle("GET /vor/v1/access", with(listAccesses), chain)
+	rt.Handle("GET /vor/v1/reviews", with(listReviews), chain)
 	rt.Handle("GET /vor/v1/holds", with(listHolds), chain)
 	rt.Handle("GET /vor/v1/ledger/head", with(ledgerHead), chain)
 	rt.Handle("GET /vor/v1/ledger/blocks", with(listBlocks), chain)

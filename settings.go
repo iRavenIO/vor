@@ -55,6 +55,8 @@ func Settings() *settings.Set {
 		{Name: "vor.time.tsa_certs", Type: "list", Default: []string{}, MaxItems: 8, WriteRole: "owner"},
 		number("vor.time.stamp_minutes", 60, 5, 1440),
 		number("vor.export.keep_hours", 24, 1, 168),
+		// After how many days without a review of everything somebody is told. 0: never.
+		number("vor.review.every_days", 0, 0, 365),
 		// The bucket of what is written once. Empty is the bucket of the installation. Another bucket is another ledger, so
 		// this is the owner's.
 		{Name: "vor.store.sealed_bucket", Type: "text", Default: "", WriteRole: "owner"},

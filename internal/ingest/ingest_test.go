@@ -357,9 +357,12 @@ type world struct {
 	refs  *sync.Map
 	auto  bool
 	// ended are the rows of the tombstones, and taken the exports.
-	ended    *ended
-	ruled    *ruledRows
-	noteRows *notedRows
+	ended      *ended
+	ruled      *ruledRows
+	noteRows   *notedRows
+	reviewRows *reviewedRows
+	// reviewDays is the setting vor.review.every_days.
+	reviewDays int64
 	// keepNotes is how many days a note is kept.
 	keepNotes int64
 	taken     *taken
@@ -375,7 +378,7 @@ func newWorld(t *testing.T) *world {
 	return &world{t: t, clock: c, ring: apitest.NewRing(t, signers(t, 1), 21), cache: testkit.Cache(c), store: &memory{objects: map[string][]byte{}},
 		db:   &tables{rows: map[string]domain.Sender{}, labels: map[string]string{}, heard: map[string]int64{}},
 		told: &told{on: map[string]map[string]any{}, raised: map[string]int{}, events: map[string][]string{}}, refs: &sync.Map{},
-		ended: &ended{}, ruled: &ruledRows{}, noteRows: &notedRows{}, taken: &taken{}, waits: &waits{}}
+		ended: &ended{}, ruled: &ruledRows{}, noteRows: &notedRows{}, reviewRows: &reviewedRows{}, taken: &taken{}, waits: &waits{}}
 }
 
 type copyOf struct {
@@ -398,12 +401,14 @@ func (w *world) copy() *copyOf {
 	rules := NewRules(RulesOptions{Rows: w.ruled, Chain: w.reader(), Alerts: w.told, Events: w.told, Clock: w.clock, Moved: reg.Moved})
 	notes := &NoteKeeper{Rows: w.noteRows, Chain: w.reader(), Files: w.store, Clock: w.clock, Ready: rules.Ready,
 		KeepDays: func() int64 { return w.keepNotes }, CopyDays: func() int64 { return 35 }}
+	reviews := &ReviewKeeper{Rows: w.reviewRows, Chain: w.reader(), Alerts: w.told, Clock: w.clock, EveryDays: func() int64 { return w.reviewDays }}
 	seen := func(ctx context.Context, b *ledger.Block) error {
 		if err := reg.Seen(ctx, b); err != nil {
 			return err
 		}
 		rules.Seen(b)
 		notes.Seen(b)
+		reviews.Seen(b)
 		deletions.Seen(b)
 		return nil
 	}
@@ -431,7 +436,7 @@ func (w *world) copy() *copyOf {
 	w.store.now = w.clock.Now
 	mib := func(n int64) func() int64 { return func() int64 { return n << 20 } }
 	out := &copyOf{people: p, stop: stop, Service: &Service{Registry: reg, Ledger: l, People: p, Labels: w.db,
-		Segments: segments, Deletions: deletions, Rules: rules, Kept: notes,
+		Segments: segments, Deletions: deletions, Rules: rules, Kept: notes, Reviews: reviews,
 		Chain: l, Alerts: w.told, MaxBatch: mib(8), MaxWaiting: mib(256), MaxWaitingSender: mib(1024),
 		Notes: &note.Notes{Objects: w.store, Sealer: noSeal{}, Clock: w.clock, Tenant: "tnt_one"}, Cache: w.cache, Clock: w.clock, Origin: origin,
 		Asking:      &Asking{Rows: w.waits, Sealer: noSeal{}, Tenant: "tnt_one", Two: func() bool { return w.two }},

@@ -15,7 +15,9 @@ func init() {
 // rolePermissions says what each role may do.
 func rolePermissions() map[string][]string {
 	reader := []string{"vor.senders.read", "vor.records.read", "vor.ledger.read"}
-	admin := append(slices.Clone(reader), "vor.senders.write", "vor.content.read", "vor.export", "vor.records.confirm", "vor.holds.write")
+	admin := append(slices.Clone(reader), "vor.senders.write", "vor.content.read", "vor.export", "vor.records.confirm", "vor.holds.write", "vor.reviews.write")
 	owner := append(slices.Clone(admin), "vor.records.delete", "vor.ledger.restore", "vor.ledger.keys", "vor.retention.write")
-	return map[string][]string{"reader": reader, "developer": reader, "admin": admin, "owner": owner}
+	// What else an auditor may do comes with the rules of that role.
+	auditor := []string{"vor.reviews.write"}
+	return map[string][]string{"auditor": auditor, "reader": reader, "developer": reader, "admin": admin, "owner": owner}
 }

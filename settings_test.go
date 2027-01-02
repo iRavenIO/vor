@@ -34,6 +34,7 @@ func TestSettings_AWrongValueIsRefused(t *testing.T) {
 		"vor.time.max_offset_ms":           {10, 60000, 1000},
 		"vor.export.keep_hours":            {1, 168, 24},
 		"vor.time.stamp_minutes":           {5, 1440, 60},
+		"vor.review.every_days":            {0, 365, 0},
 	}
 	for name, n := range numbers {
 		d, ok := all[name]

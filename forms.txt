@@ -13,6 +13,7 @@ entry.idle 1
 entry.person 1
 entry.release 1
 entry.retention 1
+entry.review 1
 entry.segment 1
 entry.sender 1
 entry.setting 1
