@@ -56,7 +56,7 @@ An entry is canonical JSON of an object with a member `kind`. A reader that does
 | `fork` | `device_id`, `stream`, `seq`, `held` and `seen` (the hash that is kept, and the one that the sender showed under a seal), `object` |
 | `clock` | `state`, `sources` (list of `{"name","offset_us"}`) |
 | `timestamp` | `epoch`, `n`, `hash` (of the header of block n), `form` (`rfc3161`), `token` (base64), `tsa` (digest of the certificate) |
-| `access` | `id` (`vac_` and 26 characters), `what` (`content`, `export`, `identity`, `copy`, `verify` or `session`), `by`, `as` (`member` or `auditor`); for a read of a stream also `device_id` and `stream`, and for a read of content the records `from` and `to` |
+| `access` | `id` (`vac_` and 26 characters), `what` (`content`, `export`, `identity`, `copy`, `verify`, or `session` for the first request of a session of an auditor), `by`, `as` (`member` or `auditor`); for a read of a stream also `device_id` and `stream`, and for a read of content the records `from` and `to` |
 | `export` | `id` (`vxp_` and 26 characters), `file_sha384`, `by`; for a run also `device_id` and `stream` |
 | `setting` | `name`, `old`, `new`, `by` |
 | `tombstone` | For records: `device_id`, `stream`, `first`, `last` (the records that ended), `head` (hash of record `last`), `cause` (`request`, `retention`, `erasure`), `by`, `said` (hash of the reason), `note` (`vnt_` and 26 characters: the text beside the chain), `second` (who confirmed it, in the form of `by`; only where two persons were needed). The data keys of those records are destroyed, so their segments stay and open no more. After the cause `retention` the stream can go on, also when `last` was its newest record. After another cause a tombstone over the newest record closes it |

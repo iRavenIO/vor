@@ -64,9 +64,9 @@ func (x *Reads) Note(ctx context.Context, note domain.AccessNote) error {
 		return nil
 	}
 	by := callerOf(credential.Caller{Kind: note.By.Kind, User: note.By.User, Key: note.By.Key})
+	as, ok := readAs(note.By)
 	switch {
-	case note.V != domain.NoteForm || !ids.Valid(note.ID, "vac") || !slices.Contains([]string{domain.AccessContent, domain.AccessVerify}, note.What) ||
-		note.Device == "" || note.Stream == "":
+	case note.V != domain.NoteForm || !ids.Valid(note.ID, "vac") || !ok || !whole(note, as):
 		return drop("form")
 	case by.owner.ID == "":
 		return drop("nobody")
@@ -96,13 +96,35 @@ func (x *Reads) Note(ctx context.Context, note domain.AccessNote) error {
 		return err
 	}
 	_, err = x.People.Append(ctx, by.people(), func(refs []string) ([]record.Value, error) {
-		return []record.Value{accessEntry(note, by.by(refs))}, nil
+		return []record.Value{accessEntry(note, by.by(refs), as)}, nil
 	})
 	return err
 }
 
+// whole says whether a command names all that its entry needs. A session is of an auditor, and is no read of a stream.
+func whole(note domain.AccessNote, as string) bool {
+	switch note.What {
+	case domain.AccessContent, domain.AccessVerify:
+		return note.Device != "" && note.Stream != ""
+	case domain.AccessSession:
+		return as == domain.AsAuditor && note.Device == "" && note.Stream == "" && note.From == 0 && note.To == 0
+	}
+	return false
+}
+
+// readAs gives in what role somebody read, and false for a word that is no such role.
+func readAs(by domain.ExportBy) (string, bool) {
+	switch by.As {
+	case "", domain.AsMember:
+		return domain.AsMember, true
+	case domain.AsAuditor:
+		return domain.AsAuditor, true
+	}
+	return "", false
+}
+
 // accessEntry is the entry of a read.
-func accessEntry(note domain.AccessNote, by record.Value) record.Value {
+func accessEntry(note domain.AccessNote, by record.Value, as string) record.Value {
 	members := []record.Member{text("kind", ledger.KindAccess), text("id", note.ID), text("what", note.What)}
 	if note.Device != "" {
 		members = append(members, text("device_id", note.Device), text("stream", note.Stream))
@@ -110,5 +132,5 @@ func accessEntry(note domain.AccessNote, by record.Value) record.Value {
 	if note.From > 0 {
 		members = append(members, record.Field("from", record.WholeValue(note.From)), record.Field("to", record.WholeValue(note.To)))
 	}
-	return record.ObjectValue(append(members, record.Field("by", by), text("as", domain.AsMember))...)
+	return record.ObjectValue(append(members, record.Field("by", by), text("as", as))...)
 }

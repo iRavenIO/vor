@@ -32,6 +32,8 @@ func init() {
 	authz.RegisterRole("reader", "vor.senders.read", "vor.records.read", "vor.ledger.read")
 	authz.RegisterRole("admin", "vor.senders.read", "vor.records.read", "vor.ledger.read", "vor.content.read", "vor.export")
 	authz.RegisterRole("carrier", "vor.export")
+	authz.RegisterRole("auditor", "vor.senders.read", "vor.records.read", "vor.ledger.read")
+	authz.RegisterGrant("auditor", "vor.content.read")
 }
 
 var errAway = errors.New("the store does not answer")
@@ -290,7 +292,7 @@ func newWorld(t *testing.T) *world {
 	issuer := testkit.NewIssuer(t, cache, clock)
 	w := &world{t: t, h: &held{records: map[string][]domain.Held{}, stretches: map[string][]domain.Stretch{}, segments: map[string]segment.Content{}}}
 	service := &Service{Senders: w.h, Index: w.h, Segments: w.h, Chain: w.h, Marks: w.h, Deletions: w.h, Holds: w.h, Classes: w.h, Clock: clock,
-		Accesses: w.h, Reviews: reviewed{w.h}, Commands: w.h, TraceWithin: 100 * time.Millisecond}
+		Accesses: w.h, Reviews: reviewed{w.h}, Commands: w.h, Sessions: cache, TraceWithin: 100 * time.Millisecond}
 	w.service = service
 	rt := authz.NewRouter(authz.Deps{Limits: httpx.Limits{Product: "vor", Cache: cache, Clock: clock, Proxies: 1}, BaseURL: issuer.Base,
 		InstallState: func(context.Context) (string, error) { return "installed", nil }, Verifier: issuer.Verifier()})

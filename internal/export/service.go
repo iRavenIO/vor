@@ -147,7 +147,7 @@ func (s *Service) Ask(ctx context.Context, by credential.Caller, sender, stream 
 		return e, away(ctx, "database", err)
 	}
 	e.Asked = s.Clock.Now().UnixMilli()
-	note := domain.ExportNote{V: domain.NoteForm, ID: e.ID, Device: e.Device, Stream: e.Stream, By: domain.ExportBy{Kind: by.Kind, User: by.User, Key: by.Key}}
+	note := domain.ExportNote{V: domain.NoteForm, ID: e.ID, Device: e.Device, Stream: e.Stream, By: domain.ExportBy{Kind: by.Kind, User: by.User, Key: by.Key, As: domain.As(by.Role)}}
 	actor := queue.Actor{Kind: by.Kind, ID: by.User}
 	if by.Kind == credential.Key {
 		actor.ID = by.Key

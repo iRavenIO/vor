@@ -39,14 +39,24 @@ func Register(rt *authz.Router, service func() *Service) {
 			return fault(r.Context(), h(s, w, r))
 		}
 	}
+	// Every signed-in user may send, except an auditor: they write nothing but a review.
+	sending := func(h func(s *Service, w http.ResponseWriter, r *http.Request) error) httpx.HandlerFunc {
+		next := with(h)
+		return func(w http.ResponseWriter, r *http.Request) error {
+			if credential.From(r.Context()).Role == domain.RoleAuditor {
+				return errs.New("forbidden")
+			}
+			return next(w, r)
+		}
+	}
 	send := authz.Rule{Permission: "vor.send", AllowUser: true, UserScope: "vor.send"}
 	act := authz.Rule{Permission: "vor.senders.write"}
-	rt.Handle("POST /vor/v1/ingest/challenges", with(challenge), send)
-	rt.Handle("POST /vor/v1/ingest/senders", with(enrol), send)
-	rt.Handle("GET /vor/v1/ingest/senders/{device_id}", with(own), send)
-	rt.Handle("POST /vor/v1/ingest/senders/{device_id}/keys", with(changeKeys), send)
-	rt.Handle("POST /vor/v1/ingest/senders/{device_id}/heads", with(showHeads), send)
-	rt.Handle("POST /vor/v1/ingest/batches", with(takeBatch), send)
+	rt.Handle("POST /vor/v1/ingest/challenges", sending(challenge), send)
+	rt.Handle("POST /vor/v1/ingest/senders", sending(enrol), send)
+	rt.Handle("GET /vor/v1/ingest/senders/{device_id}", sending(own), send)
+	rt.Handle("POST /vor/v1/ingest/senders/{device_id}/keys", sending(changeKeys), send)
+	rt.Handle("POST /vor/v1/ingest/senders/{device_id}/heads", sending(showHeads), send)
+	rt.Handle("POST /vor/v1/ingest/batches", sending(takeBatch), send)
 	rt.Handle("POST /vor/v1/acts/senders/{id}/approve", with(approve), act, httpx.Idempotent())
 	rt.Handle("POST /vor/v1/acts/senders/{id}/retire", with(retire), act, httpx.Idempotent())
 	rt.Handle("POST /vor/v1/acts/notes/{id}/remove", with(removeNote), authz.Rule{Permission: "vor.records.delete"}, httpx.Idempotent())

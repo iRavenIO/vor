@@ -93,7 +93,9 @@ type Service struct {
 	Commands Commands
 	// TraceWithin is how long a read waits for its entry, and 0 for the time that the README names.
 	TraceWithin time.Duration
-	Clock       clock.Clock
+	// Sessions remembers which sessions of auditors the ledger has. Without it no auditor is served.
+	Sessions Sessions
+	Clock    clock.Clock
 }
 
 // Notes are the rows of the notes. *store.Notes is one.
