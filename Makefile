@@ -1,4 +1,4 @@
-.PHONY: build check test itest proof openapi
+.PHONY: build check test itest proof measure openapi
 
 VERSION ?= 0.0.0
 
@@ -10,9 +10,9 @@ build:
 check:
 	@out="$$(gofmt -l .)"; if [ -n "$$out" ]; then echo "not formatted:"; echo "$$out"; exit 1; fi
 	go vet ./...
-	go vet -tags=integration,proof ./...
+	go vet -tags=integration,proof,measure ./...
 	staticcheck ./...
-	staticcheck -tags=integration,proof ./...
+	staticcheck -tags=integration,proof,measure ./...
 
 test:
 	go test ./...
@@ -23,6 +23,10 @@ itest:
 # The whole way of a log with the real programs, against the development stack.
 proof:
 	scripts/proof.sh
+
+# What a signature, a batch and 100,000 records cost, into docs/measurements.md. It is run by hand.
+measure:
+	scripts/measure/measure.sh
 
 openapi:
 	go test -run OpenAPI ./...
