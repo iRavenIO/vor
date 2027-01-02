@@ -209,8 +209,6 @@ func (a *acts) see(b Block, e Entry) *Found {
 		if commit, ok := record.ParseHash(e.text("commit")); ok {
 			a.commits[e.text("ref")] = append(a.commits[e.text("ref")], commit)
 		}
-	case "timestamp":
-		a.stamped = append(a.stamped, b.N)
 	case kindSegment:
 		class := e.text("class")
 		if class == "" {

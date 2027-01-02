@@ -1,6 +1,7 @@
 package verify
 
 import (
+	"crypto/x509"
 	"encoding/base64"
 	"fmt"
 	"slices"
@@ -126,6 +127,7 @@ type chain struct {
 	whole   bool
 	unknown map[string]int
 	acts    *acts
+	stamps  stamps
 	// named tells which tombstones and forks the answer names.
 	named func(Entry) bool
 }
@@ -233,7 +235,7 @@ func (c *chain) says(b Block) bool {
 			return false
 		}
 	}
-	return true
+	return c.stamp(b)
 }
 
 // strangers says how many entries this version does not know. They are never a fault.
@@ -254,6 +256,8 @@ type RunFiles struct {
 	SenderKeys, VorKeys []string
 	// Who are openings, or nil.
 	Who Who
+	// Authorities are certificates of time stamp authorities, which must come from somewhere else than the files too.
+	Authorities []*x509.Certificate
 }
 
 // joined gives the ids of the sender's keys: the given ones, and those that a key statement in the ledger joins to
@@ -321,7 +325,8 @@ func CheckRun(in RunFiles) (Report, error) {
 
 	// The ledger first: everything after it rests on what its entries say.
 	c := &chain{r: &r, origin: ev.Origin, tenant: ev.Tenant, unknown: map[string]int{}, acts: newActs(in.Who),
-		named: func(e Entry) bool { return e.text("device_id") == x.DeviceID && e.text("stream") == x.RunID }}
+		stamps: stamps{authorities: in.Authorities, seen: map[record.Hash]bool{}},
+		named:  func(e Entry) bool { return e.text("device_id") == x.DeviceID && e.text("stream") == x.RunID }}
 	var stretches []Stretch
 	var headers []placed
 	ended := int64(0)
@@ -385,6 +390,7 @@ func CheckRun(in RunFiles) (Report, error) {
 		return r, nil
 	}
 	r.say("%d records, sealed through record %d", r.Records, said.SealedThrough)
+	c.held(headers)
 	r.ClosedByCore = said.ClosedByCore
 	switch {
 	case len(in.SenderKeys) == 0 || len(in.VorKeys) == 0:

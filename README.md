@@ -390,8 +390,9 @@ When a dispute or an investigation begins, the records in its reach must not end
 ```
 go build -o bin/vor-verify ./cmd/vor-verify
 
-vor-verify run    <run>.jsonl <run>.vor.jsonl --sender-key <id> --sender-key <id> --vor-key <id> --vor-key <id>
-vor-verify ledger <directory of blocks> --vor-key <id> --vor-key <id>
+vor-verify run    <run>.jsonl <run>.vor.jsonl --sender-key <id> --sender-key <id> --vor-key <id> --vor-key <id> [--tsa-cert <file>]
+vor-verify ledger <directory of blocks> --vor-key <id> --vor-key <id> [--tsa-cert <file>]
+vor-verify stamp  <directory of blocks> <number of a block>
 vor-verify heads  <file with a signed header> <another> [--headers <file>]
 ```
 
@@ -421,6 +422,7 @@ What `run` checks:
 | The `segment` entries cover the records from 1 to the last without a gap or an overlap | `coverage`, `count` |
 | Each `head` of a segment is the hash of that record in the run file | `head` |
 | Headers that follow each other link by `prev`, and no time goes back | `chain` |
+| Each `timestamp` entry names a block before its own. With `--tsa-cert` its token is over the hash of that block and verifies under the given certificates | `stamp` |
 
 `ledger` checks every block of a folder and the chain from block 1. `heads` compares two signed headers: the same number must have the same hash, and two numbers must be joined by the headers between them (`--headers`, a page of `GET /vor/v1/ledger/blocks` or one header to a line). Two headers of one epoch and one number with two hashes are printed as the proof of a split. A header brings no key, so `heads` does not check signatures; `ledger` does.
 
@@ -429,7 +431,19 @@ What is said and is no fault:
 - A `fork` and a `tombstone` are named with their block and its time.
 - An entry of a kind that this version does not know is counted by kind. So is every unknown member: it is hashed like the rest.
 - **Who acted.** With `--who <file>` each opening of the file is held against the commitment of its `person` entry, and the answer names the person. Without the file, or when an opening does not match, the answer says `actor not opened`. An opening is never believed without its commitment.
-- **The floor of a class.** `ledger` reads the `retention` entries. A `tombstone` whose block is earlier than the block of a segment that it ends, plus the `min_days` of that segment's class at that time, is the fault `retention`. So is an entry that lowers `min_days` of a class or turns its ground from `law` or `claims` to `policy`, and one that withdraws a change that counts already. An erasure in a class whose ground is `policy` is reported and is no fault. The answer says what this rests on: the times are the installation's own clock unless a `timestamp` entry lies between the two blocks.
+- **The floor of a class.** `ledger` reads the `retention` entries. A `tombstone` whose block is earlier than the block of a segment that it ends, plus the `min_days` of that segment's class at that time, is the fault `retention`. So is an entry that lowers `min_days` of a class or turns its ground from `law` or `claims` to `policy`, and one that withdraws a change that counts already. An erasure in a class whose ground is `policy` is reported and is no fault. The answer says what this rests on: the times are the installation's own clock unless a time stamp that verified lies between the two blocks.
+
+**Times from an authority outside.** `--tsa-cert <file>` gives certificates (PEM) of a time stamp authority, and can be given more than once. Take them from the authority and not from the operator. Without one no time of an authority is claimed, and the answer says `time: by the installation's own clock`. With one:
+
+- `run` says `held after <time> and before <time>, by "<authority>"`. The first is the newest time stamp in a block before the first receipt of the run. The second is the first one over the block of the last receipt, or over a later block. So every receipt of the run was made between the two.
+- A time stamp counts for this only where the headers shown join it to the receipts without a gap. Across a gap only the signatures of Vör would give the order, and those are what a time stamp makes it unnecessary to trust. The export of a run does not show the stamps and the headers between yet (iRavenIO/vor#101).
+- `ledger` says up to which block the newest time stamp proves that the blocks were there.
+
+`stamp` writes the first time stamp over a block as `<number>.tst`, and the hash that it is over as `<number>.sha384`, into the current directory. It checks nothing and overwrites nothing. OpenSSL then checks the two without Vör:
+
+```
+openssl ts -verify -digest "$(cat 000000004211.sha384)" -in 000000004211.tst -token_in -CAfile root.pem
+```
 
 What it does not do yet, and which issue it waits for: a run whose first records ended (a `tombstone` from record 1) gets the fault `ended`, because the code of the log cannot check a run that does not begin at record 1 (iRavenIO/aviary#70). The evidence of a run does not show `person` entries, so `run --who` names an actor only when the evidence shows the entry. Both are iRavenIO/vor#88.
 

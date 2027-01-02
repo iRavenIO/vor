@@ -5,6 +5,8 @@
 package main
 
 import (
+	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -12,19 +14,26 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
+	"github.com/iRavenIO/vor/internal/stamp"
 	"github.com/iRavenIO/vor/internal/verify"
 )
 
 const usage = `vor-verify checks the files of Vör without Odin and without a network.
 
-  vor-verify run    <run>.jsonl <run>.vor.jsonl --sender-key <id> ... --vor-key <id> ... [--who <file>]
-  vor-verify ledger <directory of blocks> --vor-key <id> ... [--who <file>]
+  vor-verify run    <run>.jsonl <run>.vor.jsonl --sender-key <id> ... --vor-key <id> ... [--who <file>] [--tsa-cert <file>] ...
+  vor-verify ledger <directory of blocks> --vor-key <id> ... [--who <file>] [--tsa-cert <file>] ...
+  vor-verify stamp  <directory of blocks> <number of a block>
   vor-verify heads  <file with a signed header> <another> [--headers <file>]
 
 The ids of the keys must come from somewhere else than the files. Without them the answer says only that the files
 fit together. The last line of the answer is the verdict.
+
+--tsa-cert names a file with certificates (PEM) of an authority for time stamps. Without it no time of an authority is
+claimed. The certificates, too, must come from somewhere else than the files. stamp writes the time stamp over a block
+and the hash that it is over into the current directory, so that another program can check them.
 
 Exit codes: 0 proven, 1 not proven, 2 a file cannot be read, 3 a restore gave the block up, or the records are proven
 and their time of receipt needs the full ledger.
@@ -68,6 +77,22 @@ func parse(args []string, allowed ...string) (options, error) {
 		o.values[name] = append(o.values[name], value)
 	}
 	return o, nil
+}
+
+// authorities reads the certificates of the files that were named.
+func (o options) authorities() (out []*x509.Certificate, err error) {
+	for _, path := range o.values["tsa-cert"] {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		certs, err := stamp.Certificates(string(data))
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		out = append(out, certs...)
+	}
+	return out, nil
 }
 
 // one gives the only value of an option, or "".
@@ -130,7 +155,7 @@ func check(args []string) (verify.Report, error) {
 	}
 	switch args[0] {
 	case "run":
-		o, err := parse(args[1:], "sender-key", "vor-key", "who")
+		o, err := parse(args[1:], "sender-key", "vor-key", "who", "tsa-cert")
 		if err != nil || len(o.files) != 2 {
 			return verify.Report{}, errors.Join(errUsage, err)
 		}
@@ -144,9 +169,12 @@ func check(args []string) (verify.Report, error) {
 		if in.Who, err = o.who(); err != nil {
 			return verify.Report{}, err
 		}
+		if in.Authorities, err = o.authorities(); err != nil {
+			return verify.Report{}, err
+		}
 		return verify.CheckRun(in)
 	case "ledger":
-		o, err := parse(args[1:], "vor-key", "who")
+		o, err := parse(args[1:], "vor-key", "who", "tsa-cert")
 		if err != nil || len(o.files) != 1 {
 			return verify.Report{}, errors.Join(errUsage, err)
 		}
@@ -158,7 +186,11 @@ func check(args []string) (verify.Report, error) {
 		if err != nil {
 			return verify.Report{}, err
 		}
-		return verify.CheckLedger(blocks, o.values["vor-key"], who)
+		authorities, err := o.authorities()
+		if err != nil {
+			return verify.Report{}, err
+		}
+		return verify.CheckLedger(blocks, o.values["vor-key"], who, authorities...)
 	case "heads":
 		o, err := parse(args[1:], "headers")
 		if err != nil || len(o.files) != 2 {
@@ -187,13 +219,58 @@ func check(args []string) (verify.Report, error) {
 	return verify.Report{}, errUsage
 }
 
+// stampOf writes the time stamp over a block of a copy, and the hash that it is over, into the current directory.
+func stampOf(args []string, out io.Writer) error {
+	o, err := parse(args)
+	if err != nil || len(o.files) != 2 {
+		return errors.Join(errUsage, err)
+	}
+	n, err := strconv.ParseInt(o.files[1], 10, 64)
+	if err != nil || n < 1 {
+		return errors.Join(errUsage, fmt.Errorf("%q is no number of a block", o.files[1]))
+	}
+	blocks, err := blocksOf(o.files[0])
+	if err != nil {
+		return err
+	}
+	token, over, err := verify.Stamp(blocks, n)
+	if err != nil {
+		return err
+	}
+	name := fmt.Sprintf("%012d", n)
+	for _, file := range []struct {
+		name string
+		data []byte
+	}{{name + ".tst", token}, {name + ".sha384", []byte(hex.EncodeToString(over[:]) + "\n")}} {
+		// A file that is there already is not written over.
+		f, err := os.OpenFile(file.name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err != nil {
+			return err
+		}
+		_, err = f.Write(file.data)
+		if err := errors.Join(err, f.Close()); err != nil {
+			return err
+		}
+		fmt.Fprintln(out, file.name)
+	}
+	fmt.Fprintln(out, "written, not checked")
+	return nil
+}
+
 // run is the program: it writes the answer and gives the exit code.
 func run(args []string, out, errs io.Writer) int {
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "help" || args[0] == "--version") {
 		fmt.Fprint(out, usage)
 		return 0
 	}
-	report, err := check(args)
+	var report verify.Report
+	var err error
+	writes := len(args) > 0 && args[0] == "stamp"
+	if writes {
+		err = stampOf(args[1:], out)
+	} else {
+		report, err = check(args)
+	}
 	if errors.Is(err, errUsage) {
 		if rest := strings.TrimPrefix(err.Error(), "usage"); strings.TrimSpace(rest) != "" {
 			fmt.Fprintln(errs, "vor-verify:", strings.TrimSpace(rest))
@@ -204,6 +281,9 @@ func run(args []string, out, errs io.Writer) int {
 	if err != nil {
 		fmt.Fprintln(errs, "vor-verify:", err)
 		return unreadable
+	}
+	if writes {
+		return 0
 	}
 	for _, line := range report.Said {
 		fmt.Fprintln(out, line)

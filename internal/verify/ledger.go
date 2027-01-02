@@ -2,14 +2,18 @@ package verify
 
 import (
 	"bytes"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"slices"
+
+	"github.com/iRavenIO/aviary/go/record"
 )
 
 // CheckLedger checks a copy of the ledger: every block, and the chain from the first. blocks gives the objects of the
-// blocks in the order of their numbers. The ids of Vör's keys must come from somewhere else than the copy.
-func CheckLedger(blocks [][]byte, ids []string, who Who) (Report, error) {
+// blocks in the order of their numbers. The ids of Vör's keys and the certificates
+// of time stamp authorities must come from somewhere else than the copy.
+func CheckLedger(blocks [][]byte, ids []string, who Who, authorities ...*x509.Certificate) (Report, error) {
 	var r Report
 	if len(blocks) == 0 {
 		return r, formless("there is no block")
@@ -31,7 +35,8 @@ func CheckLedger(blocks [][]byte, ids []string, who Who) (Report, error) {
 	all := newActs(who)
 	all.whole = true
 	c := &chain{r: &r, origin: read[0].Origin, tenant: read[0].Tenant, whole: true, unknown: map[string]int{}, acts: all,
-		named: func(Entry) bool { return true }}
+		stamps: stamps{authorities: authorities, seen: map[record.Hash]bool{}},
+		named:  func(Entry) bool { return true }}
 	entries, count := 0, 0
 	var headers []placed
 	for i := 0; i < len(read); i++ {
@@ -70,6 +75,7 @@ func CheckLedger(blocks [][]byte, ids []string, who Who) (Report, error) {
 	r.say("ledger of %s, tenant %s", c.origin, c.tenant)
 	r.say("%d blocks with %d entries, the newest is block %d of %s", count, entries, c.last.N, when(c.last.At))
 	c.strangers()
+	c.stampsHeld()
 	c.acts.rests(&r)
 	r.Records = int64(count)
 	if len(ids) == 0 {
