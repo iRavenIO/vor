@@ -186,12 +186,17 @@ func TestFork_AnotherHistory(t *testing.T) {
 		require.False(t, bytes.Contains(sealed, line), "the evidence is sealed")
 	}
 	require.True(t, s.alerts.stands("vor.sender.forked"))
-	select {
-	case m := <-events:
-		require.Equal(t, "vor.sender.forked", m.Type)
-	case <-time.After(30 * time.Second):
-		t.Fatal("no event says that the sender forked")
+	// The events of the sender come in the order of its acts. That it forked is the last of them, and comes once.
+	var told []string
+	for late := time.After(30 * time.Second); len(told) == 0 || told[len(told)-1] != "vor.sender.forked"; {
+		select {
+		case m := <-events:
+			told = append(told, m.Type)
+		case <-late:
+			t.Fatalf("no event says that the sender forked: %v", told)
+		}
 	}
+	require.Equal(t, 1, strings.Count(strings.Join(told, " "), "vor.sender.forked"))
 
 	// The first history is as it was, and the stream takes nothing more from either.
 	require.Equal(t, before, s.entriesOf(t, ledger.KindSegment, run))
