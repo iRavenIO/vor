@@ -152,7 +152,10 @@ func TestFollow_DoesNotReadTheSameDoubtAgain(t *testing.T) {
 	w.clock.Add(time.Minute)
 	require.Equal(t, first, reads(), "a minute later they are")
 	w.begin(t, restoring{n: 13, prev: l.hash, skipped: skipped})
-	require.NoError(t, l.Follow(t.Context()))
+	require.ErrorIs(t, l.Follow(t.Context()), ErrBehind, "it begins again")
+	<-l.done
+	require.True(t, l.Restarted())
+	require.NoError(t, run(t, New(w.two())).Follow(t.Context()))
 }
 
 // An epoch has an entry that begins it, and begins once.

@@ -453,8 +453,9 @@ type About interface {
 // enrolment on is read.
 func (s *Service) history(ctx context.Context, is domain.Sender, stream string) (history, error) {
 	begin := history{device: is.DeviceID, stream: stream, owner: is.Owner}
+	// The judge of a tombstone asks where the stream ends, so this copy must know it, with an index or without.
+	at, err := s.head(ctx, is, stream)
 	if index, ok := s.Index.(About); ok {
-		at, err := s.head(ctx, is, stream)
 		if closed := errs.Is(err, "stream_deleted"); (err == nil || closed) && at.seq > 0 {
 			if numbers, err := index.About(ctx, is.DeviceID, stream); err == nil {
 				h := begin
@@ -477,7 +478,7 @@ func (s *Service) history(ctx context.Context, is domain.Sender, stream string) 
 		}
 	}
 	h := begin
-	err := s.Registry.heads.chain.Blocks(ctx, max(is.Block-1, 0), func(b *ledger.Block) error {
+	err = s.Registry.heads.chain.Blocks(ctx, max(is.Block-1, 0), func(b *ledger.Block) error {
 		h = h.take(b)
 		return nil
 	})

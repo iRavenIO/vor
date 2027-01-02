@@ -162,8 +162,6 @@ func (s *sending) copy(t *testing.T) *sendingCopy {
 	service.MaxWaiting, service.MaxWaitingSender = func() int64 { return 256 << 20 }, func() int64 { return 1024 << 20 }
 	service.Accepter, service.Introduced = l, who
 	service.Again = &ingestion.Again{Rows: p.restores(), End: service.EndAgain}
-	// Nearly every test has none, and then it is ready at once.
-	_, _ = service.Again.Keep(t.Context())
 	rt := authz.NewRouter(authz.Deps{Limits: httpx.Limits{Product: product, Cache: s.stack.Cache(), Clock: clock.System{}, Proxies: 1},
 		BaseURL: s.issuer.Base, InstallState: func(context.Context) (string, error) { return "installed", nil }, Verifier: s.issuer.Verifier()})
 	ingestion.Register(rt, func() *ingestion.Service { return service })
@@ -172,6 +170,8 @@ func (s *sending) copy(t *testing.T) *sendingCopy {
 	var running sync.WaitGroup
 	running.Go(func() { l.Run(ctx) })
 	running.Go(func() { reg.ReadBack(ctx) })
+	// Nearly every test has none, and then it is ready at once. What there is waits for the ledger.
+	_, _ = service.Again.Keep(t.Context())
 	running.Go(func() { service.Again.Run(ctx) })
 	stop := sync.OnceFunc(func() { server.Close(); cancel(); running.Wait() })
 	t.Cleanup(stop)

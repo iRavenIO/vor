@@ -80,12 +80,15 @@ func TestRestore_AnOlderCopyIsAccepted(t *testing.T) {
 			require.Len(t, entry.Get("previous").Items(), 2)
 			require.Equal(t, newest.Hash, text(entry.Get("behind").Items()[0], "hash"))
 
-			// Each copy that had read what is gone ends, and one that had not can go on.
+			// Each copy ends, also one that had read nothing of what is gone: its tables may speak of it.
 			<-first.done
 			require.True(t, first.Restarted())
 			require.ErrorIs(t, old.Follow(t.Context()), ErrBehind)
 			<-old.done
 			require.True(t, old.Restarted())
+			require.ErrorIs(t, second.Follow(t.Context()), ErrBehind)
+			<-second.done
+			require.True(t, second.Restarted())
 
 			l := run(t, New(w.copyOf(e)))
 			after := w.append(t, l, "z")
