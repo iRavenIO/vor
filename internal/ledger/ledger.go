@@ -71,9 +71,8 @@ type Options struct {
 	Alerts Alerts
 	Queue  queue.Publisher
 	Clock  clock.Clock
-	// Epoch and Signers are the pair of receipt keys that signs new blocks.
-	Epoch          int64
-	Signers        []record.Signer
+	// Pairs are the receipt keys that sign new blocks.
+	Pairs          Pairs
 	Tenant, Origin string
 	// Gather is how long entries are gathered for one block.
 	Gather func() time.Duration
@@ -99,12 +98,15 @@ type Ledger struct {
 	calls chan *call
 	// asks are the callers that wait until every block was read.
 	asks chan *call
-	done chan struct{}
+	// turns are the changes of the receipt keys.
+	turns chan *turn
+	done  chan struct{}
 
 	// What follows belongs to the goroutine of Run.
 	head   Header
 	hash   record.Hash
 	signed []byte
+	pair   pair
 	// noted is what this copy put last in the other place for the newest header.
 	noted    string
 	checked  domain.Mark
@@ -154,7 +156,7 @@ func New(o Options) *Ledger {
 	if o.Later == nil {
 		o.Later = nowhere{}
 	}
-	return &Ledger{again: make(chan struct{}), o: o, calls: make(chan *call), asks: make(chan *call), done: make(chan struct{}), found: map[domain.Mark]bool{}}
+	return &Ledger{again: make(chan struct{}), o: o, calls: make(chan *call), asks: make(chan *call), turns: make(chan *turn), done: make(chan struct{}), found: map[domain.Mark]bool{}}
 }
 
 // Append puts the entries of one call into one block and answers when that block was read back. After any error but
@@ -244,6 +246,9 @@ func (l *Ledger) Run(ctx context.Context) {
 			l.Look(ctx)
 		case c := <-l.asks:
 			l.reply(ctx, c)
+		case t := <-l.turns:
+			b, err := l.renew(ctx, t)
+			t.answer <- turned{b, err}
 		case c := <-l.calls:
 			l.over = c
 		}
@@ -392,11 +397,19 @@ func (l *Ledger) follow(ctx context.Context) error {
 		if l.head.N > 0 {
 			return nil
 		}
-		first, err := firstEntry(l.o.Signers)
+		epoch, err := l.o.Pairs.Newest(ctx)
+		if err != nil {
+			return unavailable(err)
+		}
+		signers, err := l.signers(ctx, epoch)
 		if err != nil {
 			return err
 		}
-		b, ours, err := l.put(ctx, []Entry{first})
+		first, err := firstEntry(signers)
+		if err != nil {
+			return err
+		}
+		b, ours, err := l.putAt(ctx, 1, epoch, []Entry{first}, signers)
 		if err != nil {
 			return err
 		}
@@ -626,6 +639,9 @@ func (l *Ledger) compare(ctx context.Context, m domain.Mark) error {
 }
 
 func (l *Ledger) take(ctx context.Context, b *Block) error {
+	if err := l.inForce(ctx, b); err != nil {
+		return err
+	}
 	if err := l.o.Seen(ctx, b); err != nil {
 		return err
 	}
@@ -653,14 +669,14 @@ func (l *Ledger) mark(ctx context.Context) {
 
 // put writes the next block and reads it back. It gives false when another copy wrote that number first.
 func (l *Ledger) put(ctx context.Context, entries []Entry) (*Block, bool, error) {
-	epoch := l.o.Epoch
-	if l.head.N > 0 {
-		epoch = l.head.Epoch
+	signers, err := l.signers(ctx, l.head.Epoch)
+	if err != nil {
+		return nil, false, err
 	}
-	return l.putAt(ctx, l.head.N+1, epoch, entries)
+	return l.putAt(ctx, l.head.N+1, l.head.Epoch, entries, signers)
 }
 
-func (l *Ledger) putAt(ctx context.Context, n, epoch int64, entries []Entry) (*Block, bool, error) {
+func (l *Ledger) putAt(ctx context.Context, n, epoch int64, entries []Entry, signers []record.Signer) (*Block, bool, error) {
 	senders, err := l.o.Senders(entries)
 	if err != nil {
 		return nil, false, err
@@ -675,7 +691,7 @@ func (l *Ledger) putAt(ctx context.Context, n, epoch int64, entries []Entry) (*B
 			h.Clock = clockGap
 		}
 	}
-	data, err := seal(h, entries, l.o.Signers)
+	data, err := seal(h, entries, signers)
 	if err != nil {
 		return nil, false, err
 	}

@@ -15,6 +15,7 @@ POST /vor/v1/acts/changes/{id}/confirm confirmChange
 POST /vor/v1/acts/deletions/{id}/confirm confirmDeletion
 POST /vor/v1/acts/holds createHold
 POST /vor/v1/acts/holds/{id}/release releaseHold
+POST /vor/v1/acts/ledger/keys renewReceiptKeys
 POST /vor/v1/acts/ledger/restore restoreLedger
 POST /vor/v1/acts/notes/{id}/remove removeNote
 POST /vor/v1/acts/retention/{class}/withdraw withdrawRetentionClass

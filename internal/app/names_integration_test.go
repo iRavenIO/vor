@@ -27,10 +27,8 @@ func TestNames_HeimdallAwayAndBack(t *testing.T) {
 	s.migrate(t)
 	objects := s.emptied(t)
 	p := s.inside(t)
-	keys, err := p.openKeys(t.Context())
-	require.NoError(t, err)
 	alerts := &alerted{on: map[string]any{}}
-	reader := ledger.Reader{Objects: objects, Keys: p.epochKeys}
+	reader := p.blocks(objects)
 	ctx, stop := context.WithCancel(context.Background())
 	var running sync.WaitGroup
 	t.Cleanup(func() { stop(); running.Wait() })
@@ -56,7 +54,7 @@ func TestNames_HeimdallAwayAndBack(t *testing.T) {
 
 	one := func() *persons.Persons {
 		l := ledger.New(ledger.Options{Reader: reader, Marks: &store.Marks{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}},
-			Alerts: alerts, Queue: s.stack.Queue(), Clock: clock.System{}, Epoch: keys.epoch, Signers: keys.signers, Tenant: s.stack.Tenant,
+			Alerts: alerts, Queue: s.stack.Queue(), Clock: clock.System{}, Pairs: pairs{p}, Tenant: s.stack.Tenant,
 			Origin: "https://vor.test", Gather: func() time.Duration { return 20 * time.Millisecond }})
 		running.Go(func() { l.Run(ctx) })
 		return persons.New(persons.Options{Objects: objects, Sealer: p.sealer, Rows: &store.Persons{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}},

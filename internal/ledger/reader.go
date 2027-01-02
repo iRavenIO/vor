@@ -32,6 +32,8 @@ type Keys func(ctx context.Context, epoch int64) (record.Keys, error)
 type Reader struct {
 	Objects Objects
 	Keys    Keys
+	// Before gives the keys that were in force before an epoch. Without it they are those of the number before.
+	Before Keys
 }
 
 var (
@@ -108,6 +110,9 @@ func (r Reader) open(ctx context.Context, n int64, data []byte) (*Block, error) 
 	b, err := OpenBlock(n, data, keys)
 	if err != nil {
 		return nil, &damaged{n, err}
+	}
+	if err := r.vouched(ctx, b, keys); err != nil {
+		return nil, err
 	}
 	return b, nil
 }

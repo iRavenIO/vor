@@ -232,6 +232,45 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/Sender" }
         "default": { $ref: "#/components/responses/Error" }
+  /vor/v1/acts/ledger/keys:
+    post:
+      operationId: renewReceiptKeys
+      summary: Replaces the two keys with which Vör signs its blocks (vor.ledger.keys, which only the owner has).
+      description: |
+        Takes Idempotency-Key. It cannot be taken back. The next block begins a new epoch with an entry `epoch` that names the
+        new keys, those before, the reason and who asked.
+        `changed` is for a routine change: what the keys before signed stays worth what it was.
+        `stolen` is for keys that somebody else may have: a receipt that they signed proves the time of receipt only
+        together with a full copy of the ledger.
+        `lost` is for keys that can no longer be opened. It has the same effect on older receipts as `stolen`.
+        Give the new key ids to everybody who checks receipts, by another way than this service.
+        Errors: 409 receipt_keys_open for `lost` while the keys can be opened, 409 receipt_keys_changed when another change
+        came first, 503 receipt_keys_closed for the other two reasons while they cannot, 503 ledger_behind,
+        503 key_service_unavailable, 503 store_unavailable.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reason]
+              properties:
+                reason: { type: string, enum: [changed, stolen, lost] }
+      responses:
+        "200":
+          description: the block that begins the new epoch
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [epoch, block, hash, header]
+                properties:
+                  epoch: { type: integer }
+                  block: { type: integer, description: "the number of the block" }
+                  hash: { type: string }
+                  header: { type: string, description: "the signed header of the block, in base64" }
+        "default": { $ref: "#/components/responses/Error" }
   /vor/v1/acts/ledger/restore:
     post:
       operationId: restoreLedger

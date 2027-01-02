@@ -61,6 +61,22 @@ func Register(rt *authz.Router, service func() *Service) {
 	rt.Handle("POST /vor/v1/acts/holds", with(createHold), holds, httpx.Idempotent())
 	rt.Handle("POST /vor/v1/acts/holds/{id}/release", with(releaseHold), holds, httpx.Idempotent())
 	rt.Handle("POST /vor/v1/acts/ledger/restore", with(acceptRestore), authz.Rule{Permission: "vor.ledger.restore"}, httpx.Idempotent())
+	rt.Handle("POST /vor/v1/acts/ledger/keys", with(renewKeys), authz.Rule{Permission: "vor.ledger.keys"}, httpx.Idempotent())
+}
+
+func renewKeys(s *Service, w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Reason string `json:"reason"`
+	}
+	if err := httpx.Decode(r, &in, 0); err != nil {
+		return err
+	}
+	is, err := s.RenewKeys(r.Context(), by(r), in.Reason)
+	if err != nil {
+		return err
+	}
+	return httpx.JSON(w, http.StatusOK, map[string]any{"epoch": is.Epoch, "block": is.N, "hash": is.Hash.String(),
+		"header": base64.StdEncoding.EncodeToString(is.Signed)})
 }
 
 func acceptRestore(s *Service, w http.ResponseWriter, r *http.Request) error {

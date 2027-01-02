@@ -88,13 +88,25 @@ func (r Reader) givenUp(ctx context.Context, m domain.Mark) (bool, error) {
 	if err != nil || b == nil {
 		return false, err
 	}
-	entry, _ := b.begins()
-	switch reason, _ := entry.Get("reason").Text(); reason {
-	case "stolen", "lost":
-		// A signature of the keys of that epoch proves nothing by itself: a thief can sign any number.
-		return true, nil
+	if exposed, err := r.exposed(ctx, b); err != nil || exposed {
+		return exposed, err
 	}
 	return m.N >= b.N-int64(len(b.Skipped())), nil
+}
+
+// exposed tells whether the keys before a block that begins an epoch were stolen or lost later. A signature of them proves
+// nothing by itself: a thief can sign any number. An accepted restore goes on with the same keys.
+func (r Reader) exposed(ctx context.Context, b *Block) (bool, error) {
+	for b != nil {
+		if reason, ok := b.Renewed(); ok {
+			return reason == Stolen || reason == Lost, nil
+		}
+		var err error
+		if b, err = r.Begins(ctx, b.Epoch); err != nil {
+			return false, err
+		}
+	}
+	return false, nil
 }
 
 // Accepted tells who accepted the restore that a block begins with, and the first number that it gave up.
@@ -152,6 +164,9 @@ func (l *Ledger) restore(ctx context.Context, by record.Value, also []Entry) (*R
 		b, err := w.step(ctx, n)
 		if b != nil {
 			senders = b.Senders
+			if err := l.inForce(ctx, b); err != nil {
+				return err
+			}
 		}
 		return err
 	})
@@ -161,7 +176,11 @@ func (l *Ledger) restore(ctx context.Context, by record.Value, also []Entry) (*R
 	if err != nil {
 		return nil, false, err
 	}
-	epoch := l.o.Epoch
+	// No epoch of a pair is used again, also when no block ever began it.
+	epoch, err := l.o.Pairs.Newest(ctx)
+	if err != nil {
+		return nil, false, unavailable(err)
+	}
 	var behind []domain.Mark
 	for _, m := range known {
 		epoch = max(epoch, m.Epoch)
@@ -201,11 +220,15 @@ func (l *Ledger) restore(ctx context.Context, by record.Value, also []Entry) (*R
 		epoch = max(epoch, w.before.Epoch)
 	}
 	from := own.head.N + int64(len(skipped)) + 1
-	entry, err := restoredEntry(l.o.Signers, by, from, behind, skipped)
+	signers, err := l.o.Pairs.Open(ctx, epoch+1)
 	if err != nil {
 		return nil, false, err
 	}
-	b, ours, err := own.putAt(ctx, from, epoch+1, append([]Entry{entry}, also...))
+	entry, err := restoredEntry(signers, by, from, behind, skipped)
+	if err != nil {
+		return nil, false, err
+	}
+	b, ours, err := own.putAt(ctx, from, epoch+1, append([]Entry{entry}, also...), signers)
 	if err != nil || !ours {
 		return nil, false, err
 	}

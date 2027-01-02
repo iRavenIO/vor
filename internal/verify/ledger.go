@@ -25,15 +25,15 @@ func CheckLedger(blocks [][]byte, ids []string, who Who) (Report, error) {
 	if !some {
 		return r, bad[0]
 	}
-	keys, err := vorKeys(read, ids)
-	if err != nil {
+	if err := wellFormed(read); err != nil {
 		return r, err
 	}
 	all := newActs(who)
 	all.whole = true
-	c := &chain{r: &r, origin: read[0].Origin, tenant: read[0].Tenant, keys: keys, whole: true, unknown: map[string]int{}, acts: all,
+	c := &chain{r: &r, origin: read[0].Origin, tenant: read[0].Tenant, whole: true, unknown: map[string]int{}, acts: all,
 		named: func(Entry) bool { return true }}
 	entries, count := 0, 0
+	var headers []placed
 	for i := 0; i < len(read); i++ {
 		before := *c
 		if bad[i] != nil {
@@ -56,6 +56,7 @@ func CheckLedger(blocks [][]byte, ids []string, who Who) (Report, error) {
 			c.stands(read[i])
 		}
 		b := read[i]
+		headers = append(headers, placed{Header: b.Header})
 		count++
 		if !c.says(b) {
 			return r, nil
@@ -74,6 +75,10 @@ func CheckLedger(blocks [][]byte, ids []string, who Who) (Report, error) {
 	if len(ids) == 0 {
 		r.State = FitsTogether
 		r.say("no key of Vör was given: the headers were checked with the keys that the copy brings")
+		return r, nil
+	}
+	// The chain joins every block to the newest one, so the keys of the newest epoch prove them all.
+	if _, ok := c.trusted(ids, headers); !ok {
 		return r, nil
 	}
 	r.State = Proven

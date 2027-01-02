@@ -245,10 +245,10 @@ func TestExport_ARunIsTakenOutAndChecked(t *testing.T) {
 	require.Equal(t, map[string]any{"head": base64.StdEncoding.EncodeToString(newest.Signed)}, lines[len(lines)-1])
 
 	// The checks of the program that needs no Odin say the same of the two files: proven up to the newest seal.
-	receipt, err := s.inside(t).openKeys(ctx)
+	receipt, err := pairs{s.inside(t)}.Open(ctx, 1)
 	require.NoError(t, err)
 	var vorKeys []string
-	for _, signer := range receipt.signers {
+	for _, signer := range receipt {
 		vorKeys = append(vorKeys, signer.Public().ID())
 	}
 	liveEvidence := fetched(t, files[1].(map[string]any))

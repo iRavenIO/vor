@@ -176,11 +176,11 @@ var publicKeys = list{object{
 var kinds = map[string]object{
 	kindEpoch: {
 		"kind":     {form: words{kindEpoch}},
-		"reason":   {form: words{"first", reasonRestored}},
+		"reason":   {form: words{"first", reasonRestored, Changed, Stolen, Lost}},
 		"from":     {form: whole{}},
 		"previous": {form: list{hashed{}}},
 		"keys":     {form: publicKeys},
-		// An accepted restore has these too: who accepted it, the later heads that were known, and the objects that stand
+		// Each but the first has who did it. An accepted restore has these too: the later heads that were known, and the objects that stand
 		// right before this block and are no blocks. digest is the SHA-384 hash of the bytes of such an object.
 		"by":      {form: actor, optional: true},
 		"behind":  {form: list{object{"epoch": {form: whole{}}, "n": {form: whole{}}, "hash": {form: hashed{}}}}, optional: true},

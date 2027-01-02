@@ -12,14 +12,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/iRavenIO/aviary/go/record"
 	"github.com/iRavenIO/odin/pkg/blob"
 	"github.com/iRavenIO/odin/pkg/clock"
 	"github.com/iRavenIO/odin/pkg/ids"
 	"github.com/iRavenIO/odin/pkg/logx"
 	"github.com/iRavenIO/odin/pkg/migrate"
 	timecheck "github.com/iRavenIO/vor/internal/clock"
-	"github.com/iRavenIO/vor/internal/domain"
 	ingestion "github.com/iRavenIO/vor/internal/ingest"
 	"github.com/iRavenIO/vor/internal/ledger"
 	"github.com/iRavenIO/vor/internal/note"
@@ -368,40 +366,9 @@ func (o *objects) Presign(ctx context.Context, method, key string, life time.Dur
 	return s.Presign(ctx, method, key, life)
 }
 
-// epochKeys gives the public receipt keys of an epoch.
-func (p *program) epochKeys(ctx context.Context, epoch int64) (record.Keys, error) {
-	all, err := p.keys.All(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return keysAt(all, epoch)
-}
-
-// keysAt gives the keys of an epoch out of all. An accepted restore begins an epoch and makes no keys: its pair is that of
-// the newest epoch before it that has one.
-func keysAt(all []domain.ReceiptKey, epoch int64) (record.Keys, error) {
-	newest := int64(0)
-	for _, k := range all {
-		if k.Epoch <= epoch {
-			newest = max(newest, k.Epoch)
-		}
-	}
-	var keys []record.PublicKey
-	for _, k := range all {
-		if k.Epoch == newest {
-			key, err := record.NewPublicKey(k.Alg, k.PublicKey)
-			if err != nil {
-				return nil, err
-			}
-			keys = append(keys, key)
-		}
-	}
-	return record.KeysOf(keys...), nil
-}
-
 // newRegistry makes what knows the senders.
 func (p *program) newRegistry(o *objects) *ingestion.Registry {
-	return ingestion.NewRegistry(ingestion.RegistryOptions{Rows: p.senderRows(), Chain: ledger.Reader{Objects: o, Keys: p.epochKeys},
+	return ingestion.NewRegistry(ingestion.RegistryOptions{Rows: p.senderRows(), Chain: p.blocks(o),
 		Events: p.queue, Alerts: Alerts{Queue: p.queue}, Clock: clock.System{}})
 }
 
@@ -413,7 +380,6 @@ func (p *program) senderRows() *store.Senders {
 	return &store.Senders{DB: p.db, Tenant: p.tenant, Clock: clock.System{}}
 }
 
-// newLedger makes the ledger of the ingest service. Its receipt keys are open.
 // judgeAll asks each judge about each call. A call fits when all say so, and else the first error is given.
 func judgeAll(judges ...func(calls [][]ledger.Entry) []error) func(calls [][]ledger.Entry) []error {
 	return func(calls [][]ledger.Entry) []error {
@@ -445,7 +411,7 @@ func seeAll(senders *ingestion.Registry, settings *entered, rules *ingestion.Rul
 // newDeleter makes what finishes the deletions, over the segments of ingest.
 func (p *program) newDeleter(o *areas, segments *segment.Store) *ingestion.Deleter {
 	return &ingestion.Deleter{Rows: &store.Deletions{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
-		Chain: ledger.Reader{Objects: o.of(sealed), Keys: p.epochKeys}, Keys: segments,
+		Chain: p.blocks(o.of(sealed)), Keys: segments,
 		Exports: p.exportRows(), Files: o.of(working), Events: p.queue, Clock: clock.System{},
 		KeepDays: func() int64 { return p.settings.Int("vor.backup.keep_days") }}
 }
@@ -459,7 +425,7 @@ func (p *program) newAsking() *ingestion.Asking {
 // newNotes makes what keeps the notes up with the ledger. It gets its ledger once that is there.
 func (p *program) newNotes(o *areas) *ingestion.NoteKeeper {
 	return &ingestion.NoteKeeper{Rows: &store.Notes{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
-		Chain: ledger.Reader{Objects: o.of(sealed), Keys: p.epochKeys}, Files: o.of(working), Clock: clock.System{},
+		Chain: p.blocks(o.of(sealed)), Files: o.of(working), Clock: clock.System{},
 		KeepDays: func() int64 { return p.settings.Int("vor.notes.keep_days") },
 		CopyDays: func() int64 { return p.settings.Int("vor.backup.keep_days") }}
 }
@@ -467,7 +433,7 @@ func (p *program) newNotes(o *areas) *ingestion.NoteKeeper {
 // newRules makes what knows the classes and the holds.
 func (p *program) newRules(o *objects, moved func() []string) *ingestion.Rules {
 	return ingestion.NewRules(ingestion.RulesOptions{Rows: &store.Rules{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
-		Chain: ledger.Reader{Objects: o, Keys: p.epochKeys}, Alerts: Alerts{Queue: p.queue}, Events: p.queue, Clock: clock.System{}, Moved: moved})
+		Chain: p.blocks(o), Alerts: Alerts{Queue: p.queue}, Events: p.queue, Clock: clock.System{}, Moved: moved})
 }
 
 // newEntered makes what knows the settings that the ledger has.
@@ -479,27 +445,23 @@ func (p *program) newEntered() *entered {
 }
 
 func (p *program) newLedger(o *objects, senders *ingestion.Registry, settings *entered, rules *ingestion.Rules,
-	deletions *ingestion.Deleter, notes *ingestion.NoteKeeper) (*ledger.Ledger, error) {
-	pair := p.signers.Load()
-	if pair == nil {
-		return nil, errors.New("the receipt keys are not open")
-	}
+	deletions *ingestion.Deleter, notes *ingestion.NoteKeeper) *ledger.Ledger {
 	return ledger.New(ledger.Options{
-		Reader: ledger.Reader{Objects: o, Keys: p.epochKeys},
+		Reader: p.blocks(o),
 		Marks:  &store.Marks{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
 		Newest: &newestHead{cache: p.cache, tenant: p.tenant}, Later: &store.Marks{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
 		Alerts: Alerts{Queue: p.queue}, Queue: p.queue, Clock: clock.System{},
-		Epoch: pair.epoch, Signers: pair.signers, Tenant: p.tenant, Origin: p.baseURL,
+		Pairs: pairs{p}, Tenant: p.tenant, Origin: p.baseURL,
 		Gather: func() time.Duration { return time.Duration(p.settings.Int("vor.ledger.block_ms")) * time.Millisecond },
 		Judge:  judgeAll(senders.Judge, settings.Judge, rules.Judge, notes.Judge), Seen: announcing(seeAll(senders, settings, rules, deletions, notes), p.written), Senders: senders.Senders,
-	}), nil
+	})
 }
 
 // newPersons makes what gives the persons their references.
 func (p *program) newPersons(o *areas, l *ledger.Ledger) *persons.Persons {
 	return persons.New(persons.Options{Objects: o.of(working), Sealer: p.sealer,
 		Rows:  &store.Persons{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
-		Chain: ledger.Reader{Objects: o.of(sealed), Keys: p.epochKeys}, Ledger: l,
+		Chain: p.blocks(o.of(sealed)), Ledger: l,
 		Alerts: Alerts{Queue: p.queue}, Clock: clock.System{}, Tenant: p.tenant, Names: p.names()})
 }
 
@@ -562,10 +524,9 @@ func (p *program) storesOpen() bool {
 }
 
 // keepLedger writes the ledger, and sweeps the openings of the persons, until ctx ends. It begins once the settings are
-// there and the receipt keys are open. It gives an error when a bucket is one that Vör must not write to, and the service
-// then ends.
+// there. It gives an error when a bucket is one that Vör must not write to, and the service then ends.
 func (p *program) keepLedger(ctx context.Context) error {
-	for !p.settings.Ready() || !p.tablesReady(ctx) || !p.canSign(ctx) {
+	for !p.settings.Ready() || !p.tablesReady(ctx) {
 		select {
 		case <-ctx.Done():
 			return nil
@@ -593,7 +554,7 @@ func (p *program) follow(parent context.Context, o *areas, soon func() <-chan ti
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	for {
-		err := begun(ctx, p.restores(), ledger.Reader{Objects: o.of(sealed), Keys: p.epochKeys})
+		err := begun(ctx, p.restores(), p.blocks(o.of(sealed)))
 		if err == nil {
 			break
 		}
@@ -611,10 +572,7 @@ func (p *program) follow(parent context.Context, o *areas, soon func() <-chan ti
 	deletions := p.newDeleter(o, segments)
 	rules := p.newRules(o.of(sealed), senders.Moved)
 	notes := p.newNotes(o)
-	l, err := p.newLedger(o.of(sealed), senders, settings, rules, deletions, notes)
-	if err != nil {
-		return false, err
-	}
+	l := p.newLedger(o.of(sealed), senders, settings, rules, deletions, notes)
 	who := p.newPersons(o, l)
 	var sweeps sync.WaitGroup
 	kick := make(chan struct{}, 1)
@@ -655,7 +613,7 @@ func (p *program) follow(parent context.Context, o *areas, soon func() <-chan ti
 			}
 		})
 	}
-	sweeps.Go(func() { p.stamping(l, ledger.Reader{Objects: o.of(sealed), Keys: p.epochKeys}).Run(ctx, stamps) })
+	sweeps.Go(func() { p.stamping(l, p.blocks(o.of(sealed))).Run(ctx, stamps) })
 	sweeps.Go(func() {
 		entering{entered: settings, follow: l.Follow, current: p.settings.Int, append: l.Append, people: who}.run(ctx, kick)
 	})
@@ -679,7 +637,7 @@ func (p *program) follow(parent context.Context, o *areas, soon func() <-chan ti
 	rows := newCurrentIndex(p.indexRows(traced), p.restores())
 	service.Index = rows
 	deletions.Range = service.Range
-	service.Accepter, service.Introduced = l, who
+	service.Accepter, service.Renewer, service.Introduced = l, l, who
 	service.Again = &ingestion.Again{Rows: p.restores(), End: service.EndAgain}
 	service.Asking = p.newAsking()
 	service.DelayDays = func() int64 { return p.settings.Int("vor.retention.delay_days") }
@@ -696,7 +654,7 @@ func (p *program) follow(parent context.Context, o *areas, soon func() <-chan ti
 	sweeps.Go(func() { p.announce(ctx, p.written) })
 	sweeps.Go(func() { p.consumeIndex(ctx, blocks) })
 	exporter := &ingestion.Exporter{Exports: p.exportRows(), People: who, Ledger: l,
-		Blocks: ledger.Reader{Objects: o.of(sealed), Keys: p.epochKeys}, Events: p.queue}
+		Blocks: p.blocks(o.of(sealed)), Events: p.queue}
 	sweeps.Go(func() { p.consumeNotes(ctx, exporter) })
 	p.senders.Store(service)
 	// Only ingest removes a waiting segment for its age.

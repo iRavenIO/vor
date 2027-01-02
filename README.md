@@ -37,7 +37,7 @@ bin/vor query
 
 | First argument | What it does |
 |---|---|
-| `ingest` | The one writer. It holds the receipt keys and is ready only when it can open them |
+| `ingest` | The one writer. It holds the receipt keys, and takes nothing while it cannot open them |
 | `query` | Reads only. `GET /vor/v1/keys` gives the public receipt keys to anybody |
 | `migrate` | Makes the tables, the stream of the queue, the first receipt keys and, when a trace store is set, the tables of the index. A second run changes nothing |
 | `reindex` | Empties the index and builds it again from the first block. Run it by hand |
@@ -400,6 +400,7 @@ The last line of the answer is the verdict.
 | `fits together, keys not compared` | 1 | The files agree with each other. Without the ids of the sender's keys and of Vör's keys this proves nothing about who made them |
 | `fault: <kind>, record n, block m` | 1 | Something does not hold |
 | `lost in a restore that the ledger names, signatures not checked` | 3 | Only from `heads`: a restore gave up the older block, and the newer one rests on the block that says so. Give that block with its entries, and the headers after it, with `--headers` |
+| `record proven, time of receipt needs the full ledger` | 3 | Only from `run`: the seals of the sender prove the records. A receipt of them was signed with keys of Vör that were stolen or lost since. `ledger` on a full copy proves its time. See [new keys](#new-keys) |
 | `one chain, signatures not checked` | 0 | Only from `heads`: the two headers are one block, or the headers between join them |
 | (no verdict) | 2 | A file cannot be read. A line longer than 16 MiB is refused before it is parsed |
 
@@ -409,7 +410,7 @@ What `run` checks:
 |---|---|
 | The run file, by the code of the log, under the policy `hybrid` | the faults of the log |
 | The keys of the run file are exactly the given ones, and those that a key statement in a `sender` entry joins to them. A statement joins keys when keys that are already the sender's signed it, and the new ones too | `keys` |
-| Every header is signed by the given keys of Vör, for the installation and the tenant of the evidence, in epoch 1 | `receipt` |
+| Every header is signed by the keys of its epoch, for the installation and the tenant of the evidence. The given keys signed the newest epoch. A block that brings new keys by routine or after a theft is signed by the ones before, too | `receipt` |
 | The entry hashes give the `entries` of the header, and each entry shown is among them | `entries` |
 | The `segment` entries cover the records from 1 to the last without a gap or an overlap | `coverage`, `count` |
 | Each `head` of a segment is the hash of that record in the run file | `head` |
@@ -484,6 +485,32 @@ Vör does not ask whether the authority has revoked its certificate. Each copy o
 ## The receipt keys
 
 Vör signs with two keys, ML-DSA-87 and ECDSA P-384. `migrate` makes them. The private parts are kept in the database, sealed by the key service under `odin-vor-receipt`, and `ingest` opens them into its memory. Each names its ledger, its epoch and its algorithm, and opens for nothing else. They are never in a file, a variable of the environment or a log. If the key service loses its key, they cannot be opened again.
+
+While they cannot be opened, `ingest` runs and answers every batch with `503 receipt_keys_closed`. Nothing is written.
+
+### New keys
+
+The owner replaces both keys with `POST /vor/v1/acts/ledger/keys` and the body `{"reason": "changed"}`. It needs `vor.ledger.keys`, which only the owner has, and it cannot be taken back. Vör makes a new pair, seals it, and begins a new epoch with a block whose entry `epoch` names the new keys, the ids of those before, the reason and who asked. Every copy of `ingest` signs with the new keys from then on.
+
+| Reason | When | Who signs the block | What an older receipt proves with the new ids alone |
+|---|---|---|---|
+| `changed` | A routine change | The old keys and the new ones | What it proved before |
+| `stolen` | Somebody else may have the keys | The old keys and the new ones | The records, and not when they came |
+| `lost` | The keys cannot be opened any more | The new keys alone | The records, and not when they came |
+
+After `stolen` and `lost` a full copy of the ledger still proves every time: the chain goes from the newest block, which the new keys signed, back to the first. Evidence whose blocks join each other without a gap up to the new keys proves it too. A `known` header that stolen or lost keys signed counts for nothing.
+
+Before you ask for `lost`, put the key service right if you can. Vör refuses `lost` while the keys can be opened, and a key service that does not answer does not count as a loss. A block that says `lost` counts for a copy only when its keys are in the database and can be opened, so whoever can write to the object store alone cannot bring keys of their own. When the rows of the table are gone, put the database back from its copy: this act does not replace them.
+
+Take the new ids from `GET /vor/v1/keys` on the installation itself and give them to everybody who checks receipts, by another way than this service.
+
+| Answer | Meaning |
+|---|---|
+| `409 receipt_keys_open` | The reason is `lost`, and the keys can be opened |
+| `409 receipt_keys_changed` | Another change came first. Look at the newest keys before you ask again |
+| `503 receipt_keys_closed` | The reason is `changed` or `stolen`, and the old keys cannot be opened to sign the block |
+
+The event `odin.vor.ledger.keys_changed` tells it, with the epoch, the block and the reason.
 
 ## Part of Odin
 

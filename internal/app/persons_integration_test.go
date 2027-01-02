@@ -82,17 +82,15 @@ func TestPersons_TwoCopiesAndTheRealLedger(t *testing.T) {
 	s.migrate(t)
 	objects := s.emptied(t)
 	p := s.inside(t)
-	keys, err := p.openKeys(t.Context())
-	require.NoError(t, err)
 	alerts := &alerted{on: map[string]any{}}
-	reader := ledger.Reader{Objects: objects, Keys: p.epochKeys}
+	reader := p.blocks(objects)
 	ctx, stop := context.WithCancel(context.Background())
 	var running sync.WaitGroup
 	t.Cleanup(func() { stop(); running.Wait() })
 	queue := s.stack.Queue()
 	one := func() *persons.Persons {
 		l := ledger.New(ledger.Options{Reader: reader, Marks: &store.Marks{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}},
-			Alerts: alerts, Queue: queue, Clock: clock.System{}, Epoch: keys.epoch, Signers: keys.signers, Tenant: s.stack.Tenant,
+			Alerts: alerts, Queue: queue, Clock: clock.System{}, Pairs: pairs{p}, Tenant: s.stack.Tenant,
 			Origin: "https://vor.test", Gather: func() time.Duration { return 20 * time.Millisecond }})
 		running.Go(func() { l.Run(ctx) })
 		return persons.New(persons.Options{Objects: objects, Sealer: p.sealer, Rows: &store.Persons{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}},
@@ -115,7 +113,7 @@ func TestPersons_TwoCopiesAndTheRealLedger(t *testing.T) {
 	require.NoError(t, faults[1])
 	require.Equal(t, refs[0], refs[1])
 
-	_, err = copies[0].Append(ctx, []persons.Person{anna}, func([]string) ([]record.Value, error) { return nil, nil })
+	_, err := copies[0].Append(ctx, []persons.Person{anna}, func([]string) ([]record.Value, error) { return nil, nil })
 	require.ErrorIs(t, err, ledger.ErrRefused, "the second act needs no commitment")
 	count := 0
 	require.NoError(t, reader.Blocks(t.Context(), 0, func(b *ledger.Block) error {

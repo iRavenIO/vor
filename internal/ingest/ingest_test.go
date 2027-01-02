@@ -21,6 +21,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/queue"
 	"github.com/iRavenIO/odin/pkg/sealer"
 	"github.com/iRavenIO/odin/pkg/testkit"
+	"github.com/iRavenIO/vor/internal/apitest"
 	"github.com/iRavenIO/vor/internal/domain"
 	"github.com/iRavenIO/vor/internal/ledger"
 	"github.com/iRavenIO/vor/internal/note"
@@ -340,11 +341,13 @@ type world struct {
 	// two says that a deletion needs two persons, and waits are those that wait for the second.
 	two   bool
 	waits *waits
+	// ring has the receipt keys.
+	ring *apitest.Ring
 }
 
 func newWorld(t *testing.T) *world {
 	c := testkit.Clock(start)
-	return &world{t: t, clock: c, cache: testkit.Cache(c), store: &memory{objects: map[string][]byte{}},
+	return &world{t: t, clock: c, ring: apitest.NewRing(t, signers(t, 1), 21), cache: testkit.Cache(c), store: &memory{objects: map[string][]byte{}},
 		db:   &tables{rows: map[string]domain.Sender{}, labels: map[string]string{}},
 		told: &told{on: map[string]map[string]any{}, raised: map[string]int{}, events: map[string][]string{}}, refs: &sync.Map{},
 		ended: &ended{}, ruled: &ruledRows{}, noteRows: &notedRows{}, taken: &taken{}, waits: &waits{}}
@@ -357,10 +360,7 @@ type copyOf struct {
 }
 
 func (w *world) reader() ledger.Reader {
-	sign := signers(w.t, 1)
-	return ledger.Reader{Objects: w.store, Keys: func(context.Context, int64) (record.Keys, error) {
-		return record.KeysOf(sign[0].Public(), sign[1].Public()), nil
-	}}
+	return ledger.Reader{Objects: w.store, Keys: w.ring.Keys, Before: w.ring.Before}
 }
 
 // copy starts a copy of the service. Its tables are kept only when a test says so.
@@ -383,7 +383,7 @@ func (w *world) copy() *copyOf {
 		return nil
 	}
 	l := ledger.New(ledger.Options{Reader: w.reader(), Marks: w.db, Alerts: w.told, Queue: testkit.Queue("tnt_one", w.clock), Clock: w.clock,
-		Epoch: 1, Signers: signers(w.t, 1), Tenant: "tnt_one", Origin: origin, Gather: func() time.Duration { return 0 },
+		Pairs: w.ring, Tenant: "tnt_one", Origin: origin, Gather: func() time.Duration { return 0 },
 		Newer: []string{kindRetention, kindHold, kindRelease},
 		Judge: func(calls [][]ledger.Entry) []error {
 			out := reg.Judge(calls)
@@ -972,7 +972,7 @@ func TestRegistry_AHeaderThatNamesOtherSenders(t *testing.T) {
 	is := w.enrol(c, anna, 1)
 	// A writer that does not know the senders names the digest of none.
 	wrong := ledger.New(ledger.Options{Reader: w.reader(), Marks: w.db, Alerts: w.told, Queue: testkit.Queue("tnt_one", w.clock), Clock: w.clock,
-		Epoch: 1, Signers: signers(t, 1), Tenant: "tnt_one", Origin: origin, Gather: func() time.Duration { return 0 }})
+		Pairs: apitest.NewRing(t, signers(t, 1), 21), Tenant: "tnt_one", Origin: origin, Gather: func() time.Duration { return 0 }})
 	w.clock.Add(time.Hour)
 	wrong.Look(t.Context())
 	_, err := c.Own(t.Context(), anna, device(1))
