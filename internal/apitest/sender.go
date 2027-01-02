@@ -101,6 +101,20 @@ func (s *Sender) Add(t testing.TB, run string, n int) {
 	}
 }
 
+// AddMany is Add for thousands of records: the log takes 250 of them in one write.
+func (s *Sender) AddMany(t testing.TB, run string, n int) {
+	t.Helper()
+	for from := 0; from < n; from += 250 {
+		events := make([]record.Event, min(250, n-from))
+		for i := range events {
+			events[i] = record.Event{Kind: "net", Origin: "host.gateway", Trust: "host", Outcome: "ok", Summary: fmt.Sprintf("GET example.com/%d", from+i)}
+		}
+		if _, err := s.writer.Append(context.Background(), run, events...); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // AddOf writes n records of a run, each with an attribute of that many bytes that no other record has.
 func (s *Sender) AddOf(t testing.TB, run string, n, size int) {
 	t.Helper()

@@ -14,7 +14,7 @@ go test -c -tags=integration,proof -o bin/proof ./internal/app
 said="$(mktemp)"
 trap 'rm -f "$said"' EXIT
 bin="$PWD/bin"
-(cd internal/app && VOR_PROOF_BIN="$bin" "$bin/proof" -test.run '^TestProof$' -test.timeout 20m) | tee "$said"
+(cd internal/app && VOR_BIN="$bin" "$bin/proof" -test.run '^TestProof$' -test.timeout 20m) | tee "$said"
 
 # Without a stack the program runs nothing and ends with 0.
 held="$(grep -c '^step [1-4] holds: ' "$said" || true)"
