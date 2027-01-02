@@ -15,7 +15,6 @@ import (
 	"github.com/iRavenIO/odin/pkg/settings"
 	"github.com/iRavenIO/vor/internal/domain"
 	"github.com/iRavenIO/vor/internal/index"
-	ingestion "github.com/iRavenIO/vor/internal/ingest"
 	"github.com/iRavenIO/vor/internal/ledger"
 	"github.com/iRavenIO/vor/internal/segment"
 	"github.com/iRavenIO/vor/internal/store"
@@ -150,35 +149,43 @@ func (p *program) announce(ctx context.Context, written <-chan int64) {
 	}
 }
 
+// consume hands on the messages of one subject until ctx ends. It begins again when the queue was away. The name of a
+// consumer is that of the product, the service and the purpose, and the copies of a service share it.
+func (p *program) consume(ctx context.Context, stream, purpose, subject string, failed logx.Word, h func(ctx context.Context, m queue.Message) error) {
+	for ctx.Err() == nil {
+		if err := p.queue.Consume(ctx, stream, product+"-"+ingest+"-"+purpose, []string{subject}, h); err != nil && ctx.Err() == nil {
+			logx.Event(ctx, failed, logx.ErrorKind("queue"))
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(checkEvery):
+		}
+	}
+}
+
 // consumeIndex gives each command to index to the indexer as a kick. The same command twice has the effect of once: the
 // indexer reads what is above the highest indexed block, whatever the command names.
 func (p *program) consumeIndex(ctx context.Context, kick chan<- struct{}) {
-	err := p.queue.Consume(ctx, "VOR", "index", []string{index.Command}, func(context.Context, queue.Message) error {
+	p.consume(ctx, "VOR", "index", index.Command, "index.commands_not_read", func(context.Context, queue.Message) error {
 		select {
 		case kick <- struct{}{}:
 		default:
 		}
 		return nil
 	})
-	if err != nil && ctx.Err() == nil {
-		logx.Event(ctx, "index.commands_not_read", logx.ErrorKind("queue"))
-	}
 }
 
-// consumeNotes gives each command that an export was made to the exporter, which writes the entry of it. A command that
+// consumeNotes gives each command that an export was made to enter, which writes the entry of it. A command that
 // cannot be read is not taken again.
-func (p *program) consumeNotes(ctx context.Context, exporter *ingestion.Exporter) {
-	err := p.queue.Consume(ctx, "VOR", "note", []string{domain.NoteCommand}, func(ctx context.Context, m queue.Message) error {
+func (p *program) consumeNotes(ctx context.Context, enter func(ctx context.Context, note domain.ExportNote) error) {
+	p.consume(ctx, "VOR", "note", domain.NoteCommand, "export.notes_not_read", func(ctx context.Context, m queue.Message) error {
 		var note domain.ExportNote
 		if err := json.Unmarshal(m.Data, &note); err != nil {
 			logx.Event(ctx, "export.note_dropped", logx.ErrorKind("form"))
 			return nil
 		}
-		return exporter.Note(ctx, note)
+		return enter(ctx, note)
 	})
-	if err != nil && ctx.Err() == nil {
-		logx.Event(ctx, "export.notes_not_read", logx.ErrorKind("queue"))
-	}
 }
 
 // reindex empties the index and builds it again from the first block. It is run by hand.
