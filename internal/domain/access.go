@@ -9,14 +9,26 @@ const (
 	AccessCopy   = "copy"
 	// AccessVerify is a check of a run in place.
 	AccessVerify = "verify"
-	// AccessIdentity is a look at who a reference is, and AccessSession a sign-in. Nothing writes them yet.
+	// AccessIdentity is a look at who a reference is. Nothing writes it yet.
 	AccessIdentity = "identity"
-	AccessSession  = "session"
+	// AccessSession is the first request of a session of an auditor.
+	AccessSession = "session"
 
 	// AsMember and AsAuditor say in what role somebody read.
 	AsMember  = "member"
 	AsAuditor = "auditor"
+
+	// RoleAuditor is the role of somebody from outside who reads for a time.
+	RoleAuditor = "auditor"
 )
+
+// As says in what role somebody reads who has this role of Heimdall.
+func As(role string) string {
+	if role == RoleAuditor {
+		return AsAuditor
+	}
+	return AsMember
+}
 
 // AccessNote is the command that somebody is about to read. It has the subject of NoteCommand, and What tells it from an
 // ExportNote. Nothing is handed out before the ledger holds the entry with this id.

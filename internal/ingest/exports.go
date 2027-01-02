@@ -85,6 +85,10 @@ func (x *Exporter) Note(ctx context.Context, note domain.ExportNote) error {
 		// The table is what was made. A command that says something else is not from the one who made it.
 		return dropped(ctx, "differs")
 	}
+	as, ok := readAs(note.By)
+	if !ok {
+		return dropped(ctx, "form")
+	}
 	by := callerOf(credential.Caller{Kind: note.By.Kind, User: note.By.User, Key: note.By.Key})
 	if by.owner.ID == "" {
 		return dropped(ctx, "nobody")
@@ -108,7 +112,7 @@ func (x *Exporter) Note(ctx context.Context, note domain.ExportNote) error {
 				members = append(members, text("device_id", e.Device), text("stream", e.Stream))
 			}
 			return []record.Value{record.ObjectValue(append(members, text("file_sha384", e.Files[0].Hash), record.Field("by", by.by(refs)))...),
-				accessEntry(read, by.by(refs))}, nil
+				accessEntry(read, by.by(refs), as)}, nil
 		})
 		if err != nil {
 			return err

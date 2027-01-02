@@ -33,6 +33,9 @@ func Register(rt *authz.Router, service func() *Service) {
 			if s == nil {
 				return errs.New("store_unavailable")
 			}
+			if err := s.session(r.Context(), credential.From(r.Context())); err != nil {
+				return err
+			}
 			return h(s, w, r)
 		}
 	}

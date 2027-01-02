@@ -306,6 +306,16 @@ Nobody reads what a record says without an entry in the ledger. `vor query` send
 - The evidence file of a run leaves these entries out. They say nothing of the run.
 - Reading the text of a note writes no entry yet.
 
+### An auditor
+
+An auditor is somebody from outside who reads for a time. The owner gives the role in Heimdall, with an end.
+
+- An auditor uses every route that a reader uses, and records [reviews](#reviews). Everything else answers `403`: every other act, every export, and sending a log.
+- The first request of a session writes an entry `access` with `what` `session`, and it is answered only after the entry is in the ledger. The cache remembers which sessions have theirs, so a cache that lost its state gives one entry more. Without the cache an auditor gets `503 trace_unavailable`.
+- Every entry of what an auditor reads has `as` `auditor`. Everybody else has `member`.
+- What records say is closed to an auditor, until the owner grants `vor.content.read` to this one in Heimdall.
+- A review writes its own entry and none of a session.
+
 ## Checking a run in place
 
 `POST /vor/v1/senders/{id}/streams/{stream}/verify` (`vor.records.read`, no body) checks a run where it lies. It reads the stored bytes and gives them to the verifier of the log format: the chain of the records, the seals under the keys that the ledger has for the sender, and the installation log as far as the device sent it. Then it holds the run against the ledger: the `segment` entries must cover record 1 to the last without a gap or an overlap, and each must name the hash of its last record. The index only says in which blocks the entries stand. What they say is read in the blocks.

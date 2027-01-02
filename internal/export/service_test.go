@@ -334,7 +334,7 @@ func TestExport_OfARun(t *testing.T) {
 		{Name: run + ".jsonl", Key: at + run + ".jsonl", Hash: sha384(file), Bytes: int64(len(file))},
 		{Name: run + ".vor.jsonl", Key: at + run + ".vor.jsonl", Hash: sha384(evidence), Bytes: int64(len(evidence))}}, row.Files)
 	require.Equal(t, []domain.ExportNote{{V: 1, ID: asked.ID, Device: device, Stream: run, File: sha384(file),
-		By: domain.ExportBy{Kind: "user", User: "usr_anna"}}}, w.sent)
+		By: domain.ExportBy{Kind: "user", User: "usr_anna", As: "member"}}}, w.sent)
 	require.Equal(t, []queue.Actor{{Kind: "user", ID: "usr_anna"}}, w.actors)
 	// The row itself never says who it was.
 	require.Empty(t, row.By)
@@ -378,7 +378,7 @@ func TestExport_OfTheLedger(t *testing.T) {
 	row := w.rows[asked.ID]
 	require.Equal(t, []domain.ExportFile{{Name: "ledger.tar", Key: name, Hash: sha384(w.files[name]), Bytes: int64(len(w.files[name]))}}, row.Files)
 	require.EqualValues(t, 4, row.Head)
-	require.Equal(t, []domain.ExportNote{{V: 1, ID: asked.ID, File: row.Files[0].Hash, By: domain.ExportBy{Kind: "key", Key: "key_one", User: "usr_anna"}}}, w.sent)
+	require.Equal(t, []domain.ExportNote{{V: 1, ID: asked.ID, File: row.Files[0].Hash, By: domain.ExportBy{Kind: "key", Key: "key_one", User: "usr_anna", As: "member"}}}, w.sent)
 	require.Equal(t, []queue.Actor{{Kind: "key", ID: "key_one"}}, w.actors)
 }
 

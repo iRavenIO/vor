@@ -38,6 +38,8 @@ type ExportBy struct {
 	Kind string `json:"kind"`
 	User string `json:"user,omitempty"`
 	Key  string `json:"key,omitempty"`
+	// As is AsMember or AsAuditor. Empty, as a service before the auditors wrote it, it is AsMember.
+	As string `json:"as,omitempty"`
 }
 
 // Export is one export: of a run, or of the whole ledger.

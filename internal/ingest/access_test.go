@@ -40,15 +40,40 @@ func TestReads_TheSameCommandTwiceIsOneEntry(t *testing.T) {
 	require.NotContains(t, lines[0], note.By.User, "nothing in the entry says who it was")
 }
 
+// What an auditor does says so: the begin of a session, and a read.
+func TestReads_AnAuditor(t *testing.T) {
+	w, x, read := newReads(t)
+	read.By.As = domain.AsAuditor
+	session := read
+	session.ID, session.What, session.Device, session.Stream, session.From, session.To = ids.New("vac"), domain.AccessSession, "", "", 0, 0
+	require.NoError(t, x.Note(t.Context(), session))
+	require.NoError(t, x.Note(t.Context(), read))
+	lines, _ := entriesOf(t, w, ledger.KindAccess)
+	require.Len(t, lines, 2)
+	for i, what := range []string{"session", "content"} {
+		value, err := record.Parse([]byte(lines[i]), record.MaxLine)
+		require.NoError(t, err)
+		said, _ := value.Get("what").Text()
+		as, _ := value.Get("as").Text()
+		_, of := value.Get("device_id").Text()
+		require.Equal(t, [3]any{what, "auditor", what == "content"}, [3]any{said, as, of})
+	}
+}
+
 func TestReads_WhatIsNotEntered(t *testing.T) {
 	w, x, good := newReads(t)
 	for name, change := range map[string]func(n *domain.AccessNote){
-		"another form":  func(n *domain.AccessNote) { n.V++ },
-		"no id":         func(n *domain.AccessNote) { n.ID = "one" },
-		"an export":     func(n *domain.AccessNote) { n.What = domain.AccessExport },
-		"no stream":     func(n *domain.AccessNote) { n.Stream = "" },
-		"nobody":        func(n *domain.AccessNote) { n.By.User = "" },
-		"a late answer": func(n *domain.AccessNote) { n.At -= 2 * accessAge.Milliseconds() },
+		"another form": func(n *domain.AccessNote) { n.V++ },
+		"no id":        func(n *domain.AccessNote) { n.ID = "one" },
+		"an export":    func(n *domain.AccessNote) { n.What = domain.AccessExport },
+		"no stream":    func(n *domain.AccessNote) { n.Stream = "" },
+		"nobody":       func(n *domain.AccessNote) { n.By.User = "" },
+		"another role": func(n *domain.AccessNote) { n.By.As = "owner" },
+		"a session of a member": func(n *domain.AccessNote) {
+			n.What, n.Device, n.Stream, n.From, n.To = domain.AccessSession, "", "", 0, 0
+		},
+		"a session with a stream": func(n *domain.AccessNote) { n.What, n.By.As = domain.AccessSession, domain.AsAuditor },
+		"a late answer":           func(n *domain.AccessNote) { n.At -= 2 * accessAge.Milliseconds() },
 	} {
 		note := good
 		change(&note)

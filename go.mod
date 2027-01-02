@@ -3,10 +3,11 @@ module github.com/iRavenIO/vor
 go 1.27.0
 
 require (
+	github.com/ClickHouse/clickhouse-go/v2 v2.52.0
 	github.com/getkin/kin-openapi v0.154.0
 	github.com/iRavenIO/aviary/go/record v0.1.0
 	github.com/iRavenIO/aviary/go/recordsqlite v0.0.0-20270101202649-5f4034fc40cb
-	github.com/iRavenIO/odin v0.0.0-20261228034021-5d2bc878f554
+	github.com/iRavenIO/odin v0.0.0-20270102043325-d56c6d1d1bdd
 	github.com/minio/minio-go/v7 v7.4.1
 	github.com/nats-io/nats.go v1.56.0
 	github.com/stretchr/testify v1.12.1
@@ -14,7 +15,6 @@ require (
 
 require (
 	github.com/ClickHouse/ch-go v0.76.0 // indirect
-	github.com/ClickHouse/clickhouse-go/v2 v2.52.0 // indirect
 	github.com/andybalholm/brotli v1.3.0 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect

@@ -42,8 +42,8 @@ github.com/iRavenIO/aviary/go/record v0.1.0 h1:C+IWXLgHntgAt+kKgMSEnlYUSh1dRzdwg
 github.com/iRavenIO/aviary/go/record v0.1.0/go.mod h1:s+86ztB3uyTaItH0cMxeO+pKAwVcO+wBzaUs2MowoLE=
 github.com/iRavenIO/aviary/go/recordsqlite v0.0.0-20270101202649-5f4034fc40cb h1:ArPE4Ei31KznfhkAmQJZiAo8mUw7SqF+cSnovdRlK90=
 github.com/iRavenIO/aviary/go/recordsqlite v0.0.0-20270101202649-5f4034fc40cb/go.mod h1:ib5sjSrUraE6rqRbPP9rMu8vBrB558Qinp7N4vtvQxw=
-github.com/iRavenIO/odin v0.0.0-20261228034021-5d2bc878f554 h1:YOByk7tjFBQqd0+p5LtLzU5iizp/XdwhU00z0qaWxsA=
-github.com/iRavenIO/odin v0.0.0-20261228034021-5d2bc878f554/go.mod h1:ufkrroiSoPD7UU4tqy6s7rZpGcQDKM0WwFAUS5XyGwA=
+github.com/iRavenIO/odin v0.0.0-20270102043325-d56c6d1d1bdd h1:Hd9OV71xtZuV9gYmBmUfYDclgCKTYqJO6PSPRKsCOZE=
+github.com/iRavenIO/odin v0.0.0-20270102043325-d56c6d1d1bdd/go.mod h1:Or/bOU/hRrNeHr22ffcOP8eAR+248naJBXH0KS/pjPk=
 github.com/klauspost/compress v1.20.4 h1:dD0v/bvxtjCBqQu6sx1TNWkalEY5lNTIe+HY9w8TeNI=
 github.com/klauspost/compress v1.20.4/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
 github.com/klauspost/cpuid/v2 v2.0.1/go.mod h1:FInQzS24/EEf25PyTYn52gqo7WaD8xa0213Md/qVLRg=

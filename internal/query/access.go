@@ -51,7 +51,7 @@ func (s *Service) trace(ctx context.Context, by credential.Caller, note domain.A
 		note.Head = head.N
 	}
 	note.V, note.ID, note.At = domain.NoteForm, ids.New("vac"), s.Clock.Now().UnixMilli()
-	note.By = domain.ExportBy{Kind: by.Kind, User: by.User, Key: by.Key}
+	note.By = domain.ExportBy{Kind: by.Kind, User: by.User, Key: by.Key, As: domain.As(by.Role)}
 	actor := queue.Actor{Kind: by.Kind, ID: by.User}
 	if by.Kind == credential.Key {
 		actor.ID = by.Key

@@ -47,6 +47,7 @@ func (p *program) keepReads(ctx context.Context) {
 		Reviews:   &store.Reviews{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
 		Accesses:  p.indexRows(t),
 		Commands:  p.queue,
+		Sessions:  p.cache,
 		Clock:     clock.System{},
 	}
 	exports := &export.Service{Runs: reads, Index: p.indexRows(t), Chain: chain, Files: o.of(working), Sealed: o.of(sealed),
