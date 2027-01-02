@@ -1,4 +1,5 @@
 GET /vor/v1/access listAccesses
+GET /vor/v1/evidence/{id} getEvidence
 GET /vor/v1/exports/{id} getExport
 GET /vor/v1/holds listHolds
 GET /vor/v1/ingest/senders/{device_id} getSender
@@ -27,6 +28,7 @@ POST /vor/v1/acts/senders/{id}/approve approveSender
 POST /vor/v1/acts/senders/{id}/class moveSender
 POST /vor/v1/acts/senders/{id}/retire retireSender
 POST /vor/v1/acts/senders/{id}/streams/{stream}/delete deleteStream
+POST /vor/v1/evidence createEvidence
 POST /vor/v1/exports createExport
 POST /vor/v1/ingest/batches sendBatch
 POST /vor/v1/ingest/challenges createChallenge

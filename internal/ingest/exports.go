@@ -102,7 +102,7 @@ func (x *Exporter) Note(ctx context.Context, note domain.ExportNote) error {
 	}
 	if block == 0 {
 		read := domain.AccessNote{ID: ids.New("vac"), What: domain.AccessExport, Device: e.Device, Stream: e.Stream}
-		if e.Device == "" {
+		if e.Device == "" && e.Evidence == nil {
 			read.What = domain.AccessCopy
 		}
 		receipt, err := x.People.Append(ctx, by.people(), func(refs []string) ([]record.Value, error) {
@@ -111,8 +111,16 @@ func (x *Exporter) Note(ctx context.Context, note domain.ExportNote) error {
 			if e.Device != "" {
 				members = append(members, text("device_id", e.Device), text("stream", e.Stream))
 			}
-			return []record.Value{record.ObjectValue(append(members, text("file_sha384", e.Files[0].Hash), record.Field("by", by.by(refs)))...),
-				accessEntry(read, by.by(refs), as)}, nil
+			known := e.Evidence != nil && e.Evidence.Identities
+			if known {
+				members = append(members, record.Field("identities", record.BoolValue(true)))
+			}
+			out := []record.Value{record.ObjectValue(append(members, text("file_sha384", e.Files[0].Hash), record.Field("by", by.by(refs)))...),
+				accessEntry(read, by.by(refs), as)}
+			if known {
+				out = append(out, accessEntry(domain.AccessNote{ID: ids.New("vac"), What: domain.AccessIdentity}, by.by(refs), as))
+			}
+			return out, nil
 		})
 		if err != nil {
 			return err

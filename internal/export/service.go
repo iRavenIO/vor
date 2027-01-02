@@ -91,6 +91,11 @@ type Rows interface {
 	Before(ctx context.Context, asked int64, limit int, state, or string) ([]domain.Export, error)
 }
 
+// Openings says who a reference is.
+type Openings interface {
+	Openings(ctx context.Context, ref string) ([]record.Value, error)
+}
+
 // Commands sends the command that an export was made. A *queue.Conn is one.
 type Commands interface {
 	PublishAs(ctx context.Context, subject, id string, actor queue.Actor, data any) error
@@ -110,6 +115,10 @@ type Service struct {
 	Tenant, Origin string
 	// KeepHours gives the hours after which the files of an export are removed.
 	KeepHours func() int64
+	// SilentDays gives the days after which a sender counts as silent, for an evidence package.
+	SilentDays func() int64
+	// Openings opens the references of an evidence package. *persons.Persons is one.
+	Openings Openings
 	// Start runs the making of an export beside the request. Without it each runs on its own. Tests set it.
 	Start func(work func())
 }
@@ -147,6 +156,12 @@ func (s *Service) Ask(ctx context.Context, by credential.Caller, sender, stream 
 		return e, away(ctx, "database", err)
 	}
 	e.Asked = s.Clock.Now().UnixMilli()
+	s.begin(ctx, by, e)
+	return e, nil
+}
+
+// begin makes the files of an export beside the request.
+func (s *Service) begin(ctx context.Context, by credential.Caller, e domain.Export) {
 	note := domain.ExportNote{V: domain.NoteForm, ID: e.ID, Device: e.Device, Stream: e.Stream, By: domain.ExportBy{Kind: by.Kind, User: by.User, Key: by.Key, As: domain.As(by.Role)}}
 	actor := queue.Actor{Kind: by.Kind, ID: by.User}
 	if by.Kind == credential.Key {
@@ -162,7 +177,6 @@ func (s *Service) Ask(ctx context.Context, by credential.Caller, sender, stream 
 	} else {
 		go work()
 	}
-	return e, nil
 }
 
 // finish makes the files of an export and sends the command. Whatever fails, the export has failed and its files are
@@ -171,9 +185,12 @@ func (s *Service) finish(ctx context.Context, e domain.Export, note domain.Expor
 	var files []domain.ExportFile
 	var head int64
 	var err error
-	if e.Device == "" {
+	switch {
+	case e.Evidence != nil:
+		files, head, err = s.evidence(ctx, e)
+	case e.Device == "":
 		files, head, err = s.ledger(ctx, e)
-	} else {
+	default:
 		files, head, err = s.run(ctx, e)
 	}
 	kind := logx.Word("files")
@@ -209,39 +226,54 @@ var errDamaged = errors.New("export: a stored segment or block does not open")
 
 // run makes the two files of a run: the run in the format of the log, and what the ledger says of it.
 func (s *Service) run(ctx context.Context, e domain.Export) ([]domain.ExportFile, int64, error) {
-	held, err := s.Runs.Stored(ctx, e.Sender, e.Stream, verify.MaxRecords)
+	file, said, head, err := s.both(ctx, e.Sender, e.Device, e.Stream)
 	if err != nil {
 		return nil, 0, err
+	}
+	first, err := s.put(ctx, e.ID, e.Stream+".jsonl", file)
+	if err != nil {
+		return nil, 0, err
+	}
+	second, err := s.put(ctx, e.ID, e.Stream+".vor.jsonl", said)
+	if err != nil {
+		return nil, 0, err
+	}
+	return []domain.ExportFile{first, second}, head, nil
+}
+
+// both gives the bytes of the two files of a run, and the newest block.
+func (s *Service) both(ctx context.Context, sender, device, stream string) (file, said []byte, head int64, err error) {
+	held, err := s.Runs.Stored(ctx, sender, stream, verify.MaxRecords)
+	if err != nil {
+		return nil, nil, 0, err
 	}
 	if held.Damaged != nil {
-		return nil, 0, errDamaged
+		return nil, nil, 0, errDamaged
 	}
+	var out bytes.Buffer
+	if _, err := RunFile(&out, held.Run, held.Keys, held.Lines, s.Clock.Now()); err != nil {
+		return nil, nil, 0, err
+	}
+	said, head, err = s.said(ctx, device, stream, held.Blocks)
+	return out.Bytes(), said, head, err
+}
+
+// said gives the evidence file of a stream, and the newest block. read are blocks that were read already.
+func (s *Service) said(ctx context.Context, device, stream string, read []*ledger.Block) ([]byte, int64, error) {
 	now := s.Clock.Now()
-	var file bytes.Buffer
-	if _, err := RunFile(&file, held.Run, held.Keys, held.Lines, now); err != nil {
-		return nil, 0, err
-	}
-	blocks, head, err := s.about(ctx, e.Device, e.Stream, held.Blocks)
+	blocks, head, err := s.about(ctx, device, stream, read)
 	if err != nil {
 		return nil, 0, err
 	}
-	blocks, around, err := s.around(ctx, e.Device, e.Stream, blocks)
+	blocks, around, err := s.around(ctx, device, stream, blocks)
 	if err != nil {
 		return nil, 0, err
 	}
-	var evidence bytes.Buffer
-	if err := Evidence(&evidence, About{Origin: s.Origin, Tenant: s.Tenant, Device: e.Device, Stream: e.Stream, Made: now, Around: around}, blocks, head); err != nil {
+	var out bytes.Buffer
+	if err := Evidence(&out, About{Origin: s.Origin, Tenant: s.Tenant, Device: device, Stream: stream, Made: now, Around: around}, blocks, head); err != nil {
 		return nil, 0, err
 	}
-	first, err := s.put(ctx, e.ID, e.Stream+".jsonl", file.Bytes())
-	if err != nil {
-		return nil, 0, err
-	}
-	second, err := s.put(ctx, e.ID, e.Stream+".vor.jsonl", evidence.Bytes())
-	if err != nil {
-		return nil, 0, err
-	}
-	return []domain.ExportFile{first, second}, head.N, nil
+	return out.Bytes(), head.N, nil
 }
 
 // about gives the blocks that an evidence file may need, in order, and the newest block. The index says which blocks
@@ -398,37 +430,54 @@ func (s *Service) ledger(ctx context.Context, e domain.Export) ([]domain.ExportF
 	if head == nil {
 		return nil, 0, errors.New("export: the ledger has no block")
 	}
-	var objects []blob.Object
+	// A block that was written since is left for the next copy, so that the copy ends where its entry says.
 	last := ledger.Key(head.N)
+	objects, err := s.blocks(ctx, last, func(string) bool { return true })
+	if err != nil {
+		return nil, 0, err
+	}
+	file, err := s.tar(ctx, e.ID, "ledger.tar", objects, s.Sealed.Get)
+	if err != nil {
+		return nil, 0, err
+	}
+	return []domain.ExportFile{file}, head.N, nil
+}
+
+// blocks lists the objects of the ledger up to the one named last, as far as wanted says yes to their names.
+func (s *Service) blocks(ctx context.Context, last string, wanted func(key string) bool) ([]blob.Object, error) {
+	var objects []blob.Object
 	for after := ""; ; {
 		page, err := s.Sealed.List(ctx, ledger.Folder, after)
 		if err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 		if len(page) == 0 {
-			break
+			return objects, nil
 		}
 		for _, o := range page {
-			// A block that was written since is left for the next copy, so that the copy ends where its entry says.
-			if o.Key <= last {
+			if o.Key <= last && wanted(o.Key) {
 				objects = append(objects, o)
 			}
 		}
 		if after = page[len(page)-1].Key; after >= last {
-			break
+			return objects, nil
 		}
 	}
-	file := domain.ExportFile{Name: "ledger.tar", Key: folder + e.ID + "/ledger.tar", Bytes: TarSize(objects)}
+}
+
+// tar writes objects into one tar file of an export, while it reads them.
+func (s *Service) tar(ctx context.Context, id, name string, objects []blob.Object, get func(ctx context.Context, key string) (io.ReadCloser, error)) (domain.ExportFile, error) {
+	file := domain.ExportFile{Name: name, Key: folder + id + "/" + name, Bytes: TarSize(objects)}
 	sum := sha512.New384()
 	from, to := io.Pipe()
-	go func() { _ = to.CloseWithError(Tar(ctx, io.MultiWriter(to, sum), objects, s.Sealed.Get)) }()
-	_, err = s.Files.PutIfAbsent(ctx, file.Key, from, file.Bytes)
+	go func() { _ = to.CloseWithError(Tar(ctx, io.MultiWriter(to, sum), objects, get)) }()
+	_, err := s.Files.PutIfAbsent(ctx, file.Key, from, file.Bytes)
 	_ = from.CloseWithError(err)
 	if err != nil {
-		return nil, 0, err
+		return file, err
 	}
 	file.Hash = hashOf(sum.Sum(nil))
-	return []domain.ExportFile{file}, head.N, nil
+	return file, nil
 }
 
 // remove removes the files of an export, and tells whether none is left.

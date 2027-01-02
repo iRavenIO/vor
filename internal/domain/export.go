@@ -27,7 +27,7 @@ type ExportNote struct {
 	ID     string `json:"id"`
 	Device string `json:"device_id,omitempty"`
 	Stream string `json:"stream,omitempty"`
-	// File is the SHA-384 hash of the run file, or of the copy of the ledger.
+	// File is the SHA-384 hash of the run file, or of the copy of the ledger, or of the manifest of an evidence package.
 	File string   `json:"file_sha384"`
 	By   ExportBy `json:"by"`
 }
@@ -49,11 +49,28 @@ type Export struct {
 	By string
 	// Sender, Device and Stream name the run, and are empty for a copy of the ledger.
 	Sender, Device, Stream string
-	Files                  []ExportFile
+	// Evidence is what an evidence package was asked for, and nil for every other export.
+	Evidence *EvidenceAsked
+	Files    []ExportFile
 	// Head is the newest block when the files were made, and Block the block of the entry.
 	Head, Block int64
 	// Asked and Changed are times in milliseconds.
 	Asked, Changed int64
+}
+
+// EvidenceAsked is the period of an evidence package, in microseconds, and what else goes into it.
+type EvidenceAsked struct {
+	From    int64    `json:"from"`
+	To      int64    `json:"to"`
+	Samples []Sample `json:"samples,omitempty"`
+	// Identities asks for who the references in the package are.
+	Identities bool `json:"identities,omitempty"`
+}
+
+// Sample is a stream whose two export files go into an evidence package.
+type Sample struct {
+	Sender string `json:"sender"`
+	Stream string `json:"stream"`
 }
 
 // ExportFile is a file of an export. Hash is the SHA-384 hash of its bytes, written sha384: and 96 hex characters.

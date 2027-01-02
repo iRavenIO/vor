@@ -83,28 +83,12 @@ func listReviews(s *Service, w http.ResponseWriter, r *http.Request) error {
 			return away(r.Context(), "database", err)
 		}
 		gaps := []map[string]any{}
-		for _, gap := range uncovered(covered, in.From, in.To) {
+		for _, gap := range domain.Uncovered(covered, in.From, in.To) {
 			gaps = append(gaps, map[string]any{"from": stamp(gap[0]), "to": stamp(gap[1])})
 		}
 		out["gaps"] = gaps
 	}
 	return httpx.JSON(w, http.StatusOK, out)
-}
-
-// uncovered gives the stretches between from and to that none of the given ones covers. They come with the earliest first.
-func uncovered(covered [][2]int64, from, to int64) (out [][2]int64) {
-	for _, is := range covered {
-		if is[0] > from {
-			out = append(out, [2]int64{from, min(is[0], to)})
-		}
-		if from = max(from, is[1]); from >= to {
-			return out
-		}
-	}
-	if from < to {
-		out = append(out, [2]int64{from, to})
-	}
-	return out
 }
 
 // review shows what the signed block says of a review. Its words are read with their note.

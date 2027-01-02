@@ -197,32 +197,42 @@ func (s *Persons) write(ctx context.Context, ref string, number int, p Person) (
 
 // open reads an opening and gives the person and the commitment that the opening itself has.
 func (s *Persons) open(ctx context.Context, o object) (Person, string, error) {
+	p, v, err := s.unseal(ctx, o)
+	if err != nil {
+		return Person{}, "", err
+	}
+	line, err := v.Canonical()
+	return p, record.HashOf(line).String(), err
+}
+
+// unseal reads an opening and gives the person and the object that the commitment is the hash of.
+func (s *Persons) unseal(ctx context.Context, o object) (Person, record.Value, error) {
 	body, err := s.o.Objects.Get(ctx, o.name)
 	if errs.Is(err, "not_found") {
-		return Person{}, "", ErrNotOpened
+		return Person{}, record.Value{}, ErrNotOpened
 	}
 	if err != nil {
-		return Person{}, "", unavailable(err)
+		return Person{}, record.Value{}, unavailable(err)
 	}
 	defer func() { _ = body.Close() }()
 	sealed, err := io.ReadAll(io.LimitReader(body, maxObject+1))
 	if err != nil {
-		return Person{}, "", unavailable(err)
+		return Person{}, record.Value{}, unavailable(err)
 	}
 	if len(sealed) > maxObject {
-		return Person{}, "", ErrDiffers
+		return Person{}, record.Value{}, ErrDiffers
 	}
 	clearForm, err := s.o.Sealer.Open(ctx, sealKey, string(sealed), s.place(o.name))
 	if errors.Is(err, sealer.ErrOpen) {
-		return Person{}, "", ErrDiffers
+		return Person{}, record.Value{}, ErrDiffers
 	}
 	if err != nil {
-		return Person{}, "", unavailable(err)
+		return Person{}, record.Value{}, unavailable(err)
 	}
 	defer clear(clearForm)
 	v, err := record.Parse(clearForm, maxObject)
 	if err != nil {
-		return Person{}, "", ErrDiffers
+		return Person{}, record.Value{}, ErrDiffers
 	}
 	var p Person
 	p.ID, _ = v.Get("id").Text()
@@ -231,14 +241,13 @@ func (s *Persons) open(ctx context.Context, o object) (Person, string, error) {
 	text, _ := v.Get("salt").Text()
 	salt, err := base64.StdEncoding.DecodeString(text)
 	if err != nil || len(salt) != saltSize {
-		return Person{}, "", ErrDiffers
+		return Person{}, record.Value{}, ErrDiffers
 	}
 	again, err := openingOf(p, salt)
-	commit := record.HashOf(clearForm).String()
-	if err != nil || !bytes.Equal(again, clearForm) || partOf(commit) != o.part {
-		return Person{}, "", ErrDiffers
+	if err != nil || !bytes.Equal(again, clearForm) || partOf(record.HashOf(clearForm).String()) != o.part {
+		return Person{}, record.Value{}, ErrDiffers
 	}
-	return p, commit, nil
+	return p, v, nil
 }
 
 // remove deletes objects until none is there.
@@ -258,4 +267,25 @@ func matching(objects []object, commit string) (object, bool) {
 		return object{}, false
 	}
 	return objects[i], true
+}
+
+// Openings gives the openings of a reference as they are hashed, the oldest first, and none for one who was erased. It
+// needs only the objects, the sealer and the tenant.
+func (s *Persons) Openings(ctx context.Context, ref string) ([]record.Value, error) {
+	objects, err := s.list(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	var out []record.Value
+	for _, o := range objects {
+		_, v, err := s.unseal(ctx, o)
+		if errors.Is(err, ErrNotOpened) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, nil
 }

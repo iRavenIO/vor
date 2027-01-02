@@ -57,7 +57,7 @@ An entry is canonical JSON of an object with a member `kind`. A reader that does
 | `clock` | `state`, `sources` (list of `{"name","offset_us"}`) |
 | `timestamp` | `epoch`, `n`, `hash` (of the header of block n), `form` (`rfc3161`), `token` (base64), `tsa` (digest of the certificate) |
 | `access` | `id` (`vac_` and 26 characters), `what` (`content`, `export`, `identity`, `copy`, `verify`, or `session` for the first request of a session of an auditor), `by`, `as` (`member` or `auditor`); for a read of a stream also `device_id` and `stream`, and for a read of content the records `from` and `to` |
-| `export` | `id` (`vxp_` and 26 characters), `file_sha384`, `by`; for a run also `device_id` and `stream` |
+| `export` | `id` (`vxp_` and 26 characters), `file_sha384` (of the run file, of the copy of the ledger, or of the manifest of an evidence package), `by`; for a run also `device_id` and `stream`; optional `identities` (true: the package says who the references are) |
 | `setting` | `name`, `old`, `new`, `by` |
 | `tombstone` | For records: `device_id`, `stream`, `first`, `last` (the records that ended), `head` (hash of record `last`), `cause` (`request`, `retention`, `erasure`), `by`, `said` (hash of the reason), `note` (`vnt_` and 26 characters: the text beside the chain), `second` (who confirmed it, in the form of `by`; only where two persons were needed). The data keys of those records are destroyed, so their segments stay and open no more. After the cause `retention` the stream can go on, also when `last` was its newest record. After another cause a tombstone over the newest record closes it |
 | `tombstone` | For a note: `note` (the note that ended), `cause` (`request`, `retention`), `by`. It has no `device_id`, no `stream` and no `ref`: in a tombstone that has one of them, `note` is the reason. The object of the note is removed |
@@ -86,6 +86,8 @@ Entries that `vor-verify` reads and that a later version writes:
 
 - `classes`: one object `{"class","changes"}` for each class that a `retention` entry named, in the order of the names. `changes` has one object for each such entry, in the order of the ledger, with its `ground`, `min_days`, and `max_days` and `from` where the entry has them. A change that does not count yet is in it too. One that was withdrawn is not, and a class without a change is left out.
 - `holds`: one object for each hold that was not released, in the order of the ids, with its `id`, `scope`, and `device_id`, `stream` and `ref` where the entry has them.
+
+`senders` in a header is the hash (zero byte first) over the canonical JSON of a list with one object for each sender, in the order of the device ids: `device_id`, `id`, `owner`, `sort`, `state` (`pending`, `active`, `retired`, `forked`), `key_ids` (the keys that count now, sorted), `block` (of the enrolment); and where the sender has them `class`, `next` and `next_from` (a class that counts from a time on), `previous` (the older sender it is linked to), and `past` (one `{"key_id","until"}` for each key that counts no more, in the order of the ids).
 
 A member that would say nothing (an empty text, or 0 for `max_days` or `from`) is left out of the entry.
 

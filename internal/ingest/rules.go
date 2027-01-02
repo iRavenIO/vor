@@ -77,9 +77,19 @@ func rulesOf(changes []domain.ClassChange, holds []domain.Hold) rules {
 // order of the ledger, and the holds that stand, in the order of their ids. A change has from only when its entry names
 // one, so the digest does not hang on the time of a block.
 func (r rules) digest() string {
+	classes, holds := r.lists()
+	line, err := record.ObjectValue(record.Field("classes", record.ArrayValue(classes...)), record.Field("holds", record.ArrayValue(holds...))).Canonical()
+	if err != nil {
+		return "" // no such value: the members are texts and whole numbers
+	}
+	sum := sha512.Sum384(line)
+	return "sha384:" + hex.EncodeToString(sum[:])
+}
+
+// lists gives the classes and the holds as the digest takes them.
+func (r rules) lists() (classes, holds []record.Value) {
 	text := func(name, value string) record.Member { return record.Field(name, record.TextValue(value)) }
 	whole := func(name string, value int64) record.Member { return record.Field(name, record.WholeValue(value)) }
-	var classes, holds []record.Value
 	for _, name := range slices.Sorted(maps.Keys(r.classes)) {
 		var changes []record.Value
 		for _, c := range r.classes[name] {
@@ -104,12 +114,7 @@ func (r rules) digest() string {
 		}
 		holds = append(holds, record.ObjectValue(members...))
 	}
-	line, err := record.ObjectValue(record.Field("classes", record.ArrayValue(classes...)), record.Field("holds", record.ArrayValue(holds...))).Canonical()
-	if err != nil {
-		return "" // no such value: the members are texts and whole numbers
-	}
-	sum := sha512.Sum384(line)
-	return "sha384:" + hex.EncodeToString(sum[:])
+	return classes, holds
 }
 
 // fold takes an entry of block n, which has the time at, into the rules. It gives errRule for one that the rules before

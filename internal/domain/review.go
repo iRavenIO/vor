@@ -31,3 +31,19 @@ type ReviewsAsked struct {
 	Place int
 	Limit int
 }
+
+// Uncovered gives the stretches between from and to that none of the given ones covers. They come with the earliest first.
+func Uncovered(covered [][2]int64, from, to int64) (out [][2]int64) {
+	for _, is := range covered {
+		if is[0] > from {
+			out = append(out, [2]int64{from, min(is[0], to)})
+		}
+		if from = max(from, is[1]); from >= to {
+			return out
+		}
+	}
+	if from < to {
+		out = append(out, [2]int64{from, to})
+	}
+	return out
+}

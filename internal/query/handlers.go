@@ -48,6 +48,8 @@ func Register(rt *authz.Router, service func() *Service) {
 	rt.Handle("POST /vor/v1/senders/{id}/streams/{stream}/verify", with(verifyStream), records)
 	rt.Handle("POST /vor/v1/exports", with(askExport), exports)
 	rt.Handle("GET /vor/v1/exports/{id}", with(oneExport), exports)
+	rt.Handle("POST /vor/v1/evidence", with(askEvidence), evidences)
+	rt.Handle("GET /vor/v1/evidence/{id}", with(oneEvidence), evidences)
 	rt.Handle("GET /vor/v1/notes/{id}", with(oneNote), content)
 	rt.Handle("GET /vor/v1/retention", with(listClasses), chain)
 	rt.Handle("GET /vor/v1/access", with(listAccesses), chain)
@@ -63,9 +65,13 @@ var exports = authz.Rule{Permission: "vor.export"}
 // exportOf is an export as the routes show it.
 func exportOf(s *Service, e domain.Export, files []ExportFile) map[string]any {
 	out := map[string]any{"id": e.ID, "state": e.State, "asked_at": stamp(e.Asked * 1000), "remove_at": stamp(s.Exports.RemoveAt(e) * 1000)}
-	if e.Device == "" {
+	switch {
+	case e.Evidence != nil:
+		out["from"], out["to"], out["identities"] = stamp(e.Evidence.From), stamp(e.Evidence.To), e.Evidence.Identities
+		out["samples"] = append([]domain.Sample{}, e.Evidence.Samples...)
+	case e.Device == "":
 		out["ledger"] = true
-	} else {
+	default:
 		out["sender"], out["device_id"], out["stream"] = e.Sender, e.Device, e.Stream
 	}
 	if e.State != domain.ExportReady {
@@ -123,6 +129,10 @@ func oneExport(s *Service, w http.ResponseWriter, r *http.Request) error {
 		return errs.New("store_unavailable", map[string]any{"store": "objects"})
 	}
 	e, files, err := s.Exports.One(r.Context(), r.PathValue("id"))
+	if e.Evidence != nil {
+		// It has a route and a permission of its own.
+		return errs.New("export_not_found")
+	}
 	if err != nil {
 		return err
 	}

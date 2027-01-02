@@ -32,8 +32,8 @@ func init() {
 	authz.RegisterRole("reader", "vor.senders.read", "vor.records.read", "vor.ledger.read")
 	authz.RegisterRole("admin", "vor.senders.read", "vor.records.read", "vor.ledger.read", "vor.content.read", "vor.export")
 	authz.RegisterRole("carrier", "vor.export")
-	authz.RegisterRole("auditor", "vor.senders.read", "vor.records.read", "vor.ledger.read")
-	authz.RegisterGrant("auditor", "vor.content.read")
+	authz.RegisterRole("auditor", "vor.senders.read", "vor.records.read", "vor.ledger.read", "vor.evidence.read")
+	authz.RegisterGrant("auditor", "vor.content.read", "vor.identity.read")
 }
 
 var errAway = errors.New("the store does not answer")

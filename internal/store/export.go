@@ -22,6 +22,8 @@ type asked struct {
 	Device string `json:"device_id,omitempty"`
 	Stream string `json:"stream,omitempty"`
 	Ledger bool   `json:"ledger,omitempty"`
+
+	Evidence *domain.EvidenceAsked `json:"evidence,omitempty"`
 }
 
 const exportColumns = "id, state, by_ref, asked, files, head, block, created_at, updated_at"
@@ -36,13 +38,13 @@ func exportOf(rows *rq.Rows) (domain.Export, error) {
 	if err := json.Unmarshal([]byte(what), &a); err != nil {
 		return out, err
 	}
-	out.Sender, out.Device, out.Stream = a.Sender, a.Device, a.Stream
+	out.Sender, out.Device, out.Stream, out.Evidence = a.Sender, a.Device, a.Stream, a.Evidence
 	return out, json.Unmarshal([]byte(files), &out.Files)
 }
 
 // Add writes a new export, in the state pending.
 func (s *Exports) Add(ctx context.Context, e domain.Export) error {
-	what, err := json.Marshal(asked{Sender: e.Sender, Device: e.Device, Stream: e.Stream, Ledger: e.Device == ""})
+	what, err := json.Marshal(asked{Sender: e.Sender, Device: e.Device, Stream: e.Stream, Ledger: e.Device == "" && e.Evidence == nil, Evidence: e.Evidence})
 	if err != nil {
 		return err
 	}

@@ -58,6 +58,7 @@ type Marks interface {
 // Exports makes exports and gives them out. *export.Service is one.
 type Exports interface {
 	Ask(ctx context.Context, by credential.Caller, sender, stream string, whole bool) (domain.Export, error)
+	AskEvidence(ctx context.Context, by credential.Caller, asked domain.EvidenceAsked) (domain.Export, error)
 	One(ctx context.Context, id string) (domain.Export, []ExportFile, error)
 	RemoveAt(e domain.Export) int64
 }
