@@ -19,7 +19,7 @@ type Trace interface {
 	Insert(ctx context.Context, table string, rows [][]any) error
 }
 
-// Index is the index of one ledger in ClickHouse: four tables that replace a row with the same key.
+// Index is the index of one ledger in ClickHouse: five tables that replace a row with the same key.
 type Index struct {
 	// Conn gives the connection to the store that is set now. domain.ErrNoIndex: there is none.
 	Conn   func(ctx context.Context) (Trace, error)
@@ -28,7 +28,7 @@ type Index struct {
 }
 
 // IndexTables are the tables of the index, in the order in which a block is written.
-var IndexTables = []string{"records", "segments", "streams", "ledger"}
+var IndexTables = []string{"records", "segments", "streams", "access", "ledger"}
 
 // atOnce is how many rows one insert carries.
 const atOnce = 20000
@@ -150,6 +150,13 @@ func (x *Index) Write(ctx context.Context, b domain.IndexedBlock) error {
 		return err
 	}
 	rows = nil
+	for _, a := range b.Accesses {
+		rows = append(rows, []any{x.Tenant, uint64(b.N), uint32(a.I), at, a.ID, a.What, a.Sender, a.Stream, a.Ref, a.For})
+	}
+	if err := insert(ctx, conn, x.table("access"), rows); err != nil {
+		return err
+	}
+	rows = nil
 	for _, e := range b.Entries {
 		rows = append(rows, []any{x.Tenant, uint64(b.N), uint32(e.I), at, e.Kind, e.Sender, e.Stream})
 	}
@@ -166,7 +173,8 @@ func contains[T comparable](all []T, one T) bool {
 }
 
 // Newest gives the newest block with an entry that names a stream, as far as the index knows, and how far the index has
-// reached. It is the block of the newest segment, or a later block with an entry of another kind for the stream.
+// reached. It is the block of the newest segment, or a later block with an entry of another kind for the
+// stream. That somebody read the stream says nothing of its state, so such an entry does not count.
 func (x *Index) Newest(ctx context.Context, device, stream string) (block, reached int64, found bool, err error) {
 	conn, err := x.Conn(ctx)
 	if err != nil {
@@ -181,7 +189,8 @@ func (x *Index) Newest(ctx context.Context, device, stream string) (block, reach
 	if err != nil {
 		return 0, 0, false, err
 	}
-	if _, err = one(ctx, conn, x.sql("SELECT toUInt64(max(n)) FROM {vor}.ledger FINAL WHERE tenant = ? AND n > ? AND sender = ? AND stream = ?"),
+	if _, err = one(ctx, conn, x.sql("SELECT toUInt64(max(n)) FROM {vor}.ledger FINAL WHERE tenant = ? AND n > ? AND sender = ? AND stream = ?"+
+		" AND kind != 'access'"),
 		[]any{x.Tenant, n, device, stream}, &later); err != nil {
 		return 0, 0, false, err
 	}
@@ -232,14 +241,14 @@ func (x *Index) Covering(ctx context.Context, device, stream string, seq int64) 
 	return int64(n), object, found, err
 }
 
-// Empty removes every row of this ledger from the four tables, and answers when they are gone.
+// Empty removes every row of this ledger from the five tables, and answers when they are gone.
 func (x *Index) Empty(ctx context.Context) error {
 	conn, err := x.Conn(ctx)
 	if err != nil {
 		return err
 	}
 	// The entries go first: with them gone the index has reached nothing, whatever else is still there.
-	for _, table := range []string{"ledger", "streams", "segments", "records"} {
+	for _, table := range []string{"ledger", "access", "streams", "segments", "records"} {
 		if err := conn.Exec(ctx, x.sql("ALTER TABLE {vor}."+table+" DELETE WHERE tenant = ? SETTINGS mutations_sync = 2"), x.Tenant); err != nil {
 			return err
 		}
@@ -259,6 +268,8 @@ var dumps = map[string]string{
 	"streams": "SELECT concat(sender, ' ', stream, ' ', toString(toUnixTimestamp64Micro(first_ts)), ' ', " +
 		"toString(toUnixTimestamp64Micro(last_ts)), ' ', toString(last_seq), ' ', toString(records), ' ', state) " +
 		"FROM {vor}.streams FINAL WHERE tenant = ? ORDER BY sender, stream",
+	"access": "SELECT concat(toString(n), ' ', toString(i), ' ', toString(toUnixTimestamp64Micro(at)), ' ', id, ' ', what, ' ', sender, ' ', stream, ' ', " +
+		"ref, ' ', for_ref) FROM {vor}.access FINAL WHERE tenant = ? ORDER BY n, i",
 	"ledger": "SELECT concat(toString(n), ' ', toString(i), ' ', toString(toUnixTimestamp64Micro(at)), ' ', kind, ' ', sender, ' ', stream) " +
 		"FROM {vor}.ledger FINAL WHERE tenant = ? ORDER BY n, i",
 }

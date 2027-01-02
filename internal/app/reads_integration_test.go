@@ -16,12 +16,22 @@ import (
 	"github.com/iRavenIO/odin/pkg/clock"
 	"github.com/iRavenIO/odin/pkg/httpx"
 	"github.com/iRavenIO/odin/pkg/ids"
+	"github.com/iRavenIO/odin/pkg/queue"
+	"github.com/iRavenIO/vor/internal/domain"
+	ingestion "github.com/iRavenIO/vor/internal/ingest"
 	"github.com/iRavenIO/vor/internal/ledger"
 	"github.com/iRavenIO/vor/internal/note"
 	querying "github.com/iRavenIO/vor/internal/query"
 	"github.com/iRavenIO/vor/internal/segment"
 	"github.com/iRavenIO/vor/internal/store"
 )
+
+// noting gives the command of a read to the program that writes the ledger, with no queue between.
+type noting struct{ reads *ingestion.Reads }
+
+func (n noting) PublishAs(ctx context.Context, _, _ string, _ queue.Actor, data any) error {
+	return n.reads.Note(ctx, data.(domain.AccessNote))
+}
 
 // reading gives a copy whose calls go to the read routes, over the stores of the stack and the index of the test.
 func (c *sendingCopy) reading(t *testing.T, x *indexed) *sendingCopy {
@@ -38,6 +48,8 @@ func (c *sendingCopy) reading(t *testing.T, x *indexed) *sendingCopy {
 		Texts:     &note.Reader{Objects: c.objects, Opener: p.sealer, Tenant: c.stack.Tenant},
 		Holds:     &store.Rules{DB: c.db, Tenant: c.stack.Tenant, Clock: clock.System{}},
 		Classes:   &store.Rules{DB: c.db, Tenant: c.stack.Tenant, Clock: clock.System{}},
+		Accesses:  x.rows,
+		Commands:  noting{&ingestion.Reads{People: c.people, Ledger: c.ledger, Blocks: c.reader, Clock: clock.System{}}},
 		Clock:     clock.System{},
 	}
 	rt := authz.NewRouter(authz.Deps{Limits: httpx.Limits{Product: product, Cache: c.stack.Cache(), Clock: clock.System{}, Proxies: 1},
@@ -77,7 +89,6 @@ func TestReads_WhatADeviceSent(t *testing.T) {
 	require.NoError(t, c.registry.Keep(ctx))
 	require.NoError(t, x.indexer.Sweep(ctx))
 	lines, _ := d.Lines(t, run, 1, 8)
-	top, _ := s.blocks(t)
 
 	// The senders.
 	status, answer = r.call(t, "GET", "/vor/v1/senders?state=active", reader, nil)
@@ -168,7 +179,8 @@ func TestReads_WhatADeviceSent(t *testing.T) {
 		require.Equal(t, entries[i].Kind, one.(map[string]any)["kind"])
 	}
 
-	// The ledger.
+	// The ledger. Two of the reads above have their entry in it.
+	top, _ := s.blocks(t)
 	newest, err := s.reader.Block(ctx, top)
 	require.NoError(t, err)
 	status, answer = r.call(t, "GET", "/vor/v1/ledger/head", reader, nil)

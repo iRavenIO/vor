@@ -57,7 +57,7 @@ func (c *sendingCopy) index(t *testing.T) *indexed {
 	return x
 }
 
-// tables gives every row of the four tables as text.
+// tables gives every row of the five tables as text.
 func (x *indexed) tables(t *testing.T) map[string][]string {
 	t.Helper()
 	out := map[string][]string{}

@@ -8,6 +8,7 @@ import (
 	"github.com/iRavenIO/aviary/go/record"
 	"github.com/iRavenIO/odin/pkg/ids"
 	"github.com/iRavenIO/vor/internal/clock"
+	"github.com/iRavenIO/vor/internal/domain"
 )
 
 // form is the type of a member. No form takes a text that a person typed: what is in the ledger can never be taken out.
@@ -272,6 +273,20 @@ var kinds = map[string]object{
 		"file_sha384": {form: hashed{}},
 		"by":          {form: actor},
 	},
+	// Somebody read: what the records from to to say, or with verify what a check of a run in place found. Or somebody took
+	// a run out, or with copy the whole ledger. The names of the one who read lie beside the chain, as for every act.
+	KindAccess: {
+		"kind": {form: words{KindAccess}},
+		"id":   {form: id("vac")},
+		"what": {form: words{domain.AccessContent, domain.AccessExport, domain.AccessIdentity, domain.AccessCopy, domain.AccessVerify,
+			domain.AccessSession}},
+		"device_id": {form: device{}, optional: true},
+		"stream":    {form: stream{}, optional: true},
+		"from":      {form: whole{}, optional: true},
+		"to":        {form: whole{}, optional: true},
+		"by":        {form: actor},
+		"as":        {form: words{domain.AsMember, domain.AsAuditor}},
+	},
 	// The records first to last of a stream ended: the data keys that their segments name are destroyed, and nobody reads
 	// them again. head is the hash of record last. said is the hash of why, and note the text beside the chain. That the
 	// stream stands there is for package ingest to ask. One that names a note and no stream ends the note: its object is
@@ -345,16 +360,16 @@ var kinds = map[string]object{
 var Settings = []string{"vor.backup.keep_days"}
 
 // reserved are the kinds that have a meaning in the form and that this version does not write yet.
-var reserved = []string{"access", "review", "alert",
+var reserved = []string{"review", "alert",
 	"writer", "copy", "witness", "tree", "renewal", "repaired"}
 
 // numbers has the number of the form of each kind, as forms.txt lists it.
 var numbers = map[string]int{kindEpoch: 1, kindIdle: 1, KindPerson: 1, KindSender: 1, KindSegment: 1, KindSetting: 1, KindClock: 1, KindFork: 1,
-	KindTimestamp: 1, KindExport: 1, KindTombstone: 1, KindHold: 1, KindRelease: 1, KindRetention: 1, KindWithdrawn: 1}
+	KindTimestamp: 1, KindExport: 1, KindTombstone: 1, KindHold: 1, KindRelease: 1, KindRetention: 1, KindWithdrawn: 1, KindAccess: 1}
 
 // written are the kinds that this version writes.
 var written = []string{kindEpoch, kindIdle, KindPerson, KindSender, KindSegment, KindSetting, KindClock, KindFork, KindTimestamp, KindExport, KindTombstone, KindHold, KindRelease,
-	KindRetention, KindWithdrawn}
+	KindRetention, KindWithdrawn, KindAccess}
 
 // Forms gives every kind of entry that this version knows, as the name of its line in forms.txt, with its number. A kind
 // without a number has 0, which no line can say.

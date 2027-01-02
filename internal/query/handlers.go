@@ -47,6 +47,7 @@ func Register(rt *authz.Router, service func() *Service) {
 	rt.Handle("GET /vor/v1/exports/{id}", with(oneExport), exports)
 	rt.Handle("GET /vor/v1/notes/{id}", with(oneNote), content)
 	rt.Handle("GET /vor/v1/retention", with(listClasses), chain)
+	rt.Handle("GET /vor/v1/access", with(listAccesses), chain)
 	rt.Handle("GET /vor/v1/holds", with(listHolds), chain)
 	rt.Handle("GET /vor/v1/ledger/head", with(ledgerHead), chain)
 	rt.Handle("GET /vor/v1/ledger/blocks", with(listBlocks), chain)
@@ -375,6 +376,9 @@ func verifyStream(s *Service, w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if err := traced(s, r, id, domain.AccessNote{What: domain.AccessVerify, Stream: stream}); err != nil {
+		return err
+	}
 	out := map[string]any{"verdict": is.State, "records": is.Records, "sealed_through": is.SealedThrough}
 	if is.State == verify.Fault {
 		fault := map[string]any{"kind": is.Kind}
@@ -387,6 +391,19 @@ func verifyStream(s *Service, w http.ResponseWriter, r *http.Request) error {
 		out["fault"], out["faults"] = fault, is.Count
 	}
 	return httpx.JSON(w, http.StatusOK, out)
+}
+
+// traced has the ledger say that the caller reads something of a sender.
+func traced(s *Service, r *http.Request, sender string, note domain.AccessNote) error {
+	is, found, err := s.Senders.One(r.Context(), sender)
+	if err != nil {
+		return away(r.Context(), "database", err)
+	}
+	if !found {
+		return errs.New("sender_not_found")
+	}
+	note.Device = is.DeviceID
+	return s.trace(r.Context(), credential.From(r.Context()), note)
 }
 
 func listRecords(s *Service, w http.ResponseWriter, r *http.Request) error {
@@ -422,6 +439,13 @@ func listRecords(s *Service, w http.ResponseWriter, r *http.Request) error {
 	rows, next, err := s.Records(r.Context(), id, stream, from, q["kind"], page.Limit, whole)
 	if err != nil {
 		return err
+	}
+	// A page without a record hands out no content.
+	if whole && len(rows) > 0 {
+		if err := traced(s, r, id, domain.AccessNote{What: domain.AccessContent, Stream: stream, From: from, To: rows[len(rows)-1].Seq}); err != nil {
+			return err
+		}
+		w.Header().Set("Cache-Control", "no-store")
 	}
 	out := map[string]any{}
 	if next > 0 {

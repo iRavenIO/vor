@@ -78,9 +78,15 @@ func (e *exporting) made(whole bool) domain.ExportNote {
 // entries gives the entries export of the ledger, with their blocks.
 func (e *exporting) entries() (lines []string, blocks []int64) {
 	e.w.t.Helper()
-	require.NoError(e.w.t, e.w.reader().Blocks(e.w.t.Context(), 0, func(b *ledger.Block) error {
+	return entriesOf(e.w.t, e.w, ledger.KindExport)
+}
+
+// entriesOf gives the entries of one kind, with their blocks.
+func entriesOf(t *testing.T, w *world, kind string) (lines []string, blocks []int64) {
+	t.Helper()
+	require.NoError(t, w.reader().Blocks(t.Context(), 0, func(b *ledger.Block) error {
 		for _, entry := range b.Entries {
-			if entry.Kind == ledger.KindExport {
+			if entry.Kind == kind {
 				lines, blocks = append(lines, string(entry.Line)), append(blocks, b.N)
 			}
 		}
@@ -107,6 +113,12 @@ func TestNote_OneEntryForAnExport(t *testing.T) {
 	require.Equal(t, []string{"person", row.By}, []string{text(value.Get("by"), "kind"), text(value.Get("by"), "ref")})
 	// Nothing in the entry says who it was.
 	require.NotContains(t, lines[0], note.By.User)
+	// The same block says that somebody read the run.
+	reads, at := entriesOf(t, e.w, ledger.KindAccess)
+	require.Len(t, reads, 1)
+	require.Equal(t, blocks, at)
+	require.Contains(t, reads[0], `"what":"export"`)
+	require.Contains(t, reads[0], row.By)
 	require.Equal(t, []string{"odin.vor.export.made"}, e.w.told.events["vor-export-"+note.ID])
 
 	// The same command again: no second entry. The event goes out under the same id, which the queue takes once.

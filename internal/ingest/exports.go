@@ -59,7 +59,8 @@ func (x *Exporter) entered(ctx context.Context, e domain.Export) (block int64, b
 	return block, by, err
 }
 
-// Note takes the command that the files of an export were made, and writes the entry of it. The same command twice
+// Note takes the command that the files of an export were made, and writes the entry of it, with the one that says
+// that somebody read. Until then the export is not ready, so nothing is handed out before. The same command twice
 // gives one entry: the table says whether the entry was written, and where the table could not be told, the ledger
 // itself is asked. An error means that the command must come again.
 func (x *Exporter) Note(ctx context.Context, note domain.ExportNote) error {
@@ -96,13 +97,18 @@ func (x *Exporter) Note(ctx context.Context, note domain.ExportNote) error {
 		return err
 	}
 	if block == 0 {
+		read := domain.AccessNote{ID: ids.New("vac"), What: domain.AccessExport, Device: e.Device, Stream: e.Stream}
+		if e.Device == "" {
+			read.What = domain.AccessCopy
+		}
 		receipt, err := x.People.Append(ctx, by.people(), func(refs []string) ([]record.Value, error) {
 			ref = refs[0]
 			members := []record.Member{text("kind", ledger.KindExport), text("id", e.ID)}
 			if e.Device != "" {
 				members = append(members, text("device_id", e.Device), text("stream", e.Stream))
 			}
-			return []record.Value{record.ObjectValue(append(members, text("file_sha384", e.Files[0].Hash), record.Field("by", by.by(refs)))...)}, nil
+			return []record.Value{record.ObjectValue(append(members, text("file_sha384", e.Files[0].Hash), record.Field("by", by.by(refs)))...),
+				accessEntry(read, by.by(refs))}, nil
 		})
 		if err != nil {
 			return err
