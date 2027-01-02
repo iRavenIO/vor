@@ -30,7 +30,7 @@ func TestBehind_AnOlderCopyIsPutBack(t *testing.T) {
 			c.stop()
 
 			ctx, blob := t.Context(), s.stack.Blob(product)
-			n := int64(answer["block"].(float64))
+			n := int64(answer["held"].(map[string]any)["block"].(float64))
 			body, err := blob.Get(ctx, ledger.Key(n))
 			require.NoError(t, err)
 			block, err := io.ReadAll(body)
