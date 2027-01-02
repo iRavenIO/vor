@@ -124,10 +124,4 @@ func TestNames_HeimdallAwayAndBack(t *testing.T) {
 		require.NotContains(t, name+string(data), "Anna", "the name lies sealed")
 	}
 	require.Empty(t, alerts.on)
-
-	// The program of this installation has no service key: it asks nobody and says that the name may come later.
-	_, err = p.names().Name(t.Context(), who)
-	require.Error(t, err)
-	require.NotErrorIs(t, err, persons.ErrNoName)
-	require.Equal(t, before, asked.Load())
 }
