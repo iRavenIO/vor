@@ -62,6 +62,9 @@ const (
 	KindTimestamp = "timestamp"
 	// KindExport is the entry of a run, or of the whole ledger, that somebody took out of Vör.
 	KindExport = "export"
+	// KindWriter is the entry of a version that began to write, and KindAlert that of an alert that rose or ended.
+	KindWriter = "writer"
+	KindAlert  = "alert"
 	// KindReview is the entry of somebody who reviewed what was logged.
 	KindReview = "review"
 	// KindAccess is an entry that says that somebody read.

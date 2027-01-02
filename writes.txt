@@ -1,4 +1,5 @@
 entry.access
+entry.alert
 entry.clock
 entry.epoch
 entry.export
@@ -15,3 +16,4 @@ entry.setting
 entry.timestamp
 entry.tombstone
 entry.withdrawn
+entry.writer

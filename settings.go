@@ -12,6 +12,11 @@ import (
 //go:embed migrations/*.sql migrations/clickhouse/*.sql
 var Migrations embed.FS
 
+// Forms is the list of every form that this version stores.
+//
+//go:embed forms.txt
+var Forms []byte
+
 // serviceKey is the name of the setting that holds Vör's key for Heimdall.
 const serviceKey = "vor.heimdall.service_key"
 

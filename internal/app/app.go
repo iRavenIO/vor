@@ -125,15 +125,17 @@ func readBoot(get func(string) string) (boot, error) {
 
 type program struct {
 	boot
-	service  string
-	db       *rq.DB
-	cache    cache.Client
-	queue    *queue.Conn
-	sealer   *sealer.Sealer
-	install  *install.Reader
-	files    fs.FS
-	settings *settings.Set
-	keys     *store.ReceiptKeys
+	service string
+	db      *rq.DB
+	cache   cache.Client
+	queue   *queue.Conn
+	sealer  *sealer.Sealer
+	install *install.Reader
+	files   fs.FS
+	// chronicle has the ledger say what happens to Vör itself. Only ingest has one.
+	chronicle *chronicle
+	settings  *settings.Set
+	keys      *store.ReceiptKeys
 	// objects are the areas of the object store, in the ingest service, once the settings are there.
 	objects atomic.Pointer[areas]
 	// senders does the acts on senders, in the ingest service, once the ledger is followed.

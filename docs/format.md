@@ -76,6 +76,8 @@ Entries that `vor-verify` reads and that a later version writes:
 | `retention` | `class` (name), `min_days`, `max_days` (optional), `ground` (`law`, `claims`, `policy`), `from` (time from which it counts; absent: the time of its block), `state`, `by`, `second` (optional: who confirmed it) |
 | `withdrawn` | `class` and `from` of a change that does not count yet: it is taken back. Also `state`, `by` |
 | `review` | `scope` (`stream`, `sender`, `tenant`), `device_id`, `stream` (as the scope needs them), `from` and `to` (the time it covers), `result` (`clean` or `findings`), `said`, `note`, `by` |
+| `writer` | `version`, `forms` (the SHA-384 hash of the list of forms of that version) |
+| `alert` | `key`; and either `state` (`raised` or `cleared`), or `said`, `note` and `by` (what somebody says of it) |
 | `hold` | `id`, `scope` (`stream`, `sender`, `person`, `tenant`), `device_id`, `stream`, `ref` (as the scope needs them), `said`, `note`, `state`, `by` |
 | `release` | `hold` (the id), `said`, `note`, `state`, `by` |
 

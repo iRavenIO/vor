@@ -61,6 +61,7 @@ func Register(rt *authz.Router, service func() *Service) {
 	holds := authz.Rule{Permission: "vor.holds.write"}
 	rt.Handle("POST /vor/v1/acts/holds", with(createHold), holds, httpx.Idempotent())
 	rt.Handle("POST /vor/v1/acts/holds/{id}/release", with(releaseHold), holds, httpx.Idempotent())
+	rt.Handle("POST /vor/v1/acts/alerts/{key}/note", with(noteAlert), authz.Rule{Permission: "vor.alerts.write"}, httpx.Idempotent())
 	rt.Handle("POST /vor/v1/acts/reviews", with(createReview), authz.Rule{Permission: "vor.reviews.write"}, httpx.Idempotent())
 	rt.Handle("POST /vor/v1/acts/ledger/restore", with(acceptRestore), authz.Rule{Permission: "vor.ledger.restore"}, httpx.Idempotent())
 	rt.Handle("POST /vor/v1/acts/ledger/keys", with(renewKeys), authz.Rule{Permission: "vor.ledger.keys"}, httpx.Idempotent())
@@ -436,6 +437,20 @@ func createHold(s *Service, w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	return httpx.JSON(w, http.StatusOK, out)
+}
+
+func noteAlert(s *Service, w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Text string `json:"text"`
+	}
+	if err := httpx.Decode(r, &in, 0); err != nil {
+		return err
+	}
+	block, err := s.NoteAlert(r.Context(), by(r), r.PathValue("key"), in.Text)
+	if err != nil {
+		return err
+	}
+	return httpx.JSON(w, http.StatusOK, map[string]any{"key": r.PathValue("key"), "block": block})
 }
 
 func createReview(s *Service, w http.ResponseWriter, r *http.Request) error {

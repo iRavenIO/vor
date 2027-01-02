@@ -138,7 +138,7 @@ func (s *sending) copy(t *testing.T) *sendingCopy {
 	q, objects := s.stack.Queue(), s.stack.Blob(product)
 	rows := &store.Senders{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}}
 	reg := ingestion.NewRegistry(ingestion.RegistryOptions{Rows: rows, Chain: s.reader, Events: q, Alerts: s.alerts, Clock: clock.System{}})
-	set := newEntered(&store.Settings{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}}, func(string) int64 { return 35 })
+	set := newEntered(&store.Settings{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}}, func(string) string { return "35" })
 	area := &held{Store: objects, meet: s.meet}
 	segments := segment.New(segment.Options{Sealed: area, Working: area, Sealer: p.sealer, Clock: clock.System{}, Tenant: s.stack.Tenant})
 	deletions := &ingestion.Deleter{Rows: &store.Deletions{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}}, Chain: s.reader,
