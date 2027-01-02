@@ -3,8 +3,13 @@
 package app
 
 import (
+	"context"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"math/big"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +21,9 @@ import (
 	"github.com/iRavenIO/odin/pkg/queue"
 	"github.com/iRavenIO/vor/internal/apitest"
 	ingestion "github.com/iRavenIO/vor/internal/ingest"
+	"github.com/iRavenIO/vor/internal/ledger"
+	"github.com/iRavenIO/vor/internal/stamp"
+	"github.com/iRavenIO/vor/internal/stamp/stamptest"
 	"github.com/iRavenIO/vor/internal/store"
 	"github.com/iRavenIO/vor/internal/verify"
 )
@@ -149,4 +157,53 @@ func TestSilence_KeepsWhenASenderWasHeard(t *testing.T) {
 	heard, err := rows.Heard(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, map[string]int64{"snd_a": 2000, "snd_b": 3000}, heard)
+}
+
+// A run is taken out between two stamps of an authority. Its two files alone say between which two times it was held.
+func TestExport_BetweenTwoTimeStamps(t *testing.T) {
+	s := prepare(t).sending(t)
+	c := s.copy(t)
+	owner, _, admin := s.tokens(t)
+	d := c.device(t, owner, admin, deviceOne, 1)
+	a := stamptest.New(t, stamptest.ECDSA, time.Now)
+	address, transport := a.Serve(t)
+	watch := s.inside(t).stamping(c.ledger, c.reader)
+	watch.Alerts = &alerted{on: map[string]any{}}
+	watch.Address = func() string { return address }
+	watch.Certs = func() []string { return []string{stamptest.PEM(a.Root)} }
+	watch.Every = func() time.Duration { return 0 }
+	watch.Ask = func(ctx context.Context, address string, hash []byte) ([]byte, *big.Int, error) {
+		return stamp.Ask(ctx, transport, address, hash)
+	}
+	idle := func() {
+		_, err := c.ledger.Append(t.Context(), record.ObjectValue(record.Field("kind", record.TextValue(ledger.KindClock)),
+			record.Field("state", record.TextValue("unknown")), record.Field("sources", record.ArrayValue())))
+		require.NoError(t, err)
+	}
+	watch.Look(t.Context())
+	idle()
+	run := d.NewRun(t)
+	last := int64(0)
+	for range 2 {
+		d.Add(t, run, 2)
+		from := last + 1
+		last = d.Seal(t, run)
+		status, answer, _ := c.post(t, owner, d.Batch(t, run, from, last))
+		require.Equal(t, 200, status, answer)
+		idle()
+	}
+	watch.Look(t.Context())
+	idle()
+
+	require.NoError(t, c.registry.Keep(t.Context()))
+	in := verify.RunFiles{SenderKeys: idsOfSender(d), VorKeys: s.idsAt(t, 1), Authorities: []*x509.Certificate{a.Root}}
+	in.Run, in.Evidence = c.takenOut(t, admin, s.read(t, "SELECT id FROM vor_sender")[0], run)
+	r, err := verify.CheckRun(in)
+	require.NoError(t, err)
+	require.Equal(t, verify.NotEnded, r.State, r.Verdict())
+	require.Condition(t, func() bool {
+		return slices.ContainsFunc(r.Said, func(line string) bool {
+			return strings.HasPrefix(line, "held after ") && strings.Contains(line, " and before ") && strings.HasSuffix(line, `by "Test time stamps"`)
+		})
+	}, "%v", r.Said)
 }

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -81,6 +82,24 @@ func (w *world) Head(context.Context) (*ledger.Block, error) {
 func (w *world) Reached(context.Context) (int64, error) { return w.reached, nil }
 
 func (w *world) About(context.Context, string, string) ([]int64, error) { return w.about, nil }
+
+func (w *world) Stamps(_ context.Context, first, last int64, most int) (out []int64, err error) {
+	newest := int64(0)
+	for _, b := range w.blocks {
+		if b.N > w.reached || !slices.ContainsFunc(b.Entries, func(e ledger.Entry) bool { return e.Kind == ledger.KindTimestamp }) {
+			continue
+		}
+		if b.N < first {
+			newest = b.N
+		} else if b.N > last && len(out) < most {
+			out = append(out, b.N)
+		}
+	}
+	if newest > 0 {
+		out = append([]int64{newest}, out...)
+	}
+	return out, nil
+}
 
 func (w *world) Block(_ context.Context, n int64) (*ledger.Block, error) {
 	if n < 1 || n > int64(len(w.blocks)) {
