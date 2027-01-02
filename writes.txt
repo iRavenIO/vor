@@ -1,5 +1,6 @@
 entry.access
 entry.alert
+entry.checked
 entry.clock
 entry.epoch
 entry.export

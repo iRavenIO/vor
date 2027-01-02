@@ -62,6 +62,8 @@ const (
 	KindTimestamp = "timestamp"
 	// KindExport is the entry of a run, or of the whole ledger, that somebody took out of Vör.
 	KindExport = "export"
+	// KindChecked is the entry of a check of the whole store.
+	KindChecked = "checked"
 	// KindWriter is the entry of a version that began to write, and KindAlert that of an alert that rose or ended.
 	KindWriter = "writer"
 	KindAlert  = "alert"

@@ -5,6 +5,7 @@ cmd.vor.index 1
 cmd.vor.note 1
 entry.access 1
 entry.alert 1
+entry.checked 1
 entry.clock 1
 entry.epoch 1
 entry.export 1

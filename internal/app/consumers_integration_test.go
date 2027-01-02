@@ -27,11 +27,13 @@ func TestConsumers_ReadTheirCommands(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	var running sync.WaitGroup
 	t.Cleanup(func() { cancel(); running.Wait() })
+	checks := make(chan int64, 1)
 	kick, notes, reads, users := make(chan struct{}, 1), make(chan string, 1), make(chan string, 1), make(chan string, 1)
 	running.Go(func() { p.consumeIndex(ctx, kick) })
 	running.Go(func() {
 		p.consumeNotes(ctx, func(_ context.Context, n domain.ExportNote) error { notes <- n.ID; return nil },
-			func(_ context.Context, n domain.AccessNote) { reads <- n.ID })
+			func(_ context.Context, n domain.AccessNote) { reads <- n.ID },
+			func(_ context.Context, n domain.CheckNote) error { checks <- n.Through; return nil })
 	})
 	running.Go(func() {
 		p.consumeUsers(ctx, func(_ context.Context, m queue.Message) error { users <- string(m.Data); return nil })
@@ -40,6 +42,7 @@ func TestConsumers_ReadTheirCommands(t *testing.T) {
 	require.NoError(t, q.PublishAs(ctx, index.Command, ids.New("evt"), queue.Actor{}, map[string]int64{"v": index.CommandForm, "n": 1}))
 	require.NoError(t, q.PublishAs(ctx, domain.NoteCommand, ids.New("evt"), queue.Actor{}, domain.ExportNote{ID: "one"}))
 	require.NoError(t, q.PublishAs(ctx, domain.NoteCommand, ids.New("evt"), queue.Actor{}, domain.AccessNote{ID: "two", What: domain.AccessContent}))
+	require.NoError(t, q.PublishAs(ctx, domain.NoteCommand, ids.New("evt"), queue.Actor{}, domain.CheckNote{What: domain.NoteChecked, Through: 7}))
 	require.NoError(t, q.PublishAs(ctx, ingestion.UserDeleted, ids.New("evt"), queue.Actor{}, map[string]string{"user": "usr_one"}))
 	select {
 	case <-kick:
@@ -57,6 +60,12 @@ func TestConsumers_ReadTheirCommands(t *testing.T) {
 		require.Equal(t, "two", id)
 	case <-time.After(time.Minute):
 		t.Fatal("the command of a read was not read")
+	}
+	select {
+	case through := <-checks:
+		require.EqualValues(t, 7, through)
+	case <-time.After(time.Minute):
+		t.Fatal("the command of a check was not read")
 	}
 	select {
 	case data := <-users:

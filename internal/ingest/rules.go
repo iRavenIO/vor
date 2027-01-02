@@ -21,7 +21,7 @@ const (
 	kindWithdrawn = ledger.KindWithdrawn
 	kindHold      = ledger.KindHold
 	kindRelease   = ledger.KindRelease
-	kindChecked   = "checked"
+	kindChecked   = ledger.KindChecked
 )
 
 // errRule says that an entry of these kinds is not one that the entries before it allow.
@@ -121,7 +121,7 @@ func (r rules) fold(e ledger.Entry, n int64, place int, at int64) error {
 		for _, m := range e.Value.Members() {
 			t, isText := m.Value.Text()
 			n, isWhole := m.Value.Whole()
-			if (isText && t == "") || (isWhole && n == 0 && m.Name != "min_days") {
+			if (isText && t == "") || (isWhole && n == 0 && m.Name != "min_days" && m.Name != "faults") {
 				return fmt.Errorf("%w: the member %s says nothing", errRule, m.Name)
 			}
 		}

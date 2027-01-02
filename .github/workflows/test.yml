@@ -54,6 +54,8 @@ jobs:
         run: |
           make itest 2>&1 | tee ../itest.log
           if grep -e '--- SKIP' ../itest.log; then exit 1; fi
+      # In this job, so that it is required and needs no second stack.
+      - run: make proof
       - name: What the stack said
         if: failure()
         run: docker compose -f ../odin/dev/compose.yaml logs --tail 200

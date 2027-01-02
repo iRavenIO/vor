@@ -195,6 +195,15 @@ func (r *Rules) withState(members ...record.Member) (record.Value, error) {
 	return record.ObjectValue(append(members, text("state", after.digest()))...), nil
 }
 
+// Checked gives the entry of a check of the store. It names the state too, so that whoever reads back from the newest block
+// for a state finds one within a day.
+func (r *Rules) Checked(ctx context.Context, through, faults int64) (record.Value, error) {
+	if err := r.Ready(ctx); err != nil {
+		return record.Value{}, err
+	}
+	return r.withState(text("kind", ledger.KindChecked), record.Field("through", record.WholeValue(through)), record.Field("faults", record.WholeValue(faults)))
+}
+
 // view gives the rules as far as this copy read them. Nobody changes them: an entry makes new ones.
 func (r *Rules) view() rules {
 	r.mu.Lock()

@@ -1,15 +1,17 @@
 # Vör
 
-The ledger of Odin: it will keep the records of devices and of agent runs, sealed so that later changes can be found.
+The ledger of Odin: it keeps the records of devices and of agent runs, sealed so that later changes can be found.
 
-**It is being built. It takes no records yet.** The program starts, makes its tables and its receipt keys, begins the ledger, shows the public keys, and enrols, approves and retires senders. The rest of this page says what it is going to do.
+**It is being built, and there is no release yet.** What this page describes works, and [the proof](#the-proof) shows the main path with the real programs.
 
-## What it will do
+## What it does
 
-- Take records from devices and runs, and check the chain and the seals of each one.
-- Keep the bytes unchanged, and note what is missing as a record of its own.
-- Give records out in a file that anybody can check without Odin.
-- Make reports from the records for an audit.
+- It takes records from devices and runs, and checks the chain and the seals of each one.
+- It keeps the bytes unchanged, and names what is missing or damaged.
+- It gives records out in files that anybody can check without Odin, with `vor-verify`.
+- It deletes a stream when its owner asks for it or its time is over, and the ledger says so.
+
+Reports for an audit are still to come.
 
 [Saga](https://github.com/iRavenIO/saga) stays the place for daily work with traces. Vör is the evidence.
 
@@ -56,6 +58,21 @@ make itest
 ```
 
 `make test` needs nothing else. `make itest` needs the development stack, with no tables of Vör in it: the tests make them and remove them. A workflow of its own feeds the reader of blocks with chance input: `go test -run "^$" -fuzz FuzzOpenBlock -fuzztime 60s -fuzzminimizetime 1x ./internal/ledger`, and the same with `FuzzEntries`.
+
+### The proof
+
+```sh
+make proof
+```
+
+It needs the development stack too. It builds `vor`, `vor-verify` and Aviary's `aviary-verify`, starts `vor ingest` and `vor query`, and goes the whole way of a log:
+
+1. A sender enrols and is approved. It sends a run of 2,000 records in 5 batches and its installation log, and every answer has a receipt.
+2. The run is exported. `vor-verify` says `proven` with the ids of the keys and `fits together` without them, and `aviary-verify` passes the same file.
+3. `vor reindex` builds the index again, and the same lists give the same answers.
+4. The run is deleted. Its content cannot be read, and `vor-verify ledger` passes the whole ledger and names the tombstone.
+
+It prints one line for each step that held, and ends with 0 only when all four did. To check an export by hand, see [`vor-verify`](#checking-the-files-without-odin).
 
 `forms.txt` lists every form that Vör stores, with its number: the block, each kind of entry, each object, what the cache keeps of a head, and the batch. `writes.txt` lists the kinds of entry that this release writes. `make test` compares both with the code, and the release check of Odin compares them between two tags.
 
@@ -353,7 +370,7 @@ The owner can turn the setting off and then delete alone. So this guards against
 - A hold over the stream, its sender, the person who enrolled the sender, or everything: `409 held` with `details.hold`.
 - A segment that is younger than its retention class keeps it: `409 retained` with `details.until`.
 
-The classes and the holds come from the ledger. The tables `vor_class` and `vor_hold` only spare the reading: `ingest` holds them each minute against the digest `state` of the ledger. When they differ, the alert `vor.state.differ` rises, the tables are built again from the whole ledger, and until then a deletion answers `503 state_unknown`. A copy that starts walks back to the newest entry with a `state`. While the ledger has none, that is the whole ledger, and deletions wait for it.
+The classes and the holds come from the ledger. The tables `vor_class` and `vor_hold` only spare the reading: `ingest` holds them each minute against the digest `state` of the ledger. When they differ, the alert `vor.state.differ` rises, the tables are built again from the whole ledger, and until then a deletion answers `503 state_unknown`. A copy that starts walks back to the newest entry with a `state`, and [the daily check](#the-daily-check) writes one each day. While the ledger has none, that is the whole ledger, and deletions wait for it.
 
 **The first records only.** A tombstone can end the records 1 to n of a stream and leave the rest: only the data keys that the segments of these records name are destroyed, and a key is that of one month. The end by age does this, and no route. Such a stream is read from record n + 1 on. Its route says n as `ended_through`, the reason as `ended_cause` and n + 1 as `readable_from`. It cannot be checked in place or taken out (`410 stream_deleted` with `details.through`).
 
@@ -508,7 +525,18 @@ Each alert that Vör raises is an entry `alert` with its key and `raised`, and i
 - The time of an entry is that of its block. What happens while the ledger takes nothing waits in memory and is entered afterwards. It is lost when `ingest` stops first.
 - `POST /vor/v1/acts/alerts/{key}/note` with `{"text"}` (`vor.alerts.write`: the owner and an admin) says what the cause was and what was done. The entry `alert` then has `said`, `note` and `by`, and no state. The text is a [note](#notes).
 
-The table `vor_entered` is a copy of the newest entry of each setting, of the writer and of each alert.
+The table `vor_entered` is a copy of the newest entry of each setting, of the writer, of each alert and of the newest check.
+
+## The daily check
+
+Vör reads its whole store every `vor.check.hours` hours (1 to 168, 24 at the start), so that Vör finds a damaged object and not a person in need.
+
+- `query` walks the ledger from block 1. Every block must be valid and follow the one before it. Every segment that a block names must be there with the SHA-384 hash that the entry says. A segment of a deleted stream counts too: its bytes stay. The check opens nothing and stops at no fault.
+- With a fault the alert `vor.check.failed` rises. It says how many objects are damaged or missing, and names the first 1,000. A missing stretch of blocks is one fault. The alert ends with the next clean check.
+- `query` writes no entry. It sends the command `odin.cmd.vor.note`, and `ingest` writes one entry `checked` with the last block that was checked (`through`), the number of faults, and the `state` of the classes and the holds.
+- When the store or the queue is away, nothing is said about the store, and the check begins again after 10 minutes. Of several copies one checks at a time.
+
+**To put a damaged object back,** take it from a copy of the store. The hash in the ledger says whether the copy is right: `sha384sum` of the file must give the `object_hash` of its `segment` entry. Without a copy the fault stays, and the records are then only on the device.
 
 ## The clock
 
