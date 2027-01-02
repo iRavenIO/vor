@@ -2,9 +2,11 @@ package app
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/iRavenIO/odin/pkg/clock"
+	"github.com/iRavenIO/vor/internal/check"
 	"github.com/iRavenIO/vor/internal/export"
 	"github.com/iRavenIO/vor/internal/note"
 	querying "github.com/iRavenIO/vor/internal/query"
@@ -30,11 +32,11 @@ func (p *program) keepReads(ctx context.Context) {
 	defer t.close()
 	o := p.readAreas()
 	chain := p.blocks(o.of(sealed))
+	segments := segment.New(segment.Options{Sealed: o.of(sealed), Working: o.of(working), Sealer: p.sealer, Clock: clock.System{}, Tenant: p.tenant})
 	reads := &querying.Service{
-		Senders: p.senderRows(),
-		Index:   p.indexRows(t),
-		Segments: segment.New(segment.Options{Sealed: o.of(sealed), Working: o.of(working), Sealer: p.sealer, Clock: clock.System{},
-			Tenant: p.tenant}),
+		Senders:   p.senderRows(),
+		Index:     p.indexRows(t),
+		Segments:  segments,
 		Chain:     chain,
 		Marks:     &store.Marks{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
 		Deletions: store.Withheld{Deletions: &store.Deletions{DB: p.db, Tenant: p.tenant, Clock: clock.System{}}, Restores: p.restores()},
@@ -53,6 +55,12 @@ func (p *program) keepReads(ctx context.Context) {
 	reads.Exports = exports
 	p.reads.Store(reads)
 	defer p.reads.Store(nil)
+	checker := &check.Checker{Chain: chain, Segments: segments, Entered: &store.Settings{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
+		Alerts: p.alerts(), Commands: p.queue, Lock: p.cache, Clock: clock.System{}, Tenant: p.tenant,
+		Hours: func() int64 { return p.settings.Int("vor.check.hours") }}
+	var checking sync.WaitGroup
+	checking.Go(func() { checker.Run(ctx) })
+	defer checking.Wait()
 	again := time.NewTicker(sweepExports)
 	defer again.Stop()
 	for {

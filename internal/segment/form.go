@@ -30,6 +30,7 @@ const (
 	magic = "VOR1"
 
 	nonceSize = 12
+	tagSize   = 16
 	// maxSize is the largest segment. A batch has at most 32 MiB.
 	maxSize = 48 << 20
 

@@ -16,6 +16,7 @@ import (
 
 	"github.com/iRavenIO/aviary/go/record"
 	root "github.com/iRavenIO/vor"
+	"github.com/iRavenIO/vor/internal/domain"
 	"github.com/iRavenIO/vor/internal/ledger"
 )
 
@@ -169,4 +170,28 @@ func TestChronicle_TheListOfAlertsIsWhole(t *testing.T) {
 	}))
 	slices.Sort(all)
 	require.Equal(t, slices.Compact(all), ledger.AlertKeys)
+}
+
+// The entry of a check is written once, and the alert of it rises and ends with the checks.
+func TestChecks_OneEntryForACheck(t *testing.T) {
+	w := newSettingWorld()
+	c := w.chronicle("0.7.0")
+	newest := int64(9)
+	entry := func(_ context.Context, through, faults int64) (record.Value, error) {
+		return record.ObjectValue(record.Field("kind", record.TextValue("checked")), record.Field("through", record.WholeValue(through)),
+			record.Field("faults", record.WholeValue(faults)), record.Field("state", record.TextValue(formsHash))), nil
+	}
+	is := audits{chronicle: c, entry: entry, follow: w.chain.follow, add: w.chain.Append, newest: func() int64 { return newest }}
+	note := func(through, faults int64) domain.CheckNote {
+		return domain.CheckNote{V: domain.NoteForm, What: domain.NoteChecked, Through: through, Faults: faults}
+	}
+	for _, n := range []domain.CheckNote{note(3, 0), note(3, 0), note(5, 2), note(3, 0), note(7, 0), note(10, 0), note(0, 0), note(8, -1), {Through: 8}} {
+		require.NoError(t, is.note(t.Context(), n))
+		w.write(t, c)
+	}
+	require.Len(t, w.chain.of(ledger.KindChecked), 3)
+	require.Equal(t, []string{alertOf("vor.check.failed", "raised"), alertOf("vor.check.failed", "cleared")}, w.chain.of(ledger.KindAlert))
+
+	is.follow = func(context.Context) error { return errors.New("the store is away") }
+	require.Error(t, is.note(t.Context(), note(8, 0)), "the queue gives it again")
 }

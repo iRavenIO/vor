@@ -38,7 +38,7 @@ type enteredRows interface {
 }
 
 // entered knows what the ledger says last of each setting of ledger.Settings, of the version that writes and of each alert.
-// The ledger asks it about every such entry, so that of several copies that see a change one enters it.
+// It knows the newest check too. The ledger asks it about every such entry, so that of several copies that see a change one enters it.
 type entered struct {
 	rows enteredRows
 	// first gives the value that the ledger has for a setting without an entry: its default.
@@ -46,6 +46,8 @@ type entered struct {
 
 	mu     sync.Mutex
 	loaded bool
+	// last is the number of the newest block that was seen.
+	last   int64
 	values map[string]domain.Entered
 	// heard is who changed a setting last, as far as this copy was told.
 	heard map[string]queue.Actor
@@ -74,6 +76,10 @@ func change(e ledger.Entry) (is changed, of, ok bool) {
 		is = changed{name: writerName, after: text("version")}
 	case e.Kind == ledger.KindAlert && text("state") != "":
 		is = changed{name: alertName(text("key")), after: text("state")}
+	case e.Kind == ledger.KindChecked:
+		through, _ := e.Value.Get("through").Whole()
+		faults, _ := e.Value.Get("faults").Whole()
+		is = changed{name: domain.CheckedName, after: checkedText(through, faults)}
 	default:
 		return changed{}, false, false
 	}
@@ -164,7 +170,15 @@ func (e *entered) Seen(ctx context.Context, b *ledger.Block) error {
 		}
 		e.values[name] = is
 	}
+	e.last = max(e.last, b.N)
 	return nil
+}
+
+// newest gives the number of the newest block that was seen.
+func (e *entered) newest() int64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.last
 }
 
 func (e *entered) valueOf(name string) string {
@@ -172,7 +186,7 @@ func (e *entered) valueOf(name string) string {
 		return is.Value
 	}
 	switch {
-	case name == writerName:
+	case name == writerName || name == domain.CheckedName:
 		return ""
 	case strings.HasPrefix(name, alertName("")):
 		return ledger.AlertCleared

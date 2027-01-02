@@ -376,6 +376,14 @@ var kinds = map[string]object{
 		"state": {form: hashed{}},
 		"by":    {form: actor},
 	},
+	// The whole store was checked up to the block through, and so many objects were damaged or missing. The state is the one of
+	// the classes and the holds.
+	KindChecked: {
+		"kind":    {form: words{KindChecked}},
+		"through": {form: whole{}},
+		"faults":  {form: whole{}},
+		"state":   {form: hashed{}},
+	},
 	// Another version began to write. forms is the SHA-384 hash of its list of forms.
 	KindWriter: {
 		"kind":    {form: words{KindWriter}},
@@ -410,7 +418,7 @@ var Settings = []string{"vor.backup.keep_days", "vor.check.hours", "vor.delete.t
 	"vor.time.tsa_certs", "vor.time.tsa_url"}
 
 // AlertKeys are the alerts of Vör. This list is closed too.
-var AlertKeys = []string{"vor.clock.off", "vor.clock.unknown", "vor.index.behind", "vor.ingest.refusing", "vor.ledger.behind",
+var AlertKeys = []string{"vor.check.failed", "vor.clock.off", "vor.clock.unknown", "vor.index.behind", "vor.ingest.refusing", "vor.ledger.behind",
 	"vor.ledger.damaged", "vor.ledger.unreadable", "vor.persons.differ", "vor.persons.missing", "vor.retention.pending",
 	"vor.review.due", "vor.segments.orphaned", "vor.sender.forked", "vor.sender.pending", "vor.sender.refused", "vor.sender.silent",
 	"vor.senders.differ", "vor.state.differ", "vor.timestamp.cert_ends", "vor.timestamp.failed"}
@@ -427,11 +435,11 @@ var reserved = []string{"copy", "witness", "tree", "renewal", "repaired"}
 // numbers has the number of the form of each kind, as forms.txt lists it.
 var numbers = map[string]int{kindEpoch: 1, kindIdle: 1, KindPerson: 1, KindSender: 1, KindSegment: 1, KindSetting: 1, KindClock: 1, KindFork: 1,
 	KindTimestamp: 1, KindExport: 1, KindTombstone: 1, KindHold: 1, KindRelease: 1, KindRetention: 1, KindWithdrawn: 1, KindAccess: 1, KindReview: 1,
-	KindWriter: 1, KindAlert: 1}
+	KindWriter: 1, KindAlert: 1, KindChecked: 1}
 
 // written are the kinds that this version writes.
 var written = []string{kindEpoch, kindIdle, KindPerson, KindSender, KindSegment, KindSetting, KindClock, KindFork, KindTimestamp, KindExport, KindTombstone, KindHold, KindRelease,
-	KindRetention, KindWithdrawn, KindAccess, KindReview, KindWriter, KindAlert}
+	KindRetention, KindWithdrawn, KindAccess, KindReview, KindWriter, KindAlert, KindChecked}
 
 // Forms gives every kind of entry that this version knows, as the name of its line in forms.txt, with its number. A kind
 // without a number has 0, which no line can say.

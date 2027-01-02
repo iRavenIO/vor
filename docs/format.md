@@ -80,6 +80,7 @@ Entries that `vor-verify` reads and that a later version writes:
 | `alert` | `key`; and either `state` (`raised` or `cleared`), or `said`, `note` and `by` (what somebody says of it) |
 | `hold` | `id`, `scope` (`stream`, `sender`, `person`, `tenant`), `device_id`, `stream`, `ref` (as the scope needs them), `said`, `note`, `state`, `by` |
 | `release` | `hold` (the id), `said`, `note`, `state`, `by` |
+| `checked` | `through` (the last block that was checked), `faults` (how many objects were damaged or missing), `state` |
 
 `state` is what a deletion is judged by, after the entry. It is `sha384:` and the plain SHA-384 over the canonical JSON `{"classes":[...],"holds":[...]}`:
 

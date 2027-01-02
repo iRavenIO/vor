@@ -40,7 +40,7 @@ func TestAccess_NoContentWithoutAnEntry(t *testing.T) {
 	ctx, stop := context.WithCancel(t.Context())
 	var running sync.WaitGroup
 	t.Cleanup(func() { stop(); running.Wait() })
-	running.Go(func() { p.consumeNotes(ctx, nil, reads.Begin) })
+	running.Go(func() { p.consumeNotes(ctx, nil, reads.Begin, nil) })
 
 	accesses := func() (out []ledger.Entry) {
 		require.NoError(t, c.reader.Blocks(t.Context(), 0, func(b *ledger.Block) error {

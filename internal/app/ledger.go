@@ -676,7 +676,8 @@ func (p *program) follow(parent context.Context, o *areas, soon func() <-chan ti
 	exporter := &ingestion.Exporter{Exports: p.exportRows(), People: who, Ledger: l,
 		Blocks: p.blocks(o.of(sealed)), Events: p.queue}
 	reads := &ingestion.Reads{People: who, Ledger: l, Blocks: p.blocks(o.of(sealed)), Clock: clock.System{}}
-	sweeps.Go(func() { p.consumeNotes(ctx, exporter.Note, reads.Begin) })
+	checked := audits{chronicle: p.chronicle, entry: rules.Checked, follow: l.Follow, add: l.Append, newest: settings.newest}
+	sweeps.Go(func() { p.consumeNotes(ctx, exporter.Note, reads.Begin, checked.note) })
 	sweeps.Go(func() { p.consumeUsers(ctx, service.OwnerGone) })
 	p.senders.Store(service)
 	// Only ingest removes a waiting segment for its age.

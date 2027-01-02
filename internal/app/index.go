@@ -176,11 +176,15 @@ func (p *program) consumeIndex(ctx context.Context, kick chan<- struct{}) {
 	})
 }
 
-// consumeNotes gives each command that an export was made to enter, which writes the entry of it, and each
-// that somebody is about to read to read. A command that cannot be read is not taken again.
+// consumeNotes gives each command that an export was made to enter, which writes the entry of it, each that somebody is
+// about to read to read, and each that the store was checked to checked. A command that cannot be read is not taken again.
 func (p *program) consumeNotes(ctx context.Context, enter func(ctx context.Context, note domain.ExportNote) error,
-	read func(ctx context.Context, note domain.AccessNote)) {
+	read func(ctx context.Context, note domain.AccessNote), checked func(ctx context.Context, note domain.CheckNote) error) {
 	p.consume(ctx, "VOR", "note", domain.NoteCommand, "export.notes_not_read", func(ctx context.Context, m queue.Message) error {
+		var store domain.CheckNote
+		if err := json.Unmarshal(m.Data, &store); err == nil && store.What == domain.NoteChecked {
+			return checked(ctx, store)
+		}
 		// A command that names what is read is that of a read.
 		var access domain.AccessNote
 		if err := json.Unmarshal(m.Data, &access); err == nil && access.What != "" {

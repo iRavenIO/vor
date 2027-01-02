@@ -4,11 +4,15 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/iRavenIO/aviary/go/record"
 	"github.com/iRavenIO/odin/pkg/logx"
+	"github.com/iRavenIO/vor/internal/check"
+	"github.com/iRavenIO/vor/internal/domain"
 	"github.com/iRavenIO/vor/internal/ledger"
 )
 
@@ -125,6 +129,66 @@ func (c *chronicle) write(ctx context.Context, follow func(ctx context.Context) 
 		}
 		c.done(t)
 	}
+}
+
+// checkedText is a check as it is kept beside the settings.
+func checkedText(through, faults int64) string {
+	return strconv.FormatInt(through, 10) + " " + strconv.FormatInt(faults, 10)
+}
+
+// audits writes the entry of each check that query did.
+type audits struct {
+	chronicle *chronicle
+	// entry makes the entry, with the state that it names.
+	entry  func(ctx context.Context, through, faults int64) (record.Value, error)
+	follow func(ctx context.Context) error
+	add    func(ctx context.Context, entries ...record.Value) (*ledger.Receipt, error)
+	// newest gives the number of the newest block.
+	newest func() int64
+}
+
+// note enters a check, and has the ledger say that the alert of it rose or ended. The same command twice gives one entry, and
+// one that is older than the newest check none. An error gives the command back to the queue.
+func (c audits) note(ctx context.Context, note domain.CheckNote) error {
+	drop := func(why logx.Word) error {
+		logx.Event(ctx, "check.note_dropped", logx.ErrorKind(why))
+		return nil
+	}
+	if note.V != domain.NoteForm || note.Through < 1 || note.Faults < 0 {
+		return drop("form")
+	}
+	state := ledger.AlertCleared
+	if note.Faults > 0 {
+		state = ledger.AlertRaised
+	}
+	for range enterTries {
+		if err := c.follow(ctx); err != nil {
+			return err
+		}
+		if note.Through > c.newest() {
+			return drop("ahead")
+		}
+		is, ok := c.chronicle.entered.value(domain.CheckedName)
+		if !ok {
+			return errNotEntered
+		}
+		before, _, _ := strings.Cut(is, " ")
+		if n, err := strconv.ParseInt(before, 10, 64); err == nil && n >= note.Through {
+			return nil
+		}
+		entry, err := c.entry(ctx, note.Through, note.Faults)
+		if err != nil {
+			return err
+		}
+		if _, err = c.add(ctx, entry); err == nil {
+			c.chronicle.told(check.FailedAlert, state)
+			return nil
+		}
+		if !errors.Is(err, ledger.ErrDropped) {
+			return err
+		}
+	}
+	return errNotEntered
 }
 
 // run enters what happens until ctx ends. What could not be entered is tried again each minute.

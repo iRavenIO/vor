@@ -168,6 +168,20 @@ func (k *Store) Read(ctx context.Context, s Stream, object, keyName string) (Con
 	return c, nil
 }
 
+// Digest gives the SHA-384 hash of a sealed segment as it lies in the store, which its entry in the ledger names. It opens
+// nothing, so it also works for a stream whose keys are destroyed.
+func (k *Store) Digest(ctx context.Context, object string) (string, error) {
+	data, err := get(ctx, k.o.Sealed, object, maxSize+len(magic)+nonceSize+tagSize)
+	if errors.Is(err, errLarge) {
+		// No segment is that large, so it is another object.
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return digest(data), nil
+}
+
 // open reads an object of the stream and opens it with the key of that name.
 func (k *Store) open(ctx context.Context, objects Objects, s Stream, object, keyName string) (Content, error) {
 	key, err := k.key(ctx, s, keyName)
