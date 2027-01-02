@@ -337,6 +337,9 @@ type world struct {
 	// keepNotes is how many days a note is kept.
 	keepNotes int64
 	taken     *taken
+	// two says that a deletion needs two persons, and waits are those that wait for the second.
+	two   bool
+	waits *waits
 }
 
 func newWorld(t *testing.T) *world {
@@ -344,7 +347,7 @@ func newWorld(t *testing.T) *world {
 	return &world{t: t, clock: c, cache: testkit.Cache(c), store: &memory{objects: map[string][]byte{}},
 		db:   &tables{rows: map[string]domain.Sender{}, labels: map[string]string{}},
 		told: &told{on: map[string]map[string]any{}, raised: map[string]int{}, events: map[string][]string{}}, refs: &sync.Map{},
-		ended: &ended{}, ruled: &ruledRows{}, noteRows: &notedRows{}, taken: &taken{}}
+		ended: &ended{}, ruled: &ruledRows{}, noteRows: &notedRows{}, taken: &taken{}, waits: &waits{}}
 }
 
 type copyOf struct {
@@ -406,6 +409,7 @@ func (w *world) copy() *copyOf {
 		Segments: segments, Deletions: deletions, Rules: rules, Kept: notes,
 		Chain: l, Alerts: w.told, MaxBatch: mib(8), MaxWaiting: mib(256), MaxWaitingSender: mib(1024),
 		Notes: &note.Notes{Objects: w.store, Sealer: noSeal{}, Clock: w.clock, Tenant: "tnt_one"}, Cache: w.cache, Clock: w.clock, Origin: origin,
+		Asking:      &Asking{Rows: w.waits, Sealer: noSeal{}, Tenant: "tnt_one", Two: func() bool { return w.two }},
 		Hints:       &Hints{Cache: w.cache, Sealer: noSeal{}, Clock: w.clock, Tenant: "tnt_one"},
 		AutoApprove: func() bool { return w.auto }}}
 	deletions.Range, notes.Ledger = out.Range, l

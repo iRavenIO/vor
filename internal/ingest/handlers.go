@@ -51,6 +51,7 @@ func Register(rt *authz.Router, service func() *Service) {
 	rt.Handle("POST /vor/v1/acts/notes/{id}/remove", with(removeNote), authz.Rule{Permission: "vor.records.delete"}, httpx.Idempotent())
 	rt.Handle("POST /vor/v1/acts/senders/{id}/streams/{stream}/delete", with(deleteStream), authz.Rule{Permission: "vor.records.delete"},
 		httpx.Idempotent())
+	rt.Handle("POST /vor/v1/acts/deletions/{id}/confirm", with(confirmDeletion), authz.Rule{Permission: "vor.records.confirm"}, httpx.Idempotent())
 	rt.Handle("POST /vor/v1/acts/ledger/restore", with(acceptRestore), authz.Rule{Permission: "vor.ledger.restore"}, httpx.Idempotent())
 }
 
@@ -250,10 +251,39 @@ func deleteStream(s *Service, w http.ResponseWriter, r *http.Request) error {
 	if note.Check(in.Reason) != nil {
 		return httpx.Invalid("reason")
 	}
+	if s.Asking.Two() {
+		asked, done, err := s.Ask(r.Context(), by(r), r.PathValue("id"), r.PathValue("stream"), in.Reason)
+		if err != nil {
+			return err
+		}
+		if asked.ID == "" {
+			return answerDeleted(w, done)
+		}
+		return httpx.JSON(w, http.StatusAccepted, map[string]any{"id": asked.ID, "sender": asked.Sender, "device_id": asked.Device,
+			"stream": asked.Stream, "state": domain.DeletionAsked, "asked_at": asked.At.UTC().Format(time.RFC3339Nano),
+			"ends_at": asked.Ends.UTC().Format(time.RFC3339Nano)})
+	}
 	is, err := s.Delete(r.Context(), by(r), r.PathValue("id"), r.PathValue("stream"), in.Reason)
 	if err != nil {
 		return err
 	}
+	return answerDeleted(w, is)
+}
+
+func confirmDeletion(s *Service, w http.ResponseWriter, r *http.Request) error {
+	if r.ContentLength != 0 {
+		if err := httpx.Decode(r, &struct{}{}, 0); err != nil {
+			return err
+		}
+	}
+	is, err := s.Confirm(r.Context(), by(r), r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	return answerDeleted(w, is)
+}
+
+func answerDeleted(w http.ResponseWriter, is Deleted) error {
 	out := map[string]any{"id": is.ID, "sender": is.Sender, "device_id": is.Device, "stream": is.Stream, "first": is.First, "last": is.Last,
 		"cause": is.Cause, "block": is.Block, "at": is.At.UTC().Format(time.RFC3339Nano), "state": is.State, "remains": Remains}
 	if !is.CompleteOn.IsZero() {

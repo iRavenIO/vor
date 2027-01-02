@@ -54,6 +54,11 @@ func TestSettings_AWrongValueIsRefused(t *testing.T) {
 	require.Equal(t, false, d.Default)
 	taken(d, true)
 	refused(d, 1)
+	d = all["vor.delete.two_person"]
+	require.Equal(t, false, d.Default)
+	require.Equal(t, "owner", d.WriteRole)
+	taken(d, true)
+	refused(d, 1)
 	d = all["vor.store.sealed_bucket"]
 	require.Equal(t, "", d.Default)
 	require.Equal(t, "owner", d.WriteRole)
@@ -88,5 +93,5 @@ func TestSettings_AWrongValueIsRefused(t *testing.T) {
 			own++
 		}
 	}
-	require.Equal(t, len(numbers)+6, own)
+	require.Equal(t, len(numbers)+7, own)
 }

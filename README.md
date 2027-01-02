@@ -320,6 +320,16 @@ A copy of the ledger is one file `ledger.tar`: every block up to the newest unde
 - **Afterwards.** The stream takes nothing more and gives nothing out: every route for it answers `410 stream_deleted`, and the heads of the sender show it with `deleted`. The other streams of the sender go on. A second deletion answers with the first.
 - The table `vor_deletion` is a copy of the tombstones. A lost row comes back from the ledger with the same id.
 
+**Two persons.** With `vor.delete.two_person` (off at the start, only the owner changes it) nobody deletes a stream alone:
+
+- The act answers `202` with the state `asked` and an id. Nothing is in the ledger and nothing is deleted.
+- Another member confirms it: `POST /vor/v1/acts/deletions/{id}/confirm`, with `vor.records.confirm`. An admin has that permission too, so an installation with one owner has a second person. An admin still deletes nothing alone.
+- The `tombstone` names who asked as `by` and who confirmed as `second`.
+- The member who asked is refused: `409 same_person`, also through a key of theirs. A key that acts for no member can neither ask nor confirm: `403 member_needed`.
+- After 7 days without a confirmation it ends. Until then who asked and the reason are kept sealed in the table `vor_asked`.
+
+The owner can turn the setting off and then delete alone. So this guards against a mistake and a stolen session more than against the owner.
+
 **What refuses a deletion.** Nobody may pass these, the owner included:
 
 - A hold over the stream, its sender, the person who enrolled the sender, or everything: `409 held` with `details.hold`.

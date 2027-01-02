@@ -58,7 +58,7 @@ An entry is canonical JSON of an object with a member `kind`. A reader that does
 | `timestamp` | `epoch`, `n`, `hash` (of the header of block n), `form` (`rfc3161`), `token` (base64), `tsa` (digest of the certificate) |
 | `export` | `id` (`vxp_` and 26 characters), `file_sha384`, `by`; for a run also `device_id` and `stream` |
 | `setting` | `name`, `old`, `new`, `by` |
-| `tombstone` | For records: `device_id`, `stream`, `first`, `last` (the records that ended), `head` (hash of record `last`), `cause` (`request`, `retention`, `erasure`), `by`, `said` (hash of the reason), `note` (`vnt_` and 26 characters: the text beside the chain). The data keys of those records are destroyed, so their segments stay and open no more |
+| `tombstone` | For records: `device_id`, `stream`, `first`, `last` (the records that ended), `head` (hash of record `last`), `cause` (`request`, `retention`, `erasure`), `by`, `said` (hash of the reason), `note` (`vnt_` and 26 characters: the text beside the chain), `second` (who confirmed it, in the form of `by`; only where two persons were needed). The data keys of those records are destroyed, so their segments stay and open no more |
 | `tombstone` | For a note: `note` (the note that ended), `cause` (`request`, `retention`), `by`. It has no `device_id`, no `stream` and no `ref`: in a tombstone that has one of them, `note` is the reason. The object of the note is removed |
 
 **After a restore.** When an older copy of the object store was put back, an owner can accept the loss. The next block then begins a new epoch with the entry `epoch` and the reason `restored`. Numbers above the last block that is left are used again, so a block is named by its epoch and its number together.

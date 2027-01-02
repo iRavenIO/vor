@@ -290,7 +290,11 @@ func (d *Deleter) shown(ctx context.Context, is domain.Sender, stream string) (D
 // segments stay as bytes that nobody can read. A second deletion of the same stream is the first one again. A hold and
 // the floor of a class refuse it, whoever asks.
 func (s *Service) Delete(ctx context.Context, by caller, id, stream, reason string) (Deleted, error) {
-	return s.end(ctx, by, id, stream, 0, reason)
+	out, err := s.end(ctx, by, id, stream, 0, reason)
+	if err == nil {
+		s.unasked(ctx, id, stream)
+	}
+	return out, err
 }
 
 // EndFirst ends the records 1 to through of a stream and leaves the rest readable. through is the last record of a
@@ -311,7 +315,7 @@ func (s *Service) end(ctx context.Context, by caller, id, stream string, through
 		if kept.ID == "" {
 			var err error
 			// The author is who acts.
-			if kept, err = s.Notes.Put(ctx, refs[len(refs)-1], reason); err != nil {
+			if kept, err = s.Notes.Put(ctx, by.author(refs), reason); err != nil {
 				return kept, err
 			}
 		}
@@ -402,6 +406,7 @@ func (s *Service) round(ctx context.Context, by caller, id, stream string, throu
 		members := []record.Member{text("kind", ledger.KindTombstone), text("device_id", is.DeviceID), text("stream", stream),
 			record.Field("first", record.WholeValue(1)), record.Field("last", record.WholeValue(last)), text("head", head.String()),
 			text("cause", cause), record.Field("by", by.by(refs))}
+		members = append(members, by.confirmed(refs)...)
 		if kept.ID != "" {
 			members = append(members, text("said", kept.Said), text("note", kept.ID))
 		}

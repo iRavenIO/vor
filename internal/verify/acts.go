@@ -129,6 +129,15 @@ func (a *acts) actor(by record.Value) string {
 	return fmt.Sprintf("actor not opened (%s)", ref)
 }
 
+// both names who did something, and who confirmed it where two persons did.
+func (a *acts) both(e Entry) string {
+	out := a.actor(e.Value.Get("by"))
+	if second := e.Value.Get("second"); second.Kind() != record.Absent {
+		out += ", confirmed by " + a.actor(second)
+	}
+	return out
+}
+
 // picked gives an object with these members of an entry, as far as it has them.
 func picked(e Entry, names ...string) record.Value {
 	var members []record.Member
@@ -273,7 +282,7 @@ func (a *acts) name(r *Report, b Block, e Entry) {
 			cause = "no cause named"
 		}
 		r.say("block %d of %s: a tombstone ends the records %d to %d of the stream %s of device %s (%s), by %s", b.N, when(b.At), e.whole("first"),
-			e.whole("last"), e.text("stream"), e.text("device_id"), cause, a.actor(e.Value.Get("by")))
+			e.whole("last"), e.text("stream"), e.text("device_id"), cause, a.both(e))
 		if cause == "erasure" && a.early(b, e) {
 			r.say("block %d: this erasure ended records before the floor of a class whose ground is policy", b.N)
 		}

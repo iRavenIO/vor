@@ -81,6 +81,8 @@ type Service struct {
 	Again      *Again
 	// Deletions finishes what a tombstone begins.
 	Deletions *Deleter
+	// Asking keeps the deletions that wait for a second person.
+	Asking *Asking
 	// Rules are what a deletion is judged by.
 	Rules *Rules
 	Cache cache.Client
@@ -117,6 +119,8 @@ type caller struct {
 	hash string
 	// ref is set for an act on the word of somebody whose reference is in the ledger already. Nothing else is set then.
 	ref string
+	// second is who confirmed the act of this caller, where two persons are needed.
+	second *caller
 }
 
 func callerOf(c credential.Caller) caller {
@@ -137,10 +141,30 @@ func (c caller) people() []persons.Person {
 	if c.ref != "" {
 		return nil
 	}
-	if c.key == nil {
-		return []persons.Person{c.owner}
+	out := []persons.Person{c.owner}
+	if c.key != nil {
+		out = append(out, *c.key)
 	}
-	return []persons.Person{c.owner, *c.key}
+	if c.second != nil {
+		out = append(out, c.second.people()...)
+	}
+	return out
+}
+
+// author is the reference of who acts.
+func (c caller) author(refs []string) string {
+	if c.key != nil {
+		return refs[1]
+	}
+	return refs[0]
+}
+
+// confirmed gives the member "second" of an entry that two persons made, and nothing for one.
+func (c caller) confirmed(refs []string) []record.Member {
+	if c.second == nil {
+		return nil
+	}
+	return []record.Member{record.Field("second", c.second.by(refs[len(refs)-len(c.second.people()):]))}
 }
 
 func (c caller) by(refs []string) record.Value {

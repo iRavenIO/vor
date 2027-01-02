@@ -229,6 +229,12 @@ func TestLedger_WhoActed(t *testing.T) {
 	other, _ := opening(t, "vp_01mb9z2947m7qcqtk1n3gpzfy6", "Anna Example")
 	require.Contains(t, said(other), line+"actor not opened ("+ref+")")
 
+	// Where two persons ended the records, both are named.
+	b.add(received("", 5, 8))
+	b.add(record.ObjectValue(append(tombstone("request", 1, 8, system).Members(), record.Field("second", entry(text("kind", "person"), text("ref", ref))))...))
+	require.Contains(t, said(right), "block 6 of 2027-01-02 10:06:00 UTC: a tombstone ends the records 1 to 8 of the stream "+stream+" of device "+device+
+		` (request), by the system, confirmed by person "Anna Example" (`+ref+`)`)
+
 	for _, bad := range []string{"no json", `{"ref":"vp_x"}`, `{"ref":"vp_x","opening":{"id":"a","kind":"person","name":"b"}}`,
 		`{"ref":"vp_x","opening":{"id":"a","kind":"person","name":"b","salt":"c","more":"d"}}`} {
 		_, err := verify.ReadWho([]byte(bad))

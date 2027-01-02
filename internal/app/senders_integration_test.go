@@ -56,6 +56,8 @@ type sending struct {
 	log    *bytes.Buffer
 	// meet is given to the object store of every copy that is made after it is set.
 	meet *meeting
+	// twoPersons is the setting vor.delete.two_person.
+	twoPersons bool
 }
 
 // held is the object store of a copy, with two ways to trouble the writing of segments.
@@ -162,6 +164,8 @@ func (s *sending) copy(t *testing.T) *sendingCopy {
 	service.MaxWaiting, service.MaxWaitingSender = func() int64 { return 256 << 20 }, func() int64 { return 1024 << 20 }
 	service.Accepter, service.Introduced = l, who
 	service.Again = &ingestion.Again{Rows: p.restores(), End: service.EndAgain}
+	service.Asking = &ingestion.Asking{Rows: &store.Asked{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}}, Sealer: p.sealer,
+		Tenant: s.stack.Tenant, Two: func() bool { return s.twoPersons }}
 	rt := authz.NewRouter(authz.Deps{Limits: httpx.Limits{Product: product, Cache: s.stack.Cache(), Clock: clock.System{}, Proxies: 1},
 		BaseURL: s.issuer.Base, InstallState: func(context.Context) (string, error) { return "installed", nil }, Verifier: s.issuer.Verifier()})
 	ingestion.Register(rt, func() *ingestion.Service { return service })
