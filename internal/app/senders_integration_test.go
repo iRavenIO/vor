@@ -162,6 +162,7 @@ func (s *sending) copy(t *testing.T) *sendingCopy {
 	deletions.Range = service.Range
 	service.Chain, service.Alerts, service.MaxBatch = l, s.alerts, func() int64 { return 8 << 20 }
 	service.MaxWaiting, service.MaxWaitingSender = func() int64 { return 256 << 20 }, func() int64 { return 1024 << 20 }
+	service.Silence = &ingestion.Silence{Rows: rows, Registry: reg, Clock: clock.System{}, Days: func() int64 { return 14 }}
 	service.Accepter, service.Renewer, service.Introduced = l, l, who
 	service.Again = &ingestion.Again{Rows: p.restores(), End: service.EndAgain}
 	service.DelayDays = func() int64 { return s.delay }

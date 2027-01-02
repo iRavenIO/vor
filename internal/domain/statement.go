@@ -26,51 +26,105 @@ var deviceForm = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$
 // IsDeviceID is true for a UUID in lower case.
 func IsDeviceID(text string) bool { return deviceForm.MatchString(text) }
 
-// Statement is what a sender signs with both of its keys to show that it holds them.
+// Statement is what a sender signs with its keys to show that it holds them.
 type Statement struct {
-	DeviceID, Nonce string
-	Keys            []SenderKey
+	DeviceID, Nonce, Audience string
+	Keys                      []SenderKey
+	// previous are the ids of the keys that these replace.
+	previous []string
+	// signers are the ids of the keys that signed.
+	signers []string
 }
 
-// ReadStatement reads a signed key statement that was made for the installation at audience. A statement goes into the
-// ledger as it is and can never be taken out, so it has exactly the members of its form and the two signatures of its
-// own keys: nothing in it is a text of the caller's choice.
+// KeyIDs are the ids of the new keys, in their order.
+func (s Statement) KeyIDs() []string { return idsOf(s.Keys) }
+
+// ReadStatement reads a signed key statement that was made for the installation at audience, with which a sender is
+// enrolled. It has the two signatures of its own keys.
 func ReadStatement(signed []byte, audience string) (Statement, error) {
+	st, err := readStatement(signed)
+	if err != nil || st.Audience != audience || len(st.previous) != 0 || !signedBy(signed, st, st.Keys) {
+		return Statement{}, ErrStatement
+	}
+	return st, nil
+}
+
+// ReadKeyChange reads a signed key statement with which a sender goes from its old keys to others. It names the old ones,
+// and both pairs signed it: who has one pair alone changes nothing. None of the new keys is an old one.
+func ReadKeyChange(signed []byte, old []SenderKey) (Statement, error) {
+	st, err := readStatement(signed)
+	if err != nil || len(old) == 0 || !sameIDs(st.previous, idsOf(old)) ||
+		slices.ContainsFunc(st.Keys, func(k SenderKey) bool { return slices.Contains(st.previous, k.ID) }) ||
+		!signedBy(signed, st, old, st.Keys) {
+		return Statement{}, ErrStatement
+	}
+	return st, nil
+}
+
+// readStatement reads the form of a statement. A statement goes into the ledger as it is and can never be taken out, so it
+// has exactly the members of its form: nothing in it is a text of the caller's choice. Nothing here looks at a signature.
+func readStatement(signed []byte) (Statement, error) {
 	all, err := record.Parse(signed, MaxStatement)
 	if err != nil {
 		return Statement{}, ErrStatement
 	}
 	text := func(name string) string { s, _ := all.Get(name).Text(); return s }
 	_, timed := all.Get("ts").Whole()
-	st := Statement{DeviceID: text("device_id"), Nonce: text("nonce")}
+	st := Statement{DeviceID: text("device_id"), Nonce: text("nonce"), Audience: text("audience")}
 	if !exactly(all, "audience", "device_id", "keys", "nonce", "previous", "schema", "signatures", "ts") ||
-		text("schema") != statementSchema || text("audience") != audience || !IsDeviceID(st.DeviceID) || !timed ||
-		all.Get("previous").Kind() != record.Array || len(all.Get("previous").Items()) != 0 {
+		text("schema") != statementSchema || !IsDeviceID(st.DeviceID) || !timed || all.Get("previous").Kind() != record.Array {
 		return Statement{}, ErrStatement
 	}
 	if nonce, ok := bytesOf(all.Get("nonce")); !ok || len(nonce) != NonceBytes {
 		return Statement{}, ErrStatement
 	}
-	keys, ok := KeysOf(all.Get("keys"))
-	if !ok || len(all.Get("signatures").Items()) != len(keys) {
+	var ok bool
+	if st.Keys, ok = KeysOf(all.Get("keys")); !ok {
 		return Statement{}, ErrStatement
 	}
-	public := make([]record.PublicKey, len(keys))
-	for i, k := range keys {
-		if public[i], err = record.NewPublicKey(k.Alg, k.Public); err != nil {
+	for _, v := range all.Get("previous").Items() {
+		id, ok := v.Text()
+		if !ok {
 			return Statement{}, ErrStatement
 		}
-		signs := func(s record.Value) bool { id, _ := s.Get("key_id").Text(); return id == k.ID }
-		if !slices.ContainsFunc(all.Get("signatures").Items(), signs) {
-			return Statement{}, ErrStatement
-		}
+		st.previous = append(st.previous, id)
 	}
-	// It asks for canonical bytes and for a good signature of each algorithm.
-	if _, err := record.Open(record.PrefixKeyChange, signed, record.PolicyHybrid, record.KeysOf(public...)); err != nil {
-		return Statement{}, ErrStatement
+	for _, v := range all.Get("signatures").Items() {
+		id, _ := v.Get("key_id").Text()
+		st.signers = append(st.signers, id)
 	}
-	st.Keys = keys
 	return st, nil
+}
+
+// signedBy is true when each of these pairs signed the statement, with both of its keys, and nobody else did.
+func signedBy(signed []byte, st Statement, pairs ...[]SenderKey) bool {
+	var ids []string
+	for _, pair := range pairs {
+		ids = append(ids, idsOf(pair)...)
+	}
+	if !sameIDs(st.signers, ids) {
+		return false
+	}
+	for _, pair := range pairs {
+		public := make([]record.PublicKey, len(pair))
+		for i, k := range pair {
+			var err error
+			if public[i], err = record.NewPublicKey(k.Alg, k.Public); err != nil {
+				return false
+			}
+		}
+		// It asks for canonical bytes and for a good signature of each algorithm.
+		if _, err := record.Open(record.PrefixKeyChange, signed, record.PolicyHybrid, record.KeysOf(public...)); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func idsOf(keys []SenderKey) []string { return Sender{Keys: keys}.KeyIDs() }
+
+func sameIDs(a, b []string) bool {
+	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
 }
 
 // KeysOf reads the list of the public keys of a sender: one of each algorithm, each with the digest of its bytes. They

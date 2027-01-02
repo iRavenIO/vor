@@ -28,5 +28,6 @@ POST /vor/v1/ingest/batches sendBatch
 POST /vor/v1/ingest/challenges createChallenge
 POST /vor/v1/ingest/senders createSender
 POST /vor/v1/ingest/senders/{device_id}/heads listHeads
+POST /vor/v1/ingest/senders/{device_id}/keys changeSenderKeys
 POST /vor/v1/senders/{id}/streams/{stream}/verify verifyStream
 PUT /vor/v1/acts/retention/{class} putRetentionClass

@@ -64,6 +64,30 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/Sender" }
         "default": { $ref: "#/components/responses/Error" }
+  /vor/v1/ingest/senders/{device_id}/keys:
+    post:
+      operationId: changeSenderKeys
+      summary: Gives a sender of the caller other keys (vor.send; every signed-in user).
+      description: |
+        The statement lists the new keys, names the ids of the old ones in `previous`, carries a nonce of
+        /vor/v1/ingest/challenges, and is signed by the old and the new keys. From then on only a seal of the new keys brings
+        a receipt. The same statement again gets the same answer.
+        Errors: 404 sender_not_found, 409 sender_pending, 409 sender_retired, 422 statement_refused, 429 rate_limited.
+      parameters:
+        - { name: device_id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [statement]
+              properties:
+                statement: { type: string, contentEncoding: base64, description: "the signed key statement, aviary-key-change/v1" }
+      responses:
+        "200": { $ref: "#/components/responses/Sender" }
+        "default": { $ref: "#/components/responses/Error" }
   /vor/v1/ingest/senders/{device_id}/heads:
     post:
       operationId: listHeads
@@ -651,6 +675,7 @@ paths:
                             key_id: { type: string }
                             public_key: { type: string, contentEncoding: base64 }
                             from_block: { type: integer, description: "the block from which the key counts" }
+                            until_block: { type: integer, description: "the block from which other keys count; absent for a key that counts now" }
                       streams: { type: integer }
                       records: { type: integer }
                       last_receipt_at: { type: string, format: date-time, description: "absent while nothing is held" }
@@ -889,7 +914,7 @@ paths:
                 properties:
                   id: { type: string }
                   text: { type: string }
-                  author: { type: string, description: "the reference of who typed it, as the ledger names it" }
+                  author: { type: string, description: "the reference of who typed it, as the ledger names it, or system for a note of Vör itself" }
                   at: { type: string, format: date-time, description: "when it was written" }
                   block: { type: integer, description: "the block with the entry that names it" }
         "default": { $ref: "#/components/responses/Error" }

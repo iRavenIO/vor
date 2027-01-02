@@ -195,7 +195,7 @@ var kinds = map[string]object{
 	// Which members an act has is for package ingest to ask.
 	KindSender: {
 		"kind":      {form: words{KindSender}},
-		"act":       {form: words{"enrolled", "approved", "retired", "linked", "classed", "forked"}},
+		"act":       {form: words{"enrolled", "approved", "retired", "linked", "classed", "forked", "keys-changed"}},
 		"id":        {form: id("snd")},
 		"device_id": {form: device{}},
 		"by":        {form: actor},

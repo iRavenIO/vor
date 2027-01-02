@@ -40,7 +40,7 @@ func TestAgain_ADeletionIsCarriedOutAgain(t *testing.T) {
 	c.Again = &Again{Rows: rows, End: c.EndAgain}
 	_, _, _, err := c.Heads(ctx, ben, w.device, []string{run}, nil)
 	require.ErrorIs(t, err, errNotReady)
-	_, err = c.take(ctx, ben, Batch{}, new(bool))
+	_, err = c.take(ctx, ben, Batch{}, new(string))
 	require.ErrorIs(t, err, errNotReady)
 
 	left, err := c.Again.Keep(ctx)

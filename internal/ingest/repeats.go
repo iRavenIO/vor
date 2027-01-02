@@ -135,6 +135,7 @@ func (s *Service) fork(ctx context.Context, is domain.Sender, b Batch, prev reco
 	if is.State == domain.SenderActive {
 		entries = append(entries, entry(actForked, is.ID, is.DeviceID, record.ObjectValue(text("kind", "system"))))
 	}
+	defer s.Registry.Under(is.KeyIDs(), object)()
 	if _, err := s.appendAll(ctx, entries...); err != nil {
 		return err
 	}

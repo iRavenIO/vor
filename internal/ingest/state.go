@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"encoding/base64"
 	"errors"
 	"maps"
 	"regexp"
@@ -22,6 +23,8 @@ const (
 	actClassed  = "classed"
 	// actForked says that a stream of the sender showed a second history. The entry fork beside it says which.
 	actForked = "forked"
+	// actKeysChanged gives the sender other keys from the block of the entry on.
+	actKeysChanged = "keys-changed"
 )
 
 var (
@@ -53,12 +56,35 @@ func stateOf(rows []domain.Sender) (state, bool) {
 	s := newState()
 	for _, r := range rows {
 		_, twice := s.devices[r.DeviceID]
-		if twice || !domain.GoodKeys(r.Keys) || slices.ContainsFunc(r.Keys, func(k domain.SenderKey) bool { return k.From != r.Block }) {
+		if twice || !goodPairs(r) {
 			return newState(), false
 		}
 		s.senders[r.ID], s.devices[r.DeviceID] = r, r.ID
 	}
 	return s, true
+}
+
+// goodPairs is true when the pairs of a sender follow each other from its enrolment on, without a key that comes twice.
+func goodPairs(is domain.Sender) bool {
+	if len(is.Past)%2 != 0 {
+		return false
+	}
+	from, seen := is.Block, map[string]bool{}
+	pairs := is.Pairs()
+	for i, pair := range pairs {
+		if !domain.GoodKeys(pair) || pair[0].From != from || pair[1].From != from || pair[0].Until != pair[1].Until ||
+			(pair[0].Until == 0) != (i == len(pairs)-1) || (pair[0].Until != 0 && pair[0].Until <= from) {
+			return false
+		}
+		for _, k := range pair {
+			if seen[k.ID] {
+				return false
+			}
+			seen[k.ID] = true
+		}
+		from = pair[0].Until
+	}
+	return true
 }
 
 // digest is the member "senders" of a header: the hash of the canonical list of all senders, sorted by device id. It
@@ -82,6 +108,13 @@ func (s state) digest() (record.Hash, error) {
 		}
 		if is.Previous != "" {
 			members = append(members, text("previous", is.Previous))
+		}
+		if len(is.Past) > 0 {
+			var past []record.Value
+			for _, k := range slices.SortedFunc(slices.Values(is.Past), func(a, b domain.SenderKey) int { return strings.Compare(a.ID, b.ID) }) {
+				past = append(past, record.ObjectValue(text("key_id", k.ID), record.Field("until", record.WholeValue(k.Until))))
+			}
+			members = append(members, record.Field("past", record.ArrayValue(past...)))
 		}
 		list = append(list, record.ObjectValue(members...))
 	}
@@ -157,6 +190,30 @@ func (s state) fold(e ledger.Entry, n int64) (string, error) {
 			return "", errMoved
 		}
 		is.State = domain.SenderForked
+	case actKeysChanged:
+		if is.State != domain.SenderActive && is.State != domain.SenderForked {
+			return "", errMoved
+		}
+		signed, err := base64.StdEncoding.DecodeString(text("statement"))
+		if err != nil {
+			return "", errForm
+		}
+		keys, ok := domain.KeysOf(e.Value.Get("keys"))
+		st, err := domain.ReadKeyChange(signed, is.Keys)
+		if !ok || err != nil || st.DeviceID != device || !slices.Equal(st.KeyIDs(), domain.Sender{Keys: keys}.KeyIDs()) ||
+			slices.ContainsFunc(is.Past, func(k domain.SenderKey) bool { return slices.Contains(st.KeyIDs(), k.ID) }) {
+			return "", errMoved
+		}
+		past := slices.Clone(is.AllKeys())
+		for i := range past {
+			if past[i].Until == 0 {
+				past[i].Until = n
+			}
+		}
+		for i := range keys {
+			keys[i].From = n
+		}
+		is.Past, is.Keys = past, keys
 	case actLinked:
 		// Only an older one can be linked, so that no chain of links comes back to where it began.
 		older, ok := s.senders[text("previous")]

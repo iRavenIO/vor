@@ -243,9 +243,13 @@ func oneSender(s *Service, w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	out := senderOf(is)
-	keys := make([]map[string]any, len(is.Keys))
-	for i, k := range is.Keys {
+	all := is.AllKeys()
+	keys := make([]map[string]any, len(all))
+	for i, k := range all {
 		keys[i] = map[string]any{"alg": k.Alg, "key_id": k.ID, "public_key": base64.StdEncoding.EncodeToString(k.Public), "from_block": k.From}
+		if k.Until > 0 {
+			keys[i]["until_block"] = k.Until
+		}
 	}
 	out["keys"] = keys
 	// Without the index the sender is still shown, without what it has sent.

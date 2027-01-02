@@ -13,6 +13,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -106,12 +107,14 @@ type Registry struct {
 	wrong bool
 	// behind is true while the tables know a block that the store does not hold.
 	behind bool
+	// under gives for the object of an entry that this copy is about to write the ids of the keys that sealed it.
+	under map[string][]string
 }
 
 // NewRegistry makes a Registry. It knows nothing until the ledger shows it a block.
 func NewRegistry(o RegistryOptions) *Registry {
 	return &Registry{o: o, wake: make(chan struct{}, 1), pending: alarm{key: PendingAlert}, differ: alarm{key: DifferAlert},
-		heads: newHeads(o.Chain), unreadable: alarm{key: UnreadableAlert}, now: newState()}
+		heads: newHeads(o.Chain), unreadable: alarm{key: UnreadableAlert}, now: newState(), under: map[string][]string{}}
 }
 
 // run is the state while blocks are read one after the other.
@@ -291,6 +294,7 @@ func (r *Registry) Judge(calls [][]ledger.Entry) []error {
 	defer r.mu.Unlock()
 	out := make([]error, len(calls))
 	now, streams := r.now, map[streamID]head{}
+	sent := map[string]bool{}
 	for i, entries := range calls {
 		segments := has(entries, ledger.KindSegment) || has(entries, ledger.KindFork) || has(entries, ledger.KindTombstone)
 		if !acts(entries) && !segments {
@@ -301,6 +305,9 @@ func (r *Registry) Judge(calls [][]ledger.Entry) []error {
 			continue
 		}
 		next, err := foldAll(now, entries, r.n+1)
+		if err == nil {
+			err = r.sealed(next, entries, sent)
+		}
 		if err == nil {
 			err = now.moves(entries, r.o.Clock.Now().UnixMicro())
 		}
@@ -315,10 +322,49 @@ func (r *Registry) Judge(calls [][]ledger.Entry) []error {
 				continue
 			}
 			maps.Copy(streams, after)
+			for _, e := range entries {
+				if device, _ := e.Value.Get("device_id").Text(); e.Kind == ledger.KindSegment || e.Kind == ledger.KindFork {
+					sent[device] = true
+				}
+			}
 		}
 		now = next
 	}
 	return out
+}
+
+// Under notes which keys sealed what the entries with these objects name, until the function that it gives is called. An
+// entry does not say it, and the keys of the sender can change between the check of a seal and the block.
+func (r *Registry) Under(keys []string, objects ...string) (done func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, o := range objects {
+		r.under[o] = keys
+	}
+	return func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		for _, o := range objects {
+			delete(r.under, o)
+		}
+	}
+}
+
+// sealed refuses records under a seal of keys that the sender no longer has, and new keys in a block that already takes
+// records under the old ones. sent are the devices of these. It is called with the lock.
+func (r *Registry) sealed(next state, entries []ledger.Entry, sent map[string]bool) error {
+	for _, e := range entries {
+		text := func(name string) string { t, _ := e.Value.Get(name).Text(); return t }
+		if e.Kind == ledger.KindSender && text("act") == actKeysChanged && sent[text("device_id")] {
+			return errMoved
+		}
+		if keys, noted := r.under[text("object")]; noted {
+			if is, _ := next.device(text("device_id")); !slices.Equal(is.KeyIDs(), keys) {
+				return errMoved
+			}
+		}
+	}
+	return nil
 }
 
 // moves refuses a move to another class while one waits for its time, and the withdrawal of one that counts already.
@@ -494,10 +540,10 @@ func (r *Registry) kept(n int64, wrong bool) {
 
 // tell sends the event of an act. An act that has no event of its own is passed over.
 func (r *Registry) tell(ctx context.Context, w change) error {
-	if w.act != actEnrolled && w.act != actApproved && w.act != actRetired && w.act != actForked {
+	if !slices.Contains([]string{actEnrolled, actApproved, actRetired, actForked, actKeysChanged}, w.act) {
 		return nil
 	}
-	return r.o.Events.PublishAs(ctx, "odin.vor.sender."+w.act, w.e, queue.Actor{}, map[string]any{"sender_id": w.id, "device_id": w.device, "block": w.block})
+	return r.o.Events.PublishAs(ctx, "odin.vor.sender."+strings.ReplaceAll(w.act, "-", "_"), w.e, queue.Actor{}, map[string]any{"sender_id": w.id, "device_id": w.device, "block": w.block})
 }
 
 // Check compares every row with the state, and tells of the senders that wait. Rows that differ are written anew from the

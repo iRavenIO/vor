@@ -15,6 +15,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/settings"
 	"github.com/iRavenIO/vor/internal/domain"
 	"github.com/iRavenIO/vor/internal/index"
+	ingestion "github.com/iRavenIO/vor/internal/ingest"
 	"github.com/iRavenIO/vor/internal/ledger"
 	"github.com/iRavenIO/vor/internal/segment"
 	"github.com/iRavenIO/vor/internal/store"
@@ -185,6 +186,16 @@ func (p *program) consumeNotes(ctx context.Context, enter func(ctx context.Conte
 			return nil
 		}
 		return enter(ctx, note)
+	})
+}
+
+// consumeUsers hands on each user of this installation that Heimdall deleted.
+func (p *program) consumeUsers(ctx context.Context, gone func(ctx context.Context, m queue.Message) error) {
+	p.consume(ctx, "EVENTS", "users", ingestion.UserDeleted, "senders.users_not_followed", func(ctx context.Context, m queue.Message) error {
+		if m.Tenant != p.tenant {
+			return nil
+		}
+		return gone(ctx, m)
 	})
 }
 

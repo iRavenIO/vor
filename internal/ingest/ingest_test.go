@@ -121,6 +121,7 @@ type tables struct {
 	applied int64
 	rows    map[string]domain.Sender
 	labels  map[string]string
+	heard   map[string]int64
 	down    bool
 	writes  int
 }
@@ -215,6 +216,30 @@ func (d *tables) Label(_ context.Context, id, label string) error {
 	defer d.mu.Unlock()
 	if _, ok := d.labels[id]; !ok {
 		d.labels[id] = label
+	}
+	return nil
+}
+
+func (d *tables) Unlabel(_ context.Context, ids ...string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, id := range ids {
+		delete(d.labels, id)
+	}
+	return nil
+}
+
+func (d *tables) Heard(context.Context) (map[string]int64, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return maps.Clone(d.heard), nil
+}
+
+func (d *tables) Hear(_ context.Context, at int64, ids ...string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, id := range ids {
+		d.heard[id] = max(d.heard[id], at)
 	}
 	return nil
 }
@@ -348,7 +373,7 @@ type world struct {
 func newWorld(t *testing.T) *world {
 	c := testkit.Clock(start)
 	return &world{t: t, clock: c, ring: apitest.NewRing(t, signers(t, 1), 21), cache: testkit.Cache(c), store: &memory{objects: map[string][]byte{}},
-		db:   &tables{rows: map[string]domain.Sender{}, labels: map[string]string{}},
+		db:   &tables{rows: map[string]domain.Sender{}, labels: map[string]string{}, heard: map[string]int64{}},
 		told: &told{on: map[string]map[string]any{}, raised: map[string]int{}, events: map[string][]string{}}, refs: &sync.Map{},
 		ended: &ended{}, ruled: &ruledRows{}, noteRows: &notedRows{}, taken: &taken{}, waits: &waits{}}
 }
@@ -414,6 +439,7 @@ func (w *world) copy() *copyOf {
 		DelayDays:   func() int64 { return 7 },
 		AutoApprove: func() bool { return w.auto }}}
 	deletions.Range, notes.Ledger = out.Range, l
+	out.Silence = &Silence{Rows: w.db, Registry: reg, Clock: w.clock, Days: func() int64 { return 14 }}
 	return out
 }
 

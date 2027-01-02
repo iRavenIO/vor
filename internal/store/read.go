@@ -51,20 +51,19 @@ func (s *Senders) listed(ctx context.Context, stmt rq.Stmt) ([]domain.Listed, er
 	for _, is := range out {
 		args = append(args, is.ID)
 	}
-	keys, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT sender_id, alg, key_id, public_key, from_block FROM vor_sender_key" +
-		" WHERE tenant_id = ? AND until_block = 0 AND sender_id IN (?" + strings.Repeat(", ?", len(out)-1) + ") ORDER BY sender_id, alg, key_id", Args: args})
+	keys, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT sender_id, alg, key_id, public_key, from_block, until_block FROM vor_sender_key" +
+		" WHERE tenant_id = ? AND sender_id IN (?" + strings.Repeat(", ?", len(out)-1) + ") ORDER BY sender_id, from_block, alg, key_id", Args: args})
 	if err != nil {
 		return nil, err
 	}
 	for keys.Next() {
 		var k domain.SenderKey
 		var of, public string
-		if err := keys.Scan(&of, &k.Alg, &k.ID, &public, &k.From); err != nil {
+		if err := keys.Scan(&of, &k.Alg, &k.ID, &public, &k.From, &k.Until); err != nil {
 			return nil, err
 		}
 		k.Public, _ = base64.StdEncoding.DecodeString(public)
-		is := &out[at[of]]
-		is.Keys = append(is.Keys, k)
+		take(&out[at[of]].Sender, k)
 	}
 	return out, nil
 }
