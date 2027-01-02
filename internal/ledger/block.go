@@ -29,7 +29,7 @@ import (
 )
 
 const (
-	folder = "ledger/"
+	folder = Folder
 	suffix = ".jsonl"
 	// schema names the form of the header that this file writes and reads.
 	schema = family + "1"
@@ -60,9 +60,14 @@ const (
 	KindClock = "clock"
 	// KindTimestamp is the entry of a time stamp token that an authority outside gave over a block.
 	KindTimestamp = "timestamp"
+	// KindExport is the entry of a run, or of the whole ledger, that somebody took out of Vör.
+	KindExport = "export"
 	// KindSetting is the entry of a change of a setting of the list Settings.
 	KindSetting = "setting"
 )
+
+// Folder is where the blocks lie in the sealed area.
+const Folder = "ledger/"
 
 // Key is the name of a block's object.
 func Key(n int64) string { return fmt.Sprintf("%s%012d%s", folder, n, suffix) }

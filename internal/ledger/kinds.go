@@ -245,6 +245,16 @@ var kinds = map[string]object{
 		"token": {form: encoded{}},
 		"tsa":   {form: hashed{}},
 	},
+	// Somebody took a run out, or without device_id and stream the whole ledger. file_sha384 is the SHA-384 hash of the
+	// file that was made: of the run file, or of the copy of the ledger.
+	KindExport: {
+		"kind":        {form: words{KindExport}},
+		"id":          {form: id("vxp")},
+		"device_id":   {form: device{}, optional: true},
+		"stream":      {form: stream{}, optional: true},
+		"file_sha384": {form: hashed{}},
+		"by":          {form: actor},
+	},
 	KindSetting: {
 		"kind": {form: words{KindSetting}},
 		"name": {form: words(Settings)},
@@ -263,10 +273,10 @@ var reserved = []string{"retention", "hold", "release", "access", "review", "ale
 
 // numbers has the number of the form of each kind, as forms.txt lists it.
 var numbers = map[string]int{kindEpoch: 1, kindIdle: 1, KindPerson: 1, KindSender: 1, KindSegment: 1, KindSetting: 1, KindClock: 1, KindFork: 1,
-	KindTimestamp: 1}
+	KindTimestamp: 1, KindExport: 1}
 
 // written are the kinds that this version writes.
-var written = []string{kindEpoch, kindIdle, KindPerson, KindSender, KindSegment, KindSetting, KindClock, KindFork, KindTimestamp}
+var written = []string{kindEpoch, kindIdle, KindPerson, KindSender, KindSegment, KindSetting, KindClock, KindFork, KindTimestamp, KindExport}
 
 // Forms gives every kind of entry that this version knows, as the name of its line in forms.txt, with its number. A kind
 // without a number has 0, which no line can say.

@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/iRavenIO/odin/pkg/version/formstest"
+	"github.com/iRavenIO/vor/internal/domain"
+	"github.com/iRavenIO/vor/internal/export"
 	"github.com/iRavenIO/vor/internal/index"
 	"github.com/iRavenIO/vor/internal/ingest"
 	"github.com/iRavenIO/vor/internal/ledger"
@@ -25,6 +27,8 @@ func TestForms_AgreeWithTheCode(t *testing.T) {
 		"block":          {Number: ledger.Form},
 		"cache.vor.head": {Number: ingest.HintForm},
 		"cmd.vor.index":  {Number: index.CommandForm},
+		"cmd.vor.note":   {Number: domain.NoteForm},
+		"file.evidence":  {Number: export.EvidenceForm},
 		"object.key":     {Number: segment.KeyForm},
 		"object.note":    {Number: note.Form},
 		"object.opening": {Number: persons.OpeningForm},

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/iRavenIO/aviary/go/record"
+	"github.com/iRavenIO/odin/pkg/credential"
 	"github.com/iRavenIO/odin/pkg/errs"
 	"github.com/iRavenIO/odin/pkg/logx"
 	"github.com/iRavenIO/vor/internal/domain"
@@ -17,6 +18,7 @@ import (
 
 func init() {
 	errs.Register("stream_not_found", 404, "The sender has no such stream.")
+	errs.Register("verify_too_large", 413, "The stream has more records than one check goes over.")
 }
 
 // Senders are the tables of the senders.
@@ -43,6 +45,7 @@ type Segments interface {
 // Chain reads the blocks of the ledger.
 type Chain interface {
 	Blocks(ctx context.Context, n int64, each func(b *ledger.Block) error) error
+	Block(ctx context.Context, n int64) (*ledger.Block, error)
 }
 
 // Marks says which block the ledger had written last, as far as the tables know.
@@ -50,8 +53,22 @@ type Marks interface {
 	Mark(ctx context.Context) (domain.Mark, bool, error)
 }
 
-// Service answers the read routes.
+// Exports makes exports and gives them out. *export.Service is one.
+type Exports interface {
+	Ask(ctx context.Context, by credential.Caller, sender, stream string, whole bool) (domain.Export, error)
+	One(ctx context.Context, id string) (domain.Export, []ExportFile, error)
+	RemoveAt(e domain.Export) int64
+}
+
+// ExportFile is a file of an export with the address where it can be fetched for a while.
+type ExportFile struct {
+	domain.ExportFile
+	URL string
+}
+
+// Service answers the read routes. Exports may be nil, and then the routes of the exports answer that a store is away.
 type Service struct {
+	Exports  Exports
 	Senders  Senders
 	Index    Index
 	Segments Segments

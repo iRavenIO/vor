@@ -37,6 +37,8 @@ type Held struct {
 type Stretch struct {
 	First, Last int64
 	Object, Key string
+	// Block is the block whose entry names the segment.
+	Block int64
 }
 
 // Counts is what a sender has sent, as far as the index knows. Last is the time of the newest receipt in microseconds.

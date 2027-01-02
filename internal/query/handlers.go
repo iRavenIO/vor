@@ -16,6 +16,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/ids"
 	"github.com/iRavenIO/vor/internal/domain"
 	"github.com/iRavenIO/vor/internal/ledger"
+	"github.com/iRavenIO/vor/internal/verify"
 )
 
 // states are the states of a sender.
@@ -41,8 +42,84 @@ func Register(rt *authz.Router, service func() *Service) {
 	rt.Handle("GET /vor/v1/streams", with(listStreams), records)
 	rt.Handle("GET /vor/v1/senders/{id}/streams/{stream}", with(oneStream), records)
 	rt.Handle("GET /vor/v1/senders/{id}/streams/{stream}/records", with(listRecords), records)
+	rt.Handle("POST /vor/v1/senders/{id}/streams/{stream}/verify", with(verifyStream), records)
+	rt.Handle("POST /vor/v1/exports", with(askExport), exports)
+	rt.Handle("GET /vor/v1/exports/{id}", with(oneExport), exports)
 	rt.Handle("GET /vor/v1/ledger/head", with(ledgerHead), chain)
 	rt.Handle("GET /vor/v1/ledger/blocks", with(listBlocks), chain)
+}
+
+// exports is the permission to take something out of Vör. A run is content, so its export asks for both.
+var exports = authz.Rule{Permission: "vor.export"}
+
+// exportOf is an export as the routes show it.
+func exportOf(s *Service, e domain.Export, files []ExportFile) map[string]any {
+	out := map[string]any{"id": e.ID, "state": e.State, "asked_at": stamp(e.Asked * 1000), "remove_at": stamp(s.Exports.RemoveAt(e) * 1000)}
+	if e.Device == "" {
+		out["ledger"] = true
+	} else {
+		out["sender"], out["device_id"], out["stream"] = e.Sender, e.Device, e.Stream
+	}
+	if e.State != domain.ExportReady {
+		return out
+	}
+	out["by"], out["block"] = e.By, e.Block
+	list := make([]map[string]any, len(files))
+	for i, file := range files {
+		list[i] = map[string]any{"name": file.Name, "sha384": file.Hash, "bytes": file.Bytes, "url": file.URL}
+	}
+	out["files"] = list
+	return out
+}
+
+func askExport(s *Service, w http.ResponseWriter, r *http.Request) error {
+	if _, err := asked(r); err != nil {
+		return err
+	}
+	if s.Exports == nil {
+		return errs.New("store_unavailable", map[string]any{"store": "objects"})
+	}
+	by := credential.From(r.Context())
+	if err := content.Decide(by); err != nil {
+		return err
+	}
+	var in struct {
+		Sender string `json:"sender"`
+		Stream string `json:"stream"`
+		Ledger *bool  `json:"ledger"`
+	}
+	if err := httpx.Decode(r, &in, 0); err != nil {
+		return err
+	}
+	whole := in.Ledger != nil && *in.Ledger
+	switch {
+	case in.Ledger != nil && (!whole || in.Sender != "" || in.Stream != ""):
+		return httpx.Invalid("ledger")
+	case !whole && in.Sender == "":
+		return httpx.Invalid("sender")
+	case !whole && in.Stream == "":
+		return httpx.Invalid("stream")
+	}
+	e, err := s.Exports.Ask(r.Context(), by, in.Sender, in.Stream, whole)
+	if err != nil {
+		return err
+	}
+	return httpx.JSON(w, http.StatusAccepted, exportOf(s, e, nil))
+}
+
+func oneExport(s *Service, w http.ResponseWriter, r *http.Request) error {
+	if _, err := asked(r); err != nil {
+		return err
+	}
+	if s.Exports == nil {
+		return errs.New("store_unavailable", map[string]any{"store": "objects"})
+	}
+	e, files, err := s.Exports.One(r.Context(), r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	return httpx.JSON(w, http.StatusOK, exportOf(s, e, files))
 }
 
 // asked reads the query of a request. A name that the route does not know is refused, and so is one that comes twice.
@@ -268,6 +345,34 @@ func oneStream(s *Service, w http.ResponseWriter, r *http.Request) error {
 		seals["newest_ts"] = stamp(is.SealTs)
 	}
 	out["seals"] = seals
+	return httpx.JSON(w, http.StatusOK, out)
+}
+
+// verifyStream checks a stored run in place. The answer is a verdict, also when it names a fault: the check itself
+// succeeded.
+func verifyStream(s *Service, w http.ResponseWriter, r *http.Request) error {
+	if _, err := asked(r); err != nil {
+		return err
+	}
+	id, stream, err := route(r)
+	if err != nil {
+		return err
+	}
+	is, err := s.Verify(r.Context(), id, stream)
+	if err != nil {
+		return err
+	}
+	out := map[string]any{"verdict": is.State, "records": is.Records, "sealed_through": is.SealedThrough}
+	if is.State == verify.Fault {
+		fault := map[string]any{"kind": is.Kind}
+		if is.Seq > 0 {
+			fault["seq"] = is.Seq
+		}
+		if is.Block > 0 {
+			fault["block"] = is.Block
+		}
+		out["fault"], out["faults"] = fault, is.Count
+	}
 	return httpx.JSON(w, http.StatusOK, out)
 }
 

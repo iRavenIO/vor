@@ -39,7 +39,7 @@ func (c *sendingCopy) reading(t *testing.T, x *indexed) *sendingCopy {
 	server := httptest.NewServer(rt.Public())
 	t.Cleanup(server.Close)
 	reads := *c
-	reads.url = server.URL
+	reads.url, reads.reads = server.URL, service
 	return &reads
 }
 

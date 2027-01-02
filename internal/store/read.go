@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/iRavenIO/aviary/go/record"
 	"github.com/iRavenIO/odin/pkg/rq"
 	"github.com/iRavenIO/vor/internal/domain"
 )
@@ -173,7 +174,7 @@ func (x *Index) Stretches(ctx context.Context, device, stream string, first, las
 	if err != nil {
 		return nil, err
 	}
-	rows, err := conn.Query(ctx, x.sql("SELECT first, last, object, key FROM {vor}.segments FINAL WHERE tenant = ? AND sender = ? AND stream = ?"+
+	rows, err := conn.Query(ctx, x.sql("SELECT first, last, object, key, block FROM {vor}.segments FINAL WHERE tenant = ? AND sender = ? AND stream = ?"+
 		" AND last >= ? AND first <= ? ORDER BY first"), x.Tenant, device, stream, uint64(max(first, 0)), uint64(max(last, 0)))
 	if err != nil {
 		return nil, err
@@ -182,12 +183,36 @@ func (x *Index) Stretches(ctx context.Context, device, stream string, first, las
 	var out []domain.Stretch
 	for rows.Next() {
 		var is domain.Stretch
-		var from, to uint64
-		if err := rows.Scan(&from, &to, &is.Object, &is.Key); err != nil {
+		var from, to, block uint64
+		if err := rows.Scan(&from, &to, &is.Object, &is.Key, &block); err != nil {
 			return nil, err
 		}
-		is.First, is.Last = int64(from), int64(to)
+		is.First, is.Last, is.Block = int64(from), int64(to), int64(block)
 		out = append(out, is)
+	}
+	return out, rows.Err()
+}
+
+// About gives the blocks that hold an entry about a sender and no stream, about one of its streams or about its
+// installation log, and the blocks that begin an epoch, in order.
+func (x *Index) About(ctx context.Context, device, stream string) ([]int64, error) {
+	conn, err := x.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := conn.Query(ctx, x.sql("SELECT DISTINCT n FROM {vor}.ledger FINAL WHERE tenant = ? AND (kind = 'epoch' OR (sender = ?"+
+		" AND (stream = '' OR stream = ? OR stream = ?))) ORDER BY n"), x.Tenant, device, stream, record.StreamInstall)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []int64
+	for rows.Next() {
+		var n uint64
+		if err := rows.Scan(&n); err != nil {
+			return nil, err
+		}
+		out = append(out, int64(n))
 	}
 	return out, rows.Err()
 }
