@@ -212,6 +212,25 @@ For the head of a stream that is neither in memory nor in the cache, the index p
 
 `vor reindex` empties the four tables and builds them again from block 1. Every table is then what it was.
 
+## Reading
+
+`vor query` reads only: it appends nothing, holds no receipt key and writes nothing to the object store.
+
+| Route | Permission | Gives |
+|---|---|---|
+| `GET /vor/v1/senders`, `GET /vor/v1/senders/{id}` | `vor.senders.read` | The senders by `state` and `owner`, in pages (`cursor`, `limit`). One sender with its keys, how many streams and records it has sent, and the time of its last receipt |
+| `GET /vor/v1/streams` | `vor.records.read` | Streams across senders by `sender`, `from`, `to` and `state`, in pages |
+| `GET /vor/v1/senders/{id}/streams/{stream}` | `vor.records.read` | The head, the count, the first and the last time, and the seals that are held |
+| `GET /vor/v1/senders/{id}/streams/{stream}/records` | `vor.records.read`; with `content=true` also `vor.content.read` | Records by `from_seq`, `kind` and `limit`: sequence, the first 16 bytes of the hash, time, kind, origin, outcome, time of receipt. With content also the whole hash and the stored bytes |
+| `GET /vor/v1/ledger/head` | `vor.ledger.read` | The newest block with its signed header |
+| `GET /vor/v1/ledger/blocks` | `vor.ledger.read` | Blocks by `from` and `limit` (at most 200): signed headers and entry hashes, with `entries=true` the entries |
+
+- Seeing that a record is there and reading what it says are two permissions. `content=true` without `vor.content.read` is `403`, before anything is read.
+- Each kind of thing comes from its own store: the senders from the database, the lists of streams and records from the index, what a record says from its segment, the blocks from the object store. While the index is away the lists answer `503 store_unavailable` with `details.store` `index`; the ledger routes and one sender still answer.
+- What a record says is byte for byte what the sender sent; for an entry of the installation log it is the body. Vör holds each record that it reads against the index and gives none that differs.
+- `owner` is the reference of the person or the key that enrolled the sender, as the ledger names it. No route shows the reason of a retirement.
+- Times are RFC 3339 with milliseconds. A name in the address that a route does not know is `400 invalid_request`. A sender or a stream that is not there is `404 sender_not_found` or `404 stream_not_found`.
+
 ## The settings in the ledger
 
 `vor.backup.keep_days` says how long copies are kept, and so how long deleted content can come back. Only the owner changes it. Each change is an entry `setting` of the ledger with the name, the old and the new value, and `by`.

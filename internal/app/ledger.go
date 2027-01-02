@@ -90,6 +90,27 @@ func (p *program) areas() *areas {
 	return o
 }
 
+// readAreas are the areas of the object store for a program that only reads: they are opened when somebody asks, and
+// nothing is written to find out what the buckets allow.
+func (p *program) readAreas() *areas {
+	o := newAreas(func(ctx context.Context) (map[area]*blob.Store, error) {
+		stores := map[area]*blob.Store{}
+		for _, a := range []area{sealed, working} {
+			s, err := p.openObjects(ctx, a, "")
+			if err != nil {
+				return nil, err
+			}
+			stores[a] = s
+		}
+		return stores, nil
+	})
+	for _, name := range []string{"endpoint", "region", "bucket", "access_key", "secret_key", "path_style"} {
+		p.settings.OnChange(objectStore+name, o.forget)
+	}
+	p.settings.OnChange(sealedBucket, o.forget)
+	return o
+}
+
 // bucket gives the bucket of an area.
 func bucket(text func(name string) string, a area) string {
 	if own := text(sealedBucket); a == sealed && own != "" {
@@ -109,6 +130,10 @@ func (p *program) openObjects(ctx context.Context, a area, probe string) (*blob.
 		SecretKey: string(secret), VirtualHost: !p.settings.Bool(objectStore + "path_style"), Tenant: p.tenant, Product: product})
 	if err != nil {
 		return nil, notReady(ctx, a, "settings", err)
+	}
+	// Who only reads writes no probe.
+	if probe == "" {
+		return s, nil
 	}
 	if err := checkBucket(ctx, s, probe); err != nil {
 		return nil, notReady(ctx, a, "no_answer", err)

@@ -228,7 +228,206 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/Sender" }
         "default": { $ref: "#/components/responses/Error" }
+  /vor/v1/senders:
+    get:
+      operationId: listSenders
+      summary: Lists the senders, in the order of their ids (vor.senders.read).
+      description: "No route shows the reason of a retirement. Errors: 400 invalid_request with details.field."
+      parameters:
+        - { name: state, in: query, schema: { type: string, enum: [pending, active, forked, retired] } }
+        - { name: owner, in: query, schema: { type: string }, description: "the reference of the person or the key that enrolled the sender, as the ledger names it" }
+        - { $ref: "#/components/parameters/Cursor" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: a page of senders
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [senders]
+                properties:
+                  senders: { type: array, items: { $ref: "#/components/schemas/ListedSender" } }
+                  next_cursor: { type: string, description: "there when more senders follow" }
+        "default": { $ref: "#/components/responses/Error" }
+  /vor/v1/senders/{id}:
+    get:
+      operationId: readSender
+      summary: One sender with its keys and what it has sent (vor.senders.read).
+      description: "streams, records and last_receipt_at come from the index and are absent while it does not answer. Errors: 404 sender_not_found."
+      parameters:
+        - { name: id, in: path, required: true, schema: { $ref: "#/components/schemas/SenderID" } }
+      responses:
+        "200":
+          description: the sender
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/ListedSender" }
+                  - type: object
+                    required: [keys]
+                    properties:
+                      keys:
+                        type: array
+                        items:
+                          type: object
+                          required: [alg, key_id, public_key, from_block]
+                          properties:
+                            alg: { type: string }
+                            key_id: { type: string }
+                            public_key: { type: string, contentEncoding: base64 }
+                            from_block: { type: integer, description: "the block from which the key counts" }
+                      streams: { type: integer }
+                      records: { type: integer }
+                      last_receipt_at: { type: string, format: date-time, description: "absent while nothing is held" }
+        "default": { $ref: "#/components/responses/Error" }
+  /vor/v1/streams:
+    get:
+      operationId: listStreams
+      summary: Lists streams across senders, from the index (vor.records.read).
+      description: "from and to keep the streams with a record in that time. Errors: 400 invalid_request, 404 sender_not_found, 503 store_unavailable with details.store index while the index does not answer."
+      parameters:
+        - { name: sender, in: query, schema: { $ref: "#/components/schemas/SenderID" } }
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+        - { name: state, in: query, schema: { type: string }, description: "open in this version" }
+        - { $ref: "#/components/parameters/Cursor" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: a page of streams, in the order of device and stream
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [streams]
+                properties:
+                  streams:
+                    type: array
+                    items:
+                      allOf:
+                        - { $ref: "#/components/schemas/Stream" }
+                        - type: object
+                          required: [seq]
+                          properties:
+                            seq: { type: integer, description: "the highest held sequence" }
+                  next_cursor: { type: string }
+        "default": { $ref: "#/components/responses/Error" }
+  /vor/v1/senders/{id}/streams/{stream}:
+    get:
+      operationId: getStream
+      summary: One stream of a sender, its head, its counts, its times and its seals, from the index (vor.records.read).
+      description: "Errors: 404 sender_not_found, 404 stream_not_found, 503 store_unavailable with details.store index."
+      parameters:
+        - { name: id, in: path, required: true, schema: { $ref: "#/components/schemas/SenderID" } }
+        - { name: stream, in: path, required: true, schema: { type: string }, description: "the id of a run, or install" }
+      responses:
+        "200":
+          description: the stream
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/Stream" }
+                  - type: object
+                    required: [head, seals]
+                    properties:
+                      head:
+                        type: object
+                        required: [seq, hash, block]
+                        properties:
+                          seq: { type: integer }
+                          hash: { type: string, description: "of the record seq" }
+                          block: { type: integer, description: "the newest block with a segment of the stream" }
+                      seals:
+                        type: object
+                        required: [held, newest_seq]
+                        properties:
+                          held: { type: integer, description: "one for each segment" }
+                          newest_seq: { type: integer }
+                          newest_ts: { type: string, format: date-time, description: "the time that the seal says" }
+        "default": { $ref: "#/components/responses/Error" }
+  /vor/v1/senders/{id}/streams/{stream}/records:
+    get:
+      operationId: listRecords
+      summary: Records of a stream; with content=true also what they say (vor.records.read, and vor.content.read for content).
+      description: >-
+        Without content the answer comes from the index alone. With content each record has its stored bytes, read from
+        its segment: byte for byte what the sender sent, or for an entry of the installation log its body. Errors: 400
+        invalid_request, 403 forbidden for content without vor.content.read, 404 sender_not_found, 404 stream_not_found,
+        503 store_unavailable with details.store index or objects, 503 key_service_unavailable.
+      parameters:
+        - { name: id, in: path, required: true, schema: { $ref: "#/components/schemas/SenderID" } }
+        - { name: stream, in: path, required: true, schema: { type: string } }
+        - { name: from_seq, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: kind, in: query, schema: { type: string } }
+        - { name: content, in: query, schema: { type: boolean, default: false } }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: records in the order of their sequence
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [records]
+                properties:
+                  records:
+                    type: array
+                    items:
+                      type: object
+                      required: [seq, hash16, kind, origin, outcome, received_at, block]
+                      properties:
+                        seq: { type: integer }
+                        hash16: { type: string, description: "the first 16 bytes of the hash, in hex" }
+                        ts: { type: string, format: date-time, description: "the time that the record says; absent when it says none" }
+                        kind: { type: string }
+                        origin: { type: string }
+                        outcome: { type: string }
+                        received_at: { type: string, format: date-time, description: "the time of the block that holds it" }
+                        block: { type: integer }
+                        hash: { type: string, description: "with content: the whole hash" }
+                        bytes: { type: string, contentEncoding: base64, description: "with content: the stored bytes" }
+                  next_from_seq: { type: integer, description: "there when more records follow" }
+        "default": { $ref: "#/components/responses/Error" }
+  /vor/v1/ledger/head:
+    get:
+      operationId: getLedgerHead
+      summary: The newest block of the ledger, with its signed header (vor.ledger.read).
+      description: "Answers also while the index is away. Errors: 404 not_found while the ledger is empty, 503 ledger_behind, 503 store_unavailable."
+      responses:
+        "200":
+          description: the newest block
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Block" }
+        "default": { $ref: "#/components/responses/Error" }
+  /vor/v1/ledger/blocks:
+    get:
+      operationId: listBlocks
+      summary: Blocks of the ledger from a number on, with their signed headers and entry hashes (vor.ledger.read).
+      description: "Each block is checked against the one before it. Errors: 400 invalid_request, 503 ledger_behind, 503 store_unavailable."
+      parameters:
+        - { name: from, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: entries, in: query, schema: { type: boolean, default: false }, description: "true gives the lines of the entries too" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: blocks in order
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [blocks]
+                properties:
+                  blocks: { type: array, items: { $ref: "#/components/schemas/Block" } }
+                  next_from: { type: integer, description: "there when more blocks follow" }
+        "default": { $ref: "#/components/responses/Error" }
 components:
+  parameters:
+    Cursor: { name: cursor, in: query, schema: { type: string }, description: "next_cursor of the page before" }
+    Limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
   responses:
     Sender:
       description: the sender, as the ledger says
@@ -265,6 +464,41 @@ components:
         class: { type: string, description: "the retention class, from the approval on" }
         previous: { $ref: "#/components/schemas/SenderID" }
         key_ids: { type: array, items: { type: string }, description: "the key of ecdsa-p384-sha384 first, then that of ml-dsa-87" }
+    ListedSender:
+      type: object
+      required: [id, device_id, sort, state, owner, label, key_ids, enrolled_block]
+      properties:
+        id: { $ref: "#/components/schemas/SenderID" }
+        device_id: { type: string, format: uuid }
+        sort: { type: string, enum: [device, core, service, collector] }
+        state: { type: string, enum: [pending, active, forked, retired] }
+        owner: { type: string, description: "the reference of the person or the key that enrolled it" }
+        label: { type: string, description: "what the owner calls it" }
+        class: { type: string }
+        previous: { $ref: "#/components/schemas/SenderID" }
+        key_ids: { type: array, items: { type: string } }
+        enrolled_block: { type: integer }
+    Stream:
+      type: object
+      required: [sender, device_id, stream, records, state]
+      properties:
+        sender: { type: string, description: "the id of the sender; empty while the tables do not know the device" }
+        device_id: { type: string, format: uuid }
+        stream: { type: string }
+        records: { type: integer, description: "how many records are held" }
+        state: { type: string }
+        first_ts: { type: string, format: date-time, description: "the earliest time that a record says" }
+        last_ts: { type: string, format: date-time }
+    Block:
+      type: object
+      required: [n, hash, at, header, entry_hashes]
+      properties:
+        n: { type: integer }
+        hash: { type: string }
+        at: { type: string, format: date-time }
+        header: { type: string, contentEncoding: base64, description: "the signed header, as a receipt gives it" }
+        entry_hashes: { type: array, items: { type: string } }
+        entries: { type: array, items: { type: string }, description: "the lines of the entries, when they were asked for" }
     ReceiptKeys:
       type: object
       additionalProperties: false
