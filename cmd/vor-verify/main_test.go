@@ -275,3 +275,13 @@ func TestImports_NothingOfOdin(t *testing.T) {
 		require.False(t, strings.HasPrefix(path, "github.com/iRavenIO/odin"), path)
 	}
 }
+
+// --of and --part say of which run the journal is, so they need one.
+func TestRun_AJournalIsNamed(t *testing.T) {
+	for _, args := range [][]string{{"--of", "run_a"}, {"--part", "1"}, {"--journal", "j", "--part", "0"}, {"--journal", "a", "--journal", "b"}} {
+		code, out, errs := call(append([]string{"run", "a.jsonl", "a.vor.jsonl"}, args...)...)
+		require.Equal(t, 2, code, args)
+		require.Equal(t, []string{""}, out)
+		require.NotEmpty(t, errs)
+	}
+}

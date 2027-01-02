@@ -28,7 +28,7 @@ type Index struct {
 }
 
 // IndexTables are the tables of the index, in the order in which a block is written.
-var IndexTables = []string{"records", "acts", "segments", "streams", "access", "ledger"}
+var IndexTables = []string{"records", "acts", "runs", "segments", "streams", "access", "ledger"}
 
 // atOnce is how many rows one insert carries.
 const atOnce = 20000
@@ -103,9 +103,31 @@ func (x *Index) Write(ctx context.Context, b domain.IndexedBlock) error {
 		}
 		rows = append(rows, []any{x.Tenant, a.PlaceKind, a.Place, a.PlaceID, micros(a.Ts), a.Sender, a.Stream, uint64(a.Seq), a.Action, a.Class,
 			a.Digest, a.For, a.By, a.Run, a.Kit, a.KitDigest, a.Policy, uint32(a.PolicyVersion), a.Grant, a.Block, kinds, ids, by, a.Trust,
-			uint32(a.Closed), uint32(a.Nth), uint32(a.Most), flag(a.Try), a.Result, a.ResultRule, uint32(a.Unknown), uint64(b.N)})
+			uint32(a.Closed), uint32(a.Nth), uint32(a.Most), flag(a.Try), a.Result, a.ResultRule, uint32(a.Unknown), at, uint64(b.N)})
 	}
 	if err := insert(ctx, conn, x.table("acts"), rows); err != nil {
+		return err
+	}
+	rows = nil
+	for _, p := range b.Parts {
+		what := started
+		if p.Ended {
+			what = ended
+		}
+		kinds, epochs, seqs := []string{}, []uint64{}, []uint64{}
+		for _, a := range p.Policy {
+			kinds, epochs, seqs = append(kinds, a.Kind), append(epochs, uint64(a.Epoch)), append(seqs, uint64(a.Seq))
+		}
+		agents, told := []string{}, []string{}
+		for _, a := range p.Profiles {
+			agents, told = append(agents, a.Agent), append(told, a.Digest)
+		}
+		rows = append(rows, []any{x.Tenant, p.Run, uint32(p.Part.Part), what, micros(p.Ts), p.Sender, p.Stream, uint64(p.Seq), p.OriginKind, p.Origin,
+			p.OriginEvent, p.For, list(p.Scopes), uint64(p.Credits), uint32(p.Calls), uint32(p.Seconds), list(p.Need), kinds, epochs, seqs, p.Kit,
+			p.KitDigest, p.Level, p.ToolsDigest, list(p.Tools), agents, told, p.End, p.Cause, uint32(p.Sent), uint32(p.Refused), uint32(p.Held),
+			uint32(p.Unsure), uint64(p.Cost), p.JournalDigest, uint32(p.Unknown), at, uint64(b.N)})
+	}
+	if err := insert(ctx, conn, x.table("runs"), rows); err != nil {
 		return err
 	}
 	rows = nil
@@ -124,17 +146,17 @@ func (x *Index) Write(ctx context.Context, b domain.IndexedBlock) error {
 	// A stream's row is counted anew from the rows of its segments and records, so that a second time gives the same.
 	rows = nil
 	// What came out of the ended records goes. Their segments stay: they say what the ledger says.
-	ended := map[stream]uint64{}
+	gone := map[stream]uint64{}
 	for _, s := range b.Ended {
 		one := stream{s.Sender, s.Stream}
-		for _, table := range []string{"records", "acts"} {
+		for _, table := range []string{"records", "acts", "runs"} {
 			if err := conn.Exec(ctx, x.sql("ALTER TABLE {vor}."+table+" DELETE WHERE tenant = ? AND sender = ? AND stream = ? AND seq <= ? "+
 				"SETTINGS mutations_sync = 2"), x.Tenant, s.Sender, s.Stream, uint64(s.Last)); err != nil {
 				return err
 			}
 		}
 		if !s.Open {
-			ended[one] = max(ended[one], uint64(s.Last))
+			gone[one] = max(gone[one], uint64(s.Last))
 		}
 		if !contains(touched, one) {
 			touched = append(touched, one)
@@ -152,7 +174,7 @@ func (x *Index) Write(ctx context.Context, b domain.IndexedBlock) error {
 			return err
 		}
 		state := domain.StreamOpen
-		if ended[s] > 0 && ended[s] >= last {
+		if gone[s] > 0 && gone[s] >= last {
 			state = domain.StreamDeleted
 		}
 		rows = append(rows, []any{x.Tenant, s.sender, s.id, first.UTC(), newest.UTC(), last, count, state})
@@ -172,6 +194,52 @@ func (x *Index) Write(ctx context.Context, b domain.IndexedBlock) error {
 		rows = append(rows, []any{x.Tenant, uint64(b.N), uint32(e.I), at, e.Kind, e.Sender, e.Stream})
 	}
 	return insert(ctx, conn, x.table("ledger"), rows)
+}
+
+// The two events of a part of a run, as the table runs names them.
+const (
+	started = "started"
+	ended   = "ended"
+)
+
+// list is a list that is never nil.
+func list(all []string) []string { return append([]string{}, all...) }
+
+// findings are the statements that look for what does not fit, by the kind. Each takes the ledger, two times and the ledger again.
+var findings = map[string]string{
+	domain.Unstarted: "SELECT run, '', part FROM {vor}.runs FINAL WHERE tenant = ? AND received_at > ? AND received_at <= ? AND what = 'ended' " +
+		"AND (run, part) NOT IN (SELECT run, part FROM {vor}.runs WHERE tenant = ? AND what = 'started') ORDER BY run, part LIMIT ?",
+	domain.Outside: "SELECT DISTINCT a.run, a.action, toUInt32(0) FROM (SELECT run, toString(action) AS action FROM {vor}.acts FINAL " +
+		"WHERE tenant = ? AND received_at > ? AND received_at <= ? AND run != '') AS a INNER JOIN (SELECT run, groupUniqArrayArray(tools) AS named " +
+		"FROM {vor}.runs WHERE tenant = ? AND what = 'started' AND notEmpty(tools) GROUP BY run) AS r ON a.run = r.run " +
+		"WHERE NOT has(r.named, a.action) ORDER BY a.run, a.action LIMIT ?",
+}
+
+// Findings gives what does not fit of a kind, among the events that Vör took between two times.
+func (x *Index) Findings(ctx context.Context, kind string, from, to time.Time, most int) (out []domain.Finding, err error) {
+	query, ok := findings[kind]
+	if !ok {
+		return nil, errors.New("store: not a kind of finding")
+	}
+	conn, err := x.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := conn.Query(ctx, x.sql(query), x.Tenant, from.UTC(), to.UTC(), x.Tenant, uint64(most))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var f domain.Finding
+		var part uint32
+		if err := rows.Scan(&f.Run, &f.Action, &part); err != nil {
+			return nil, err
+		}
+		f.Part = int64(part)
+		out = append(out, f)
+	}
+	return out, rows.Err()
 }
 
 func flag(is bool) uint8 {
@@ -266,7 +334,7 @@ func (x *Index) Empty(ctx context.Context) error {
 		return err
 	}
 	// The entries go first: with them gone the index has reached nothing, whatever else is still there.
-	for _, table := range []string{"ledger", "access", "streams", "segments", "acts", "records"} {
+	for _, table := range []string{"ledger", "access", "streams", "segments", "runs", "acts", "records"} {
 		if err := conn.Exec(ctx, x.sql("ALTER TABLE {vor}."+table+" DELETE WHERE tenant = ? SETTINGS mutations_sync = 2"), x.Tenant); err != nil {
 			return err
 		}
@@ -283,8 +351,14 @@ var dumps = map[string]string{
 	"acts": "SELECT concat(place_kind, ' ', place, ' ', place_id, ' ', toString(toUnixTimestamp64Micro(ts)), ' ', sender, ' ', stream, ' ', toString(seq), ' ', " +
 		"action, ' ', class, ' ', digest, ' ', for_ref, ' ', by_ref, ' ', run, ' ', kit, ' ', kit_digest, ' ', policy, ' ', toString(policy_version), ' ', " +
 		"grant_id, ' ', rule_block, ' ', toString(evidence_kind), ' ', toString(evidence_id), ' ', toString(evidence_by), ' ', trust, ' ', toString(closed), " +
-		"' ', toString(nth), ' ', toString(most), ' ', toString(try), ' ', result, ' ', result_rule, ' ', toString(unknown), ' ', toString(block)) " +
+		"' ', toString(nth), ' ', toString(most), ' ', toString(try), ' ', result, ' ', result_rule, ' ', toString(unknown), ' ', toString(toUnixTimestamp64Micro(received_at)), ' ', toString(block)) " +
 		"FROM {vor}.acts FINAL WHERE tenant = ? ORDER BY place_kind, place, place_id, ts, sender, stream, seq",
+	"runs": "SELECT concat(run, ' ', toString(part), ' ', what, ' ', toString(toUnixTimestamp64Micro(ts)), ' ', sender, ' ', stream, ' ', toString(seq), ' ', " +
+		"origin_kind, ' ', origin, ' ', origin_event, ' ', for_ref, ' ', toString(scopes), ' ', toString(credits), ' ', toString(calls), ' ', toString(seconds), " +
+		"' ', toString(need), ' ', toString(policy_kind), ' ', toString(policy_epoch), ' ', toString(policy_seq), ' ', kit, ' ', kit_digest, ' ', level, ' ', " +
+		"tools_digest, ' ', toString(tools), ' ', toString(profile_agent), ' ', toString(profile_digest), ' ', end, ' ', cause, ' ', toString(sent), ' ', " +
+		"toString(refused), ' ', toString(held), ' ', toString(unsure), ' ', toString(cost), ' ', journal_digest, ' ', toString(unknown), ' ', " +
+		"toString(toUnixTimestamp64Micro(received_at)), ' ', toString(block)) FROM {vor}.runs FINAL WHERE tenant = ? ORDER BY run, part, what, sender, stream, seq",
 	"segments": "SELECT concat(sender, ' ', stream, ' ', toString(first), ' ', toString(last), ' ', head, ' ', object, ' ', object_hash, ' ', " +
 		"plain_hash, ' ', key, ' ', toString(seal_seq), ' ', toString(seal_ts), ' ', toString(ahead), ' ', class, ' ', toString(block)) " +
 		"FROM {vor}.segments FINAL WHERE tenant = ? ORDER BY sender, stream, first",

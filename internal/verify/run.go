@@ -258,6 +258,11 @@ type RunFiles struct {
 	Who Who
 	// Authorities are certificates of time stamp authorities, which must come from somewhere else than the files too.
 	Authorities []*x509.Certificate
+	// Journal is the account that a run kept of itself, or nil. It is held against the digest in the run.ended of the run Of, or of
+	// the only run that the log names. Part is the part of that run, or 0 for its newest.
+	Journal []byte
+	Of      string
+	Part    int64
 }
 
 // joined gives the ids of the sender's keys: the given ones, and those that a key statement in the ledger joins to
@@ -395,6 +400,9 @@ func CheckRun(in RunFiles) (Report, error) {
 	}
 	if said.Unknown > 0 {
 		r.say("%d members of their events are not known to this program. They are in the hashes, and what they say is not looked at", said.Unknown)
+	}
+	if in.Journal != nil && !r.journal(in, x.Log(record.PolicyHybrid)) {
+		return r, nil
 	}
 	c.held(headers)
 	r.ClosedByCore = said.ClosedByCore

@@ -434,7 +434,7 @@ var Settings = []string{"vor.backup.keep_days", "vor.check.hours", "vor.delete.t
 // AlertKeys are the alerts of Vör. This list is closed too.
 var AlertKeys = []string{"vor.check.failed", "vor.clock.off", "vor.clock.unknown", "vor.index.behind", "vor.ingest.refusing", "vor.ledger.behind",
 	"vor.ledger.damaged", "vor.ledger.unreadable", "vor.persons.differ", "vor.persons.missing", "vor.retention.pending",
-	"vor.review.due", "vor.segments.orphaned", "vor.sender.forked", "vor.sender.pending", "vor.sender.refused", "vor.sender.silent",
+	"vor.review.due", "vor.run.outside_tools", "vor.run.unstarted", "vor.segments.orphaned", "vor.sender.forked", "vor.sender.pending", "vor.sender.refused", "vor.sender.silent",
 	"vor.senders.differ", "vor.state.differ", "vor.timestamp.cert_ends", "vor.timestamp.failed"}
 
 // What an entry says of an alert.

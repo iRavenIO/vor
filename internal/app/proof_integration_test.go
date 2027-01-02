@@ -3,6 +3,7 @@
 package app
 
 import (
+	"crypto/sha512"
 	"encoding/base64"
 	"fmt"
 	"maps"
@@ -194,7 +195,11 @@ func TestProof(t *testing.T) {
 	require.NoError(t, err)
 	piped.keys = httputil.NewSingleHostReverseProxy(reads)
 	device := piped.enrolled(t, admin)
-	out, code = piped.run(t, "run", acts(1, 1000), append([]string{"--source", "billing"}, vorKeys...)...)
+	// The last line is the end of a run, with the digest of the journal that the run kept.
+	journal := []byte("{\"step\":1}\n")
+	sum := sha512.Sum384(journal)
+	ends := fmt.Sprintf(`{"action":"run.ended","source_id":"1000","attrs":{"run":"run_a","part":1,"end":"done","journal_digest":"sha384:%x"}}`+"\n", sum)
+	out, code = piped.run(t, "run", acts(1, 999)+ends, append([]string{"--source", "billing"}, vorKeys...)...)
 	require.Zero(t, code, out)
 	piped.held(t, device, 1000)
 	_, run, _ = piped.written(t)
@@ -211,5 +216,11 @@ func TestProof(t *testing.T) {
 	}
 	code, verdict, out = p.tool(t, "vor-verify", slices.Concat([]string{"run", records, evidence}, senderKeys, vorKeys)...)
 	require.Equal(t, [2]any{0, "proven"}, [2]any{code, verdict}, out)
-	fmt.Println("step 5 holds: 1,000 lines piped into vor-send came with receipts of both keys, and vor-verify says proven")
+	files := slices.Concat([]string{"run", records, evidence}, senderKeys, vorKeys)
+	code, verdict, out = p.tool(t, "vor-verify", append(files, "--journal", keep("journal", journal))...)
+	require.Equal(t, [2]any{0, "proven"}, [2]any{code, verdict}, out)
+	code, verdict, out = p.tool(t, "vor-verify", append(files, "--journal", keep("journal", append(journal, '\n')), "--of", "run_a")...)
+	require.Equal(t, 1, code, out)
+	require.Contains(t, out, "changed: at the end of part 1 of run_a", verdict)
+	fmt.Println("step 5 holds: 1,000 lines piped into vor-send came with receipts of both keys, vor-verify says proven, and it finds a changed journal")
 }

@@ -81,3 +81,47 @@ func TestCheck_AnotherAction(t *testing.T) {
 	require.Empty(t, wrong)
 	require.Zero(t, unknown)
 }
+
+func TestRun_ThreePartsAreThreePairs(t *testing.T) {
+	digest := "sha384:" + strings.Repeat("ab", 48)
+	var all []Part
+	for _, line := range kept(t, "run-1.jsonl") {
+		part, ok := ReadPart(read(t, line))
+		require.True(t, ok, line)
+		all = append(all, part)
+	}
+	require.Len(t, all, 6)
+	for i, p := range all {
+		require.Equal(t, []any{"run_01KE0000000000000000000001", int64(i/2 + 1), i%2 == 1}, []any{p.Run, p.Part, p.Ended})
+	}
+	require.Equal(t, Part{Run: "run_01KE0000000000000000000001", Part: 1, OriginKind: "wish", Origin: "wsh_1", OriginEvent: "evt_7", For: "usr_anna",
+		Scopes: []string{"repo:read", "huginn.call"}, Credits: 50000, Calls: 400, Seconds: 3600, Need: []string{"inside"}, Policy: []Answer{{"run", 1, 12}},
+		Kit: "reviewer", KitDigest: digest, Level: "isolated", ToolsDigest: digest, Tools: []string{"review.submit", "repo.read"},
+		Profiles: []Profile{{"reviewer", digest}}}, all[0])
+	end := all[5]
+	require.Equal(t, []any{"done", "finished", int64(1), int64(0), int64(1), int64(0), int64(120)}, []any{end.End, end.Cause, end.Sent, end.Refused, end.Held, end.Unsure, end.Cost})
+}
+
+func TestRun_WhatIsNotOfTheFormIsNamed(t *testing.T) {
+	lines := kept(t, "run-1.jsonl")
+	for _, c := range []struct {
+		line           int
+		from, to, path string
+	}{
+		{0, `"part":1`, `"part":0`, "attrs.part"},
+		{0, `"kind":"wish"`, `"kind":"whim"`, "attrs.origin.kind"},
+		{0, `"need":["inside"]`, `"need":["inside","on a friday"]`, "attrs.frame.need"},
+		{0, `"seq":12`, `"seq":"12"`, "attrs.policy[0].seq"},
+		{0, `"tools":["review.submit"`, `"tools":["Review"`, "attrs.tools"},
+		{1, `"end":"waiting"`, `"end":"It waits for Anna"`, "attrs.end"},
+		{1, `"journal_digest":"sha384:`, `"journal_digest":"`, "attrs.journal_digest"},
+	} {
+		require.Contains(t, lines[c.line], c.from)
+		wrong, _ := CheckRecord([]byte(strings.Replace(lines[c.line], c.from, c.to, 1)))
+		require.Equal(t, c.path, wrong)
+	}
+	task := strings.Replace(lines[0], `"scopes":[`, `"scopes":[],"task":["Read the mail of Anna"],"x":[`, 1)
+	wrong, unknown := CheckRecord([]byte(task))
+	require.Empty(t, wrong)
+	require.Equal(t, 2, unknown)
+}

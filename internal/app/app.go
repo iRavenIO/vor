@@ -33,6 +33,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/settings"
 	"github.com/iRavenIO/odin/pkg/version"
 	root "github.com/iRavenIO/vor"
+	"github.com/iRavenIO/vor/internal/domain"
 	"github.com/iRavenIO/vor/internal/index"
 	ingestion "github.com/iRavenIO/vor/internal/ingest"
 	querying "github.com/iRavenIO/vor/internal/query"
@@ -336,6 +337,14 @@ func (p *program) serve(ctx context.Context) error {
 		}
 		return 0
 	})
+	for name, kind := range map[string]string{"vor_runs_unstarted": domain.Unstarted, "vor_runs_outside_tools": domain.Outside} {
+		metrics.Gauge(name, func() float64 {
+			if x := p.indexer.Load(); x != nil {
+				return x.Found(kind)
+			}
+			return 0
+		})
+	}
 	metrics.Gauge("vor_ledger_known_ignored_total", func() float64 {
 		if s := p.senders.Load(); s != nil {
 			return s.Ignored()
