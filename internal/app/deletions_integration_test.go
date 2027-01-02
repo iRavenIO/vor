@@ -1,0 +1,196 @@
+//go:build integration
+
+package app
+
+import (
+	"io"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/iRavenIO/odin/pkg/rq"
+	"github.com/iRavenIO/vor/internal/ledger"
+	checks "github.com/iRavenIO/vor/internal/verify"
+	"github.com/stretchr/testify/require"
+)
+
+// tombstones gives the entries tombstone of the ledger.
+func (s *sending) tombstones(t *testing.T) (out []ledger.Entry) {
+	t.Helper()
+	require.NoError(t, s.reader.Blocks(t.Context(), 0, func(b *ledger.Block) error {
+		for _, e := range b.Entries {
+			if e.Kind == ledger.KindTombstone {
+				out = append(out, e)
+			}
+		}
+		return nil
+	}))
+	return out
+}
+
+// The owner deletes a run: the ledger has a tombstone, the data keys are gone from the store, the segments stay, and
+// nothing of the run is given out or taken any more. The chain still holds, and the index built again is the same.
+func TestDeletion_ARunEndsAndItsKeysAreDestroyed(t *testing.T) {
+	s := prepare(t).sending(t)
+	c := s.copy(t)
+	enrols, _, admin := s.tokens(t)
+	owner := s.issuer.Token(t, map[string]any{"role": "owner"})
+	d := c.device(t, enrols, admin, deviceOne, 1)
+	x := c.index(t)
+	r := c.reading(t, x)
+	ctx := t.Context()
+	told := s.eventsOf(t, "odin.vor.stream.>")
+
+	send := func(n int) (string, int64) {
+		t.Helper()
+		run := d.NewRun(t)
+		d.Add(t, run, n)
+		last := d.Seal(t, run)
+		status, answer, _ := c.post(t, enrols, d.Batch(t, run, 1, last))
+		require.Equal(t, 200, status, answer)
+		return run, last
+	}
+	run, last := send(3)
+	other, _ := send(2)
+	require.NoError(t, c.registry.Keep(ctx))
+	require.NoError(t, x.indexer.Sweep(ctx))
+	status, answer := r.call(t, "GET", "/vor/v1/senders?state=active", admin, nil)
+	require.Equal(t, 200, status, answer)
+	id := answer["senders"].([]any)[0].(map[string]any)["id"].(string)
+	stream := "/vor/v1/senders/" + id + "/streams/" + run
+	status, answer = r.call(t, "GET", stream+"/records?content=true", admin, nil)
+	require.Equal(t, 200, status, answer)
+	keys, segments := "key/"+deviceOne+"/"+run+"/", c.under(t, "seg/"+deviceOne+"/"+run+"/")
+	require.Len(t, c.under(t, keys), 1)
+	require.NotEmpty(t, segments)
+	records := 0
+	for _, row := range x.tables(t)["records"] {
+		if strings.Contains(row, run) {
+			records++
+		}
+	}
+	require.EqualValues(t, last, records)
+
+	// Only the owner deletes.
+	act := "/vor/v1/acts/senders/" + id + "/streams/" + run + "/delete"
+	status, answer = c.call(t, "POST", act, admin, map[string]any{"reason": "the customer asked for it"})
+	require.Equal(t, [2]any{403, "forbidden"}, [2]any{status, answer["code"]})
+	status, answer = c.call(t, "POST", act, s.issuer.Token(t, map[string]any{"role": "developer"}), map[string]any{"reason": "the customer asked for it"})
+	require.Equal(t, [2]any{403, "forbidden"}, [2]any{status, answer["code"]})
+	status, answer = c.call(t, "POST", act, owner, map[string]any{})
+	require.Equal(t, [2]any{400, "invalid_request"}, [2]any{status, answer["code"]})
+	status, answer = c.call(t, "POST", "/vor/v1/acts/senders/"+id+"/streams/"+d.NewRun(t)+"/delete", owner, map[string]any{"reason": "no such run"})
+	require.Equal(t, [2]any{404, "stream_not_found"}, [2]any{status, answer["code"]})
+	require.Empty(t, s.tombstones(t))
+
+	status, answer = c.call(t, "POST", act, owner, map[string]any{"reason": "the customer asked for it"})
+	require.Equal(t, 200, status, answer)
+	require.Equal(t, "removed", answer["state"])
+	require.Equal(t, [4]any{id, deviceOne, run, "request"}, [4]any{answer["sender"], answer["device_id"], answer["stream"], answer["cause"]})
+	require.Equal(t, [2]any{1.0, float64(last)}, [2]any{answer["first"], answer["last"]})
+	removed, err := time.Parse(time.RFC3339Nano, answer["removed_at"].(string))
+	require.NoError(t, err)
+	complete, err := time.Parse(time.RFC3339Nano, answer["complete_on"].(string))
+	require.NoError(t, err)
+	require.Equal(t, 35*24*time.Hour, complete.Sub(removed))
+	require.NotEmpty(t, answer["remains"])
+	deletion := answer["id"].(string)
+
+	stones := s.tombstones(t)
+	require.Len(t, stones, 1)
+	require.NotContains(t, string(stones[0].Line), "the customer asked for it")
+	require.Empty(t, c.under(t, keys), "the data keys are gone from the store")
+	require.Len(t, c.under(t, "key/"+deviceOne+"/"+other+"/"), 1)
+	require.Equal(t, segments, c.under(t, "seg/"+deviceOne+"/"+run+"/"), "the segments stay")
+	require.Equal(t, []string{deletion + " " + deviceOne + " " + run}, s.read(t, "SELECT id || ' ' || device_id || ' ' || stream FROM vor_deletion WHERE removed_at > 0"))
+	select {
+	case m := <-told:
+		require.Equal(t, "vor.stream.deleted", m.Type)
+		require.Contains(t, string(m.Data), deletion)
+		require.NotContains(t, string(m.Data), "the customer asked for it")
+	case <-time.After(30 * time.Second):
+		t.Fatal("no event of the deletion came")
+	}
+
+	// A second deletion is the first one again.
+	status, answer = c.call(t, "POST", act, owner, map[string]any{"reason": "once more"})
+	require.Equal(t, 200, status, answer)
+	require.Equal(t, deletion, answer["id"])
+	require.Len(t, s.tombstones(t), 1)
+
+	// Nothing of the run is given out, and it takes nothing.
+	for _, path := range []string{"", "/records", "/records?content=true"} {
+		status, answer = r.call(t, "GET", stream+path, admin, nil)
+		require.Equal(t, [2]any{410, "stream_deleted"}, [2]any{status, answer["code"]}, path)
+	}
+	status, answer = r.call(t, "POST", stream+"/verify", admin, nil)
+	require.Equal(t, [2]any{410, "stream_deleted"}, [2]any{status, answer["code"]})
+	status, answer = r.call(t, "POST", "/vor/v1/exports", admin, map[string]any{"sender": id, "stream": run})
+	require.Equal(t, [2]any{410, "stream_deleted"}, [2]any{status, answer["code"]})
+	d.Add(t, run, 1)
+	next := d.Seal(t, run)
+	status, answer, _ = c.post(t, enrols, d.Batch(t, run, last+1, next))
+	require.Equal(t, [2]any{410, "stream_deleted"}, [2]any{status, answer["code"]})
+	status, answer = r.call(t, "GET", "/vor/v1/senders/"+id+"/streams/"+other+"/records?content=true", admin, nil)
+	require.Equal(t, 200, status, answer)
+
+	// The index holds nothing that came out of the records, and says that the stream was deleted.
+	require.NoError(t, x.indexer.Sweep(ctx))
+	tables := x.tables(t)
+	for _, row := range tables["records"] {
+		require.NotContains(t, row, run)
+	}
+	found := false
+	for _, row := range tables["streams"] {
+		if strings.Contains(row, run) {
+			found = true
+			require.True(t, strings.HasSuffix(row, " deleted"), row)
+		}
+	}
+	require.True(t, found)
+	// Built again from the ledger it is the same: the segments of the run open no more.
+	again := c.index(t)
+	require.NoError(t, again.indexer.Sweep(ctx))
+	require.Equal(t, tables, again.tables(t))
+
+	// The chain holds with the tombstone in it.
+	var blocks [][]byte
+	var ids []string
+	keysOf, err := s.inside(t).openKeys(ctx)
+	require.NoError(t, err)
+	for _, signer := range keysOf.signers {
+		ids = append(ids, signer.Public().ID())
+	}
+	top, _ := s.blocks(t)
+	for n := int64(1); n <= top; n++ {
+		stored, err := c.objects.Get(ctx, ledger.Key(n))
+		require.NoError(t, err)
+		block, err := io.ReadAll(stored)
+		require.NoError(t, err)
+		require.NoError(t, stored.Close())
+		blocks = append(blocks, block)
+	}
+	report, err := checks.CheckLedger(blocks, ids, nil)
+	require.NoError(t, err)
+	require.Equal(t, 0, report.Exit(), report.Verdict())
+	require.Contains(t, strings.Join(report.Said, "\n"), "a tombstone ends the records 1 to "+strconv.FormatInt(last, 10)+" of the stream "+run)
+
+	// The installation log ends in the same way, for good, and a new run of the sender is taken.
+	status, answer, _ = c.post(t, enrols, d.InstallBatch(t, 1, 0))
+	require.Equal(t, 200, status, answer)
+	status, answer = c.call(t, "POST", "/vor/v1/acts/senders/"+id+"/streams/install/delete", owner, map[string]any{"reason": "the log too"})
+	require.Equal(t, 200, status, answer)
+	require.Equal(t, [2]any{"install", "removed"}, [2]any{answer["stream"], answer["state"]})
+	status, answer, _ = c.post(t, enrols, d.InstallBatch(t, 1, 0))
+	require.Equal(t, [2]any{410, "stream_deleted"}, [2]any{status, answer["code"]})
+	send(2)
+	require.Len(t, s.tombstones(t), 2)
+
+	// A table that was lost comes back from the ledger, with the same ids.
+	_, err = c.db.Exec(ctx, rq.Stmt{SQL: "DELETE FROM vor_deletion"}, rq.Stmt{SQL: "DELETE FROM vor_deletion_applied"})
+	require.NoError(t, err)
+	require.NoError(t, c.deletions.Keep(ctx))
+	require.Equal(t, deletion, s.read(t, "SELECT id FROM vor_deletion WHERE removed_at > 0 ORDER BY block, place")[0])
+	require.Len(t, s.read(t, "SELECT id FROM vor_deletion WHERE removed_at > 0"), 2)
+}

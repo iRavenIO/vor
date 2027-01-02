@@ -131,6 +131,11 @@ func (x *Indexer) read(ctx context.Context, b *ledger.Block) (domain.IndexedBloc
 			if owner := text(e.Value, "owner"); owner != "" {
 				x.owners[device] = owner
 			}
+		case ledger.KindTombstone:
+			// A tombstone of a person names no stream.
+			if stream != "" {
+				out.Ended = append(out.Ended, domain.IndexedEnd{Sender: device, Stream: stream})
+			}
 		case ledger.KindSegment:
 			ahead, _ := e.Value.Get("ahead").Bool()
 			s := domain.IndexedSegment{Sender: device, Stream: stream, First: whole(e.Value, "first"), Last: whole(e.Value, "last"),

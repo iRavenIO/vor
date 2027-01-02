@@ -102,6 +102,7 @@ paths:
                         block: { type: integer, description: "the block that holds it" }
                         waiting: { type: integer, description: "the sequence that the records reach that wait for a seal, by the names of their stretches, or 0 when none waits" }
                         forked: { type: boolean, description: "true for a stream that showed a second history: it takes nothing more, and seq is 0" }
+                        deleted: { type: boolean, description: "true for a stream that a tombstone ended: it takes nothing more, and seq is 0" }
                   ledger:
                     type: object
                     required: [n, hash]
@@ -132,8 +133,9 @@ paths:
         A record that differs from the held one under a valid seal is a fork: 409 stream_fork with details.seq, the
         first place that differs, and details.held, the hash that is held there. The stream takes nothing more and
         answers 409 stream_fork each time; the other streams of the sender go on. Without a seal that covers the place
-        the answer is 422 batch_refused with the reason link or hash. stream_fork, batch_refused and sender_retired are
-        final: the sender stops sending that stream.
+        the answer is 422 batch_refused with the reason link or hash. A stream that was deleted answers 410
+        stream_deleted. stream_fork, stream_deleted, batch_refused and sender_retired are final: the sender stops
+        sending that stream.
         The installation log of a device is the stream install with the record_schema aviary-install/v1. Each of its
         record lines is {"schema":"aviary-install/v1","id","kind","ts","body":"<base64>","hash","prev_hash","run_id"},
         and first is the id of the first line. A line that is not what its body says is 422 batch_refused with the
@@ -228,6 +230,43 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/Sender" }
         "default": { $ref: "#/components/responses/Error" }
+  /vor/v1/acts/senders/{id}/streams/{stream}/delete:
+    post:
+      operationId: deleteStream
+      summary: Deletes a stream for good (vor.records.delete, which only the owner has).
+      description: |
+        Takes Idempotency-Key. The ledger gets an entry `tombstone` over every record of the stream, with the hash of
+        the reason and who acted, and then the data keys of the stream are destroyed. The segments stay as bytes that
+        nobody can read, and the chain stays whole. With the keys go the export files of the stream, what waits of it,
+        and what the index took from its records. The stream takes nothing more and gives nothing out: 410
+        stream_deleted. The other streams of the sender go on.
+        state is begun while a data key may still be in the store (it is tried again each minute), removed once a read
+        found none, and complete after complete_on. Until that day a copy of the store can still hold a key:
+        complete_on is removed_at and vor.backup.keep_days. remains names what the ledger holds of the stream for ever,
+        because nothing can be taken out of a chain.
+        A second call for the same stream answers with the first deletion. Errors: 400 invalid_request, 404
+        sender_not_found, 404 stream_not_found (also a stream without a held record), 409 version_conflict when the
+        stream moved five times in a row, 503 store_unavailable.
+      parameters:
+        - { name: id, in: path, required: true, schema: { $ref: "#/components/schemas/SenderID" } }
+        - { name: stream, in: path, required: true, schema: { type: string }, description: "the id of a run, or install" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 1, maxLength: 2000 }
+      responses:
+        "200":
+          description: the deletion as it stands
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Deletion" }
+        "default": { $ref: "#/components/responses/Error" }
   /vor/v1/senders:
     get:
       operationId: listSenders
@@ -318,7 +357,7 @@ paths:
     get:
       operationId: getStream
       summary: One stream of a sender, its head, its counts, its times and its seals, from the index (vor.records.read).
-      description: "Errors: 404 sender_not_found, 404 stream_not_found, 503 store_unavailable with details.store index."
+      description: "Errors: 404 sender_not_found, 404 stream_not_found, 410 stream_deleted, 503 store_unavailable with details.store index or database."
       parameters:
         - { name: id, in: path, required: true, schema: { $ref: "#/components/schemas/SenderID" } }
         - { name: stream, in: path, required: true, schema: { type: string }, description: "the id of a run, or install" }
@@ -356,7 +395,7 @@ paths:
         Without content the answer comes from the index alone. With content each record has its stored bytes, read from
         its segment: byte for byte what the sender sent, or for an entry of the installation log its body. Errors: 400
         invalid_request, 403 forbidden for content without vor.content.read, 404 sender_not_found, 404 stream_not_found,
-        503 store_unavailable with details.store index or objects, 503 key_service_unavailable.
+        410 stream_deleted, 503 store_unavailable with details.store index or objects, 503 key_service_unavailable.
       parameters:
         - { name: id, in: path, required: true, schema: { $ref: "#/components/schemas/SenderID" } }
         - { name: stream, in: path, required: true, schema: { type: string } }
@@ -401,7 +440,7 @@ paths:
         it. Then it checks that the segment entries of the ledger cover record 1 to the last without a gap or an overlap,
         and that each entry names the hash of its last record. The answer is 200 with a verdict, also when the verdict is
         a fault. The request has no body. Errors: 400 invalid_request (the installation log is no run), 404
-        sender_not_found, 404 stream_not_found, 413 verify_too_large above 200,000 records, 503 store_unavailable with
+        sender_not_found, 404 stream_not_found, 410 stream_deleted, 413 verify_too_large above 200,000 records, 503 store_unavailable with
         details.store index, objects or database, 503 key_service_unavailable.
       parameters:
         - { name: id, in: path, required: true, schema: { $ref: "#/components/schemas/SenderID" } }
@@ -454,7 +493,8 @@ paths:
         newest signed header. A copy of the ledger is one file `ledger.tar` with every block under its name, not
         compressed. Once the files are made, the ledger gets an entry `export` that names the export, the run, the hash
         of the file and who asked, and only then the files can be fetched. Errors: 400 invalid_request, 403 forbidden,
-        404 sender_not_found, 404 stream_not_found, 413 export_too_large above 200,000 records, 503 store_unavailable.
+        404 sender_not_found, 404 stream_not_found, 410 stream_deleted, 413 export_too_large above 200,000 records, 503
+        store_unavailable.
       requestBody:
         required: true
         content:
@@ -586,9 +626,26 @@ components:
         device_id: { type: string, format: uuid }
         stream: { type: string }
         records: { type: integer, description: "how many records are held" }
-        state: { type: string }
+        state: { type: string, enum: [open, deleted], description: "deleted: a tombstone ended the stream; the index keeps its counts and no time" }
         first_ts: { type: string, format: date-time, description: "the earliest time that a record says" }
         last_ts: { type: string, format: date-time }
+    Deletion:
+      type: object
+      required: [id, sender, device_id, stream, first, last, cause, block, at, state, remains]
+      properties:
+        id: { type: string, description: "vdl_ and 26 characters, made from the place of the tombstone in the ledger" }
+        sender: { $ref: "#/components/schemas/SenderID" }
+        device_id: { type: string, format: uuid }
+        stream: { type: string }
+        first: { type: integer, description: "the first record that ended" }
+        last: { type: integer, description: "the last record that ended" }
+        cause: { type: string, enum: [request, retention, erasure] }
+        block: { type: integer, description: "the block of the tombstone" }
+        at: { type: string, format: date-time, description: "the time of that block" }
+        state: { type: string, enum: [begun, removed, complete] }
+        removed_at: { type: string, format: date-time, description: "when a read found no data key in the store; absent while begun" }
+        complete_on: { type: string, format: date-time, description: "after this no copy of the store holds a data key; absent while begun" }
+        remains: { type: array, items: { type: string }, description: "what the ledger holds of the stream for ever" }
     Export:
       type: object
       required: [id, state, asked_at, remove_at]

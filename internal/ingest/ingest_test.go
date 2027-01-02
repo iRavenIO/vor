@@ -53,6 +53,8 @@ type memory struct {
 	// taken is when each object was written, by the clock now. Without a clock a listing tells no time.
 	taken map[string]time.Time
 	now   func() time.Time
+	// keep is the beginning of the names that a removal leaves, as a removal does whose answer came and whose work was lost.
+	keep string
 }
 
 func (m *memory) Get(_ context.Context, key string) (io.ReadCloser, error) {
@@ -96,7 +98,9 @@ func (m *memory) PutIfAbsent(_ context.Context, key string, r io.Reader, _ int64
 func (m *memory) Delete(_ context.Context, key string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.objects, key)
+	if m.keep == "" || !strings.HasPrefix(key, m.keep) {
+		delete(m.objects, key)
+	}
 	return nil
 }
 
@@ -326,13 +330,17 @@ type world struct {
 	told  *told
 	refs  *sync.Map
 	auto  bool
+	// ended are the rows of the tombstones, and taken the exports.
+	ended *ended
+	taken *taken
 }
 
 func newWorld(t *testing.T) *world {
 	c := testkit.Clock(start)
 	return &world{t: t, clock: c, cache: testkit.Cache(c), store: &memory{objects: map[string][]byte{}},
 		db:   &tables{rows: map[string]domain.Sender{}, labels: map[string]string{}},
-		told: &told{on: map[string]map[string]any{}, raised: map[string]int{}, events: map[string][]string{}}, refs: &sync.Map{}}
+		told: &told{on: map[string]map[string]any{}, raised: map[string]int{}, events: map[string][]string{}}, refs: &sync.Map{},
+		ended: &ended{}, taken: &taken{}}
 }
 
 type copyOf struct {
@@ -352,9 +360,29 @@ func (w *world) reader() ledger.Reader {
 func (w *world) copy() *copyOf {
 	w.t.Helper()
 	reg := NewRegistry(RegistryOptions{Rows: w.db, Chain: w.reader(), Events: w.told, Alerts: w.told, Clock: w.clock})
+	segments := segment.New(segment.Options{Sealed: w.store, Working: w.store, Sealer: noSeal{}, Clock: w.clock, Tenant: "tnt_one"})
+	deletions := &Deleter{Rows: w.ended, Chain: w.reader(), Keys: segments, Exports: w.taken, Files: w.store, Events: w.told, Clock: w.clock,
+		KeepDays: func() int64 { return 35 }, Owner: func(_ context.Context, device string) (string, error) {
+			now, err := reg.view()
+			if err != nil {
+				return "", err
+			}
+			is, ok := now.device(device)
+			if !ok {
+				return "", errs.New("sender_not_found")
+			}
+			return is.Owner, nil
+		}}
+	seen := func(ctx context.Context, b *ledger.Block) error {
+		if err := reg.Seen(ctx, b); err != nil {
+			return err
+		}
+		deletions.Seen(b)
+		return nil
+	}
 	l := ledger.New(ledger.Options{Reader: w.reader(), Marks: w.db, Alerts: w.told, Queue: testkit.Queue("tnt_one", w.clock), Clock: w.clock,
 		Epoch: 1, Signers: signers(w.t, 1), Tenant: "tnt_one", Origin: origin, Gather: func() time.Duration { return 0 },
-		Judge: reg.Judge, Seen: reg.Seen, Senders: reg.Senders})
+		Judge: reg.Judge, Seen: seen, Senders: reg.Senders})
 	ctx, cancel := context.WithCancel(context.Background())
 	var running sync.WaitGroup
 	running.Go(func() { l.Run(ctx) })
@@ -365,8 +393,8 @@ func (w *world) copy() *copyOf {
 	w.store.now = w.clock.Now
 	mib := func(n int64) func() int64 { return func() int64 { return n << 20 } }
 	return &copyOf{people: p, stop: stop, Service: &Service{Registry: reg, Ledger: l, People: p, Labels: w.db,
-		Segments: segment.New(segment.Options{Sealed: w.store, Working: w.store, Sealer: noSeal{}, Clock: w.clock, Tenant: "tnt_one"}),
-		Chain:    l, Alerts: w.told, MaxBatch: mib(8), MaxWaiting: mib(256), MaxWaitingSender: mib(1024),
+		Segments: segments, Deletions: deletions,
+		Chain: l, Alerts: w.told, MaxBatch: mib(8), MaxWaiting: mib(256), MaxWaitingSender: mib(1024),
 		Notes: &note.Notes{Objects: w.store, Sealer: noSeal{}, Clock: w.clock, Tenant: "tnt_one"}, Cache: w.cache, Clock: w.clock, Origin: origin,
 		Hints:       &Hints{Cache: w.cache, Sealer: noSeal{}, Clock: w.clock, Tenant: "tnt_one"},
 		AutoApprove: func() bool { return w.auto }}}

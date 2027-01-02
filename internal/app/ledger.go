@@ -414,14 +414,23 @@ func judgeBoth(senders *ingestion.Registry, settings *entered) func(calls [][]le
 	}
 }
 
-// seeBoth gives each block to the senders and to the settings.
-func seeBoth(senders *ingestion.Registry, settings *entered) func(ctx context.Context, b *ledger.Block) error {
+// seeAll gives each block to the senders, to the settings and to the deletions.
+func seeAll(senders *ingestion.Registry, settings *entered, deletions *ingestion.Deleter) func(ctx context.Context, b *ledger.Block) error {
 	return func(ctx context.Context, b *ledger.Block) error {
 		if err := senders.Seen(ctx, b); err != nil {
 			return err
 		}
+		deletions.Seen(b)
 		return settings.Seen(ctx, b)
 	}
+}
+
+// newDeleter makes what finishes the deletions, over the segments of ingest.
+func (p *program) newDeleter(o *areas, segments *segment.Store) *ingestion.Deleter {
+	return &ingestion.Deleter{Rows: &store.Deletions{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
+		Chain: ledger.Reader{Objects: o.of(sealed), Keys: p.epochKeys}, Owner: (&owners{rows: p.senderRows()}).Owner, Keys: segments,
+		Exports: p.exportRows(), Files: o.of(working), Events: p.queue, Clock: clock.System{},
+		KeepDays: func() int64 { return p.settings.Int("vor.backup.keep_days") }}
 }
 
 // newEntered makes what knows the settings that the ledger has.
@@ -432,7 +441,7 @@ func (p *program) newEntered() *entered {
 	})
 }
 
-func (p *program) newLedger(o *objects, senders *ingestion.Registry, settings *entered) (*ledger.Ledger, error) {
+func (p *program) newLedger(o *objects, senders *ingestion.Registry, settings *entered, deletions *ingestion.Deleter) (*ledger.Ledger, error) {
 	pair := p.signers.Load()
 	if pair == nil {
 		return nil, errors.New("the receipt keys are not open")
@@ -443,7 +452,7 @@ func (p *program) newLedger(o *objects, senders *ingestion.Registry, settings *e
 		Alerts: Alerts{Queue: p.queue}, Queue: p.queue, Clock: clock.System{},
 		Epoch: pair.epoch, Signers: pair.signers, Tenant: p.tenant, Origin: p.baseURL,
 		Gather: func() time.Duration { return time.Duration(p.settings.Int("vor.ledger.block_ms")) * time.Millisecond },
-		Judge:  judgeBoth(senders, settings), Seen: announcing(seeBoth(senders, settings), p.written), Senders: senders.Senders,
+		Judge:  judgeBoth(senders, settings), Seen: announcing(seeAll(senders, settings, deletions), p.written), Senders: senders.Senders,
 	}), nil
 }
 
@@ -533,7 +542,9 @@ func (p *program) keepLedger(ctx context.Context) error {
 	senders := p.newRegistry(o.of(sealed))
 	settings := p.newEntered()
 	p.written = make(chan int64, 16)
-	l, err := p.newLedger(o.of(sealed), senders, settings)
+	segments := segment.New(segment.Options{Sealed: o.of(sealed), Working: o.of(working), Sealer: p.sealer, Clock: clock.System{}, Tenant: p.tenant})
+	deletions := p.newDeleter(o, segments)
+	l, err := p.newLedger(o.of(sealed), senders, settings, deletions)
 	if err != nil {
 		return err
 	}
@@ -585,12 +596,13 @@ func (p *program) keepLedger(ctx context.Context) error {
 	sweeps.Go(func() { who.Run(ctx) })
 	sweeps.Go(func() { senders.Run(ctx) })
 	sweeps.Go(func() { senders.ReadBack(ctx) })
+	sweeps.Go(func() { deletions.Run(ctx) })
 	service := &ingestion.Service{Registry: senders, Ledger: l, People: who, Labels: p.senderRows(),
 		Notes: &note.Notes{Objects: o.of(working), Sealer: p.sealer, Clock: clock.System{}, Tenant: p.tenant}, Cache: p.cache, Clock: clock.System{},
 		Hints:  &ingestion.Hints{Cache: p.cache, Sealer: p.sealer, Clock: clock.System{}, Tenant: p.tenant},
 		Origin: p.baseURL, AutoApprove: func() bool { return p.settings.Bool("vor.senders.auto_approve") },
-		Segments: segment.New(segment.Options{Sealed: o.of(sealed), Working: o.of(working), Sealer: p.sealer, Clock: clock.System{}, Tenant: p.tenant}),
-		Chain:    l, Alerts: Alerts{Queue: p.queue},
+		Segments: segments, Deletions: deletions,
+		Chain: l, Alerts: Alerts{Queue: p.queue},
 		MaxBatch:         func() int64 { return p.settings.Int("vor.ingest.max_batch_mb") << 20 },
 		MaxWaiting:       func() int64 { return p.settings.Int("vor.ingest.max_waiting_mb") << 20 },
 		MaxWaitingSender: func() int64 { return p.settings.Int("vor.ingest.max_waiting_sender_mb") << 20 }}

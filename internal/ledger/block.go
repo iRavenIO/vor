@@ -64,6 +64,8 @@ const (
 	KindExport = "export"
 	// KindSetting is the entry of a change of a setting of the list Settings.
 	KindSetting = "setting"
+	// KindTombstone is the entry that ends records of a stream: their data keys are destroyed.
+	KindTombstone = "tombstone"
 )
 
 // Folder is where the blocks lie in the sealed area.

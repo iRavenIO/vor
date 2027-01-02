@@ -38,6 +38,8 @@ func init() {
 	errs.Register("sender_not_found", 404, "There is no such sender, or it is not the caller's.")
 	errs.Register("sender_exists", 409, "This device id belongs to another owner or to other keys.")
 	errs.Register("sender_retired", 409, "The sender is retired.")
+	errs.Register("stream_not_found", 404, "The sender has no such stream.")
+	errs.Register("stream_deleted", 410, "The stream was deleted. It takes nothing more, and nothing of it is given out.")
 	errs.Register("statement_refused", 422, "The key statement was not made for this installation and this challenge, or does not hold.")
 	errs.Register("ledger_behind", 503, "The object store does not hold the ledger that was written. Nothing is written until that is put right.")
 }
@@ -68,9 +70,11 @@ type Service struct {
 	People   People
 	Labels   Labels
 	Notes    *note.Notes
-	Cache    cache.Client
-	Hints    *Hints
-	Clock    clock.Clock
+	// Deletions finishes what a tombstone begins.
+	Deletions *Deleter
+	Cache     cache.Client
+	Hints     *Hints
+	Clock     clock.Clock
 	// Origin is the base address of the installation, for which a statement must be made.
 	Origin string
 	// AutoApprove tells whether an enrolment is approved at once.

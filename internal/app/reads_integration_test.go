@@ -27,11 +27,12 @@ func (c *sendingCopy) reading(t *testing.T, x *indexed) *sendingCopy {
 	t.Helper()
 	p := c.inside(t)
 	service := &querying.Service{
-		Senders:  &store.Senders{DB: c.db, Tenant: c.stack.Tenant, Clock: clock.System{}},
-		Index:    x.rows,
-		Segments: segment.New(segment.Options{Sealed: c.objects, Working: c.objects, Sealer: p.sealer, Clock: clock.System{}, Tenant: c.stack.Tenant}),
-		Chain:    c.reader,
-		Marks:    &store.Marks{DB: c.db, Tenant: c.stack.Tenant, Clock: clock.System{}},
+		Senders:   &store.Senders{DB: c.db, Tenant: c.stack.Tenant, Clock: clock.System{}},
+		Index:     x.rows,
+		Segments:  segment.New(segment.Options{Sealed: c.objects, Working: c.objects, Sealer: p.sealer, Clock: clock.System{}, Tenant: c.stack.Tenant}),
+		Chain:     c.reader,
+		Marks:     &store.Marks{DB: c.db, Tenant: c.stack.Tenant, Clock: clock.System{}},
+		Deletions: &store.Deletions{DB: c.db, Tenant: c.stack.Tenant, Clock: clock.System{}},
 	}
 	rt := authz.NewRouter(authz.Deps{Limits: httpx.Limits{Product: product, Cache: c.stack.Cache(), Clock: clock.System{}, Proxies: 1},
 		BaseURL: c.issuer.Base, InstallState: func(context.Context) (string, error) { return "installed", nil }, Verifier: c.issuer.Verifier()})

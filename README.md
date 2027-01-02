@@ -275,6 +275,21 @@ A copy of the ledger is one file `ledger.tar`: every block up to the newest unde
 - Who asked is kept in no table. It is in the command only, and the ledger and the row of the export hold the reference.
 - One export takes at most 200,000 records. A longer run is `413 export_too_large`.
 
+## Deleting a stream
+
+`POST /vor/v1/acts/senders/{id}/streams/{stream}/delete` with `{"reason"}` ends a stream for good. It needs `vor.records.delete`, which only the owner has. A deletion cannot be taken back.
+
+- **The ledger first.** `ingest` writes one entry `tombstone` over every record of the stream: the first and the last record, the hash of the last, the cause `request`, who acted as a reference, and the hash of the reason. The text of the reason lies beside the chain, as for a retirement. A block is never changed, so the chain stays whole and `vor-verify` still checks it.
+- **Then the keys.** Vör destroys the data keys of the stream. The segments stay in the store as bytes that nobody can open. A key in the memory of a copy is forgotten at once there, and within a minute in every other copy.
+- **Then the rest.** With the keys go the export files of the stream, the segments of it that wait for a seal, and what the index took from its records (times, kinds, origins, outcomes). The index keeps the stream with the state `deleted` and its count.
+- **Only a read says that a key is gone.** A removal that was answered can have been lost, so `ingest` lists the keys again. Until none is left the state is `begun`, and `ingest` tries again each minute. Then the state is `removed`, and the event `odin.vor.stream.deleted` goes out, with ids only. Its id is that of the deletion, so a copy that tells it a second time (after a lost table) tells the same event.
+- **The copies.** A copy of the store can hold a destroyed key for `vor.backup.keep_days` more days. The answer names that day as `complete_on`, and the state is `complete` after it. Vör cannot reach into a copy: whoever restores one before that day brings the key back, and the tombstone says that it must go again.
+- **What remains.** The ledger holds for ever that the stream was there: the id of the device, the id of the stream, the numbers of its records, their hashes and the times of its blocks. The answer lists this as `remains`.
+- **Afterwards.** The stream takes nothing more and gives nothing out: every route for it answers `410 stream_deleted`, and the heads of the sender show it with `deleted`. The other streams of the sender go on. A second deletion answers with the first.
+- The table `vor_deletion` is a copy of the tombstones. A lost row comes back from the ledger with the same id.
+
+What it does not do yet: a deletion while a retention class or a hold forbids it is not refused, because this version writes no `retention` and no `hold` entry. A deletion of only the first records of a stream comes with them.
+
 ## Checking the files without Odin
 
 `vor-verify` is a second program. It checks what Vör gave out with nothing but the files and the ids of the keys: no Odin, no network, no account. It is built from the standard library, the package of the log and the checks of this repository, and a test fails when anything of Odin comes into it.

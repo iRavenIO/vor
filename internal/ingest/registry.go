@@ -161,7 +161,10 @@ func (r *run) take(ctx context.Context, b *ledger.Block) error {
 }
 
 // eventID is the same whenever and by whichever copy the event of an entry is sent.
-func eventID(n int64, place int, e ledger.Entry) string {
+func eventID(n int64, place int, e ledger.Entry) string { return entryID("evt", n, place, e) }
+
+// entryID is an id for an entry of the ledger, with this prefix: the same for every copy.
+func entryID(prefix string, n int64, place int, e ledger.Entry) string {
 	const alphabet = "0123456789abcdefghjkmnpqrstvwxyz"
 	sum := sha512.Sum384(fmt.Appendf(nil, "%d/%d/%s", n, place, e.Hash))
 	out := make([]byte, 26)
@@ -169,7 +172,7 @@ func eventID(n int64, place int, e ledger.Entry) string {
 		out[i] = alphabet[sum[i]%32]
 	}
 	out[0] = alphabet[sum[0]%8]
-	return "evt_" + string(out)
+	return prefix + "_" + string(out)
 }
 
 // beginning is the run before block 1.
@@ -289,7 +292,7 @@ func (r *Registry) Judge(calls [][]ledger.Entry) []error {
 	out := make([]error, len(calls))
 	now, streams := r.now, map[streamID]head{}
 	for i, entries := range calls {
-		segments := has(entries, ledger.KindSegment) || has(entries, ledger.KindFork)
+		segments := has(entries, ledger.KindSegment) || has(entries, ledger.KindFork) || has(entries, ledger.KindTombstone)
 		if !acts(entries) && !segments {
 			continue
 		}

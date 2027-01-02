@@ -35,8 +35,9 @@ func (p *program) keepReads(ctx context.Context) {
 		Index:   p.indexRows(t),
 		Segments: segment.New(segment.Options{Sealed: o.of(sealed), Working: o.of(working), Sealer: p.sealer, Clock: clock.System{},
 			Tenant: p.tenant}),
-		Chain: chain,
-		Marks: &store.Marks{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
+		Chain:     chain,
+		Marks:     &store.Marks{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
+		Deletions: &store.Deletions{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
 	}
 	exports := &export.Service{Runs: reads, Index: p.indexRows(t), Chain: chain, Files: o.of(working), Sealed: o.of(sealed),
 		Rows: p.exportRows(), Commands: p.queue, Clock: clock.System{}, Tenant: p.tenant, Origin: p.baseURL,

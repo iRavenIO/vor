@@ -255,6 +255,21 @@ var kinds = map[string]object{
 		"file_sha384": {form: hashed{}},
 		"by":          {form: actor},
 	},
+	// The records first to last of a stream ended: the data keys that their segments name are destroyed, and nobody reads
+	// them again. head is the hash of record last. said is the hash of why, and note the text beside the chain. That the
+	// stream stands there is for package ingest to ask.
+	KindTombstone: {
+		"kind":      {form: words{KindTombstone}},
+		"device_id": {form: device{}},
+		"stream":    {form: stream{}},
+		"first":     {form: whole{}},
+		"last":      {form: whole{}},
+		"head":      {form: hashed{}},
+		"cause":     {form: words{"request", "retention", "erasure"}},
+		"by":        {form: actor},
+		"said":      {form: hashed{}, optional: true},
+		"note":      {form: id("vnt"), optional: true},
+	},
 	KindSetting: {
 		"kind": {form: words{KindSetting}},
 		"name": {form: words(Settings)},
@@ -273,10 +288,10 @@ var reserved = []string{"retention", "hold", "release", "access", "review", "ale
 
 // numbers has the number of the form of each kind, as forms.txt lists it.
 var numbers = map[string]int{kindEpoch: 1, kindIdle: 1, KindPerson: 1, KindSender: 1, KindSegment: 1, KindSetting: 1, KindClock: 1, KindFork: 1,
-	KindTimestamp: 1, KindExport: 1}
+	KindTimestamp: 1, KindExport: 1, KindTombstone: 1}
 
 // written are the kinds that this version writes.
-var written = []string{kindEpoch, kindIdle, KindPerson, KindSender, KindSegment, KindSetting, KindClock, KindFork, KindTimestamp, KindExport}
+var written = []string{kindEpoch, kindIdle, KindPerson, KindSender, KindSegment, KindSetting, KindClock, KindFork, KindTimestamp, KindExport, KindTombstone}
 
 // Forms gives every kind of entry that this version knows, as the name of its line in forms.txt, with its number. A kind
 // without a number has 0, which no line can say.

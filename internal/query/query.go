@@ -17,7 +17,6 @@ import (
 )
 
 func init() {
-	errs.Register("stream_not_found", 404, "The sender has no such stream.")
 	errs.Register("verify_too_large", 413, "The stream has more records than one check goes over.")
 }
 
@@ -74,6 +73,13 @@ type Service struct {
 	Segments Segments
 	Chain    Chain
 	Marks    Marks
+	// Deletions says which streams a tombstone ended. Nothing of such a stream is given out.
+	Deletions Deletions
+}
+
+// Deletions are the rows of the tombstones. *store.Deletions is one.
+type Deletions interface {
+	Of(ctx context.Context, device, stream string) ([]domain.Deletion, error)
 }
 
 // word is the form of a kind of a record and of a state.
@@ -163,12 +169,23 @@ func (s *Service) stream(ctx context.Context, id, stream string) (domain.Listed,
 	if stream != record.StreamInstall && !record.IsRunID(stream) {
 		return is, domain.StreamHead{}, errs.New("stream_not_found")
 	}
+	ended, err := s.Deletions.Of(ctx, is.DeviceID, stream)
+	if err != nil {
+		return is, domain.StreamHead{}, away(ctx, "database", err)
+	}
+	if len(ended) > 0 {
+		return is, domain.StreamHead{}, errs.New("stream_deleted")
+	}
 	head, found, err := s.Index.Stream(ctx, is.DeviceID, stream)
 	if err != nil {
 		return is, head, away(ctx, "index", err)
 	}
 	if !found {
 		return is, head, errs.New("stream_not_found")
+	}
+	// The index may know of the tombstone before the table does.
+	if head.State == domain.StreamDeleted {
+		return is, head, errs.New("stream_deleted")
 	}
 	return is, head, nil
 }

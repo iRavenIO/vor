@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/iRavenIO/odin/pkg/blob"
 	"github.com/iRavenIO/odin/pkg/errs"
 	"github.com/iRavenIO/odin/pkg/sealer"
 )
@@ -168,4 +169,63 @@ func newAEAD(raw []byte) (cipher.AEAD, error) {
 		return nil, err
 	}
 	return cipher.NewGCM(block)
+}
+
+// Keys lists the data keys of a stream that are in the store, in the order of their months.
+func (k *Store) Keys(ctx context.Context, s Stream) ([]string, error) {
+	if err := k.check(s); err != nil {
+		return nil, err
+	}
+	var out []string
+	err := all(ctx, k.o.Sealed, "key/"+s.folder(), func(o blob.Object) {
+		if s.ofStream(o.Key) {
+			out = append(out, o.Key)
+		}
+	})
+	return out, err
+}
+
+// remover is a store that can destroy an object. *blob.Store is one.
+type remover interface {
+	Delete(ctx context.Context, key string) error
+}
+
+// RemoveKeys destroys these data keys of a stream and forgets them. It tells whether the store holds none of them any
+// more: only a read says so, because a removal that was answered can have been lost. Nobody can read a segment again
+// whose key is gone. A key that was opened in another copy is forgotten there within a minute.
+func (k *Store) RemoveKeys(ctx context.Context, s Stream, names []string) (bool, error) {
+	if err := k.check(s); err != nil {
+		return false, err
+	}
+	store, ok := k.o.Sealed.(remover)
+	if !ok {
+		return false, fmt.Errorf("%w: this store destroys no key", ErrRefused)
+	}
+	for _, name := range names {
+		if !s.ofStream(name) {
+			return false, fmt.Errorf("%w: the key is not one of the stream", ErrRefused)
+		}
+	}
+	k.Drop(s)
+	var first error
+	for _, name := range names {
+		if err := store.Delete(ctx, name); err != nil && first == nil {
+			first = unavailable(err)
+		}
+	}
+	k.Drop(s)
+	if first != nil {
+		return false, first
+	}
+	for _, name := range names {
+		body, err := k.o.Sealed.Get(ctx, name)
+		if err == nil {
+			_ = body.Close()
+			return false, nil
+		}
+		if !errs.Is(err, "not_found") {
+			return false, unavailable(err)
+		}
+	}
+	return true, nil
 }

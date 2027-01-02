@@ -58,12 +58,13 @@ An entry is canonical JSON of an object with a member `kind`. A reader that does
 | `timestamp` | `epoch`, `n`, `hash` (of the header of block n), `form` (`rfc3161`), `token` (base64), `tsa` (digest of the certificate) |
 | `export` | `id` (`vxp_` and 26 characters), `file_sha384`, `by`; for a run also `device_id` and `stream` |
 | `setting` | `name`, `old`, `new`, `by` |
+| `tombstone` | For records: `device_id`, `stream`, `first`, `last` (the records that ended), `head` (hash of record `last`), `cause` (`request`, `retention`, `erasure`), `by`, `said` (hash of the reason), `note` (`vnt_` and 26 characters: the text beside the chain). The data keys of those records are destroyed, so their segments stay and open no more |
 
 Entries that `vor-verify` reads and that a later version writes:
 
 | Kind | Members |
 |---|---|
-| `tombstone` | For records: `device_id`, `stream`, `first`, `last`, `head`, `cause` (`request`, `retention`, `erasure`), `by`, `said`. For a person: `ref`, `by` |
+| `tombstone` | For a person: `ref`, `by` |
 | `retention` | `class` (name), `min_days`, `max_days` (optional), `ground` (`law`, `claims`, `policy`), `from` (time from which it counts; absent: the time of its block), `state`, `by` |
 
 The segments of one stream cover its records from 1 without a gap or an overlap, in the order of the ledger.

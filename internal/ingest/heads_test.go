@@ -395,7 +395,7 @@ func blockOf(t testing.TB, n int64, v ...record.Value) *ledger.Block {
 
 func TestHeads_WhatANewerVersionWrote(t *testing.T) {
 	id := streamID{device(1), runA}
-	stone := record.ObjectValue(text("kind", kindTombstone), text("device_id", device(1)), text("stream", runA))
+	stone := record.ObjectValue(text("kind", ledger.KindTombstone), text("device_id", device(1)), text("stream", runA))
 	for name, c := range map[string]struct {
 		blocks []record.Value
 		seq    int64

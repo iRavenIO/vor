@@ -28,9 +28,6 @@ const (
 	readAgain = 10 * time.Second
 )
 
-// kindTombstone is not written yet. A stream that one names takes nothing until a version knows what it says.
-const kindTombstone = "tombstone"
-
 var (
 	errUnclear = errors.New("the ledger does not say clearly where the stream stands")
 	errOwn     = errors.New("the segment is not one of its stream or its sender")
@@ -60,7 +57,10 @@ func (h head) usable() error {
 	if h.forked {
 		return errs.New("stream_fork", map[string]any{"seq": h.forkSeq, "held": h.forkHeld.String()})
 	}
-	if h.unclear || h.closed {
+	if h.closed {
+		return errs.New("stream_deleted")
+	}
+	if h.unclear {
 		return errUnclear
 	}
 	return nil
@@ -85,7 +85,7 @@ func stretchOf(e ledger.Entry) (streamID, stretch) {
 func headsOf(ctx context.Context, b *ledger.Block, before func(id streamID) (head, bool)) map[streamID]head {
 	out := map[streamID]head{}
 	for _, e := range b.Entries {
-		if e.Kind != ledger.KindSegment && e.Kind != kindTombstone && e.Kind != ledger.KindFork {
+		if e.Kind != ledger.KindSegment && e.Kind != ledger.KindTombstone && e.Kind != ledger.KindFork {
 			continue
 		}
 		id, s := stretchOf(e)
@@ -100,8 +100,12 @@ func headsOf(ctx context.Context, b *ledger.Block, before func(id streamID) (hea
 			is.forked, is.saved = true, false
 			is.forkSeq, _ = e.Value.Get("seq").Whole()
 			is.forkHeld, _ = record.ParseHash(text)
-		case e.Kind == kindTombstone:
-			is.closed, is.saved, is.loose = true, false, is.loose || !known
+		case e.Kind == ledger.KindTombstone:
+			// A tombstone up to the head ends the stream. One over its first records leaves the rest as it stands.
+			// One that names no last record is taken as the end of all of it.
+			if last, named := e.Value.Get("last").Whole(); !named || !known || is.unclear || last >= is.seq {
+				is.closed, is.saved, is.loose = true, false, is.loose || !known
+			}
 		case !s.ok || is.unclear || (known && !is.loose && s.first != is.seq+1):
 			logx.Event(ctx, "heads.entry_unclear")
 			is = head{unclear: true}
@@ -218,13 +222,43 @@ func (h *heads) judge(now state, before map[streamID]head, entries []ledger.Entr
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	after := map[streamID]head{}
+	// stand gives where a stream stands after the entries before this one.
+	stand := func(id streamID) (head, bool) {
+		if last, known := after[id]; known {
+			return last, true
+		}
+		if last, known := before[id]; known {
+			return last, true
+		}
+		last, known := h.streams[id]
+		return last, known
+	}
 	for _, e := range entries {
-		if e.Kind != ledger.KindSegment && e.Kind != ledger.KindFork {
+		if e.Kind != ledger.KindSegment && e.Kind != ledger.KindFork && e.Kind != ledger.KindTombstone {
 			continue
 		}
 		text := func(name string) string { t, _ := e.Value.Get(name).Text(); return t }
 		id, s := stretchOf(e)
 		is, there := now.device(id.device)
+		if e.Kind == ledger.KindTombstone && id.stream == "" {
+			continue // a tombstone of a person names no stream
+		}
+		if e.Kind == ledger.KindTombstone {
+			// A tombstone ends a stream as it stands: from its first record to its head, whatever became of the sender.
+			if !there || !s.ok {
+				return nil, errMoved
+			}
+			last, known := stand(id)
+			if !known && (!h.begun || h.low >= is.Block) {
+				return nil, errNotReady
+			}
+			if !known || last.unclear || last.closed || s.first != 1 || s.last != last.seq || s.head != last.hash {
+				return nil, errMoved
+			}
+			last.closed, last.saved = true, false
+			after[id] = last
+			continue
+		}
 		class := text("class")
 		if class == "" {
 			class = domain.DefaultClass
@@ -241,13 +275,7 @@ func (h *heads) judge(now state, before map[streamID]head, entries []ledger.Entr
 		if !there || (is.State != domain.SenderActive && is.State != domain.SenderForked) || (!fork && is.Class != class) {
 			return nil, errMoved
 		}
-		last, known := after[id]
-		if !known {
-			last, known = before[id]
-		}
-		if !known {
-			last, known = h.streams[id]
-		}
+		last, known := stand(id)
 		if !known && (!h.begun || h.low >= is.Block) {
 			return nil, errNotReady // an older block may name the stream
 		}
@@ -357,7 +385,7 @@ func (s *Service) head(ctx context.Context, is domain.Sender, stream string) (he
 		return head{}, nil
 	}
 	if err := out.usable(); err != nil {
-		return head{}, err
+		return out, err
 	}
 	s.save(ctx, id, out)
 	return out, nil
@@ -491,6 +519,8 @@ type Head struct {
 	Waiting int64
 	// Forked says that the sender showed a second history for the stream: it takes nothing more.
 	Forked bool
+	// Deleted says that a tombstone ended the stream: it takes nothing more, and nothing of it is given out.
+	Deleted bool
 }
 
 // Heads gives the heads of streams of a sender of the caller, and the number and the hash of a block. No head is older than
@@ -511,6 +541,10 @@ func (s *Service) Heads(ctx context.Context, by caller, device string, streams [
 		if known := (*errs.Error)(nil); errors.As(err, &known) && known.Code == "stream_fork" {
 			// The other streams of the sender go on, so one that forked does not hide them.
 			out = append(out, Head{Stream: stream, Forked: true})
+			continue
+		}
+		if errs.Is(err, "stream_deleted") {
+			out = append(out, Head{Stream: stream, Deleted: true})
 			continue
 		}
 		if err != nil {
