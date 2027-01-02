@@ -61,6 +61,7 @@ func Register(rt *authz.Router, service func() *Service) {
 	holds := authz.Rule{Permission: "vor.holds.write"}
 	rt.Handle("POST /vor/v1/acts/holds", with(createHold), holds, httpx.Idempotent())
 	rt.Handle("POST /vor/v1/acts/holds/{id}/release", with(releaseHold), holds, httpx.Idempotent())
+	rt.Handle("POST /vor/v1/acts/reviews", with(createReview), authz.Rule{Permission: "vor.reviews.write"}, httpx.Idempotent())
 	rt.Handle("POST /vor/v1/acts/ledger/restore", with(acceptRestore), authz.Rule{Permission: "vor.ledger.restore"}, httpx.Idempotent())
 	rt.Handle("POST /vor/v1/acts/ledger/keys", with(renewKeys), authz.Rule{Permission: "vor.ledger.keys"}, httpx.Idempotent())
 }
@@ -430,6 +431,24 @@ func createHold(s *Service, w http.ResponseWriter, r *http.Request) error {
 	}
 	out := map[string]any{"id": is.ID, "scope": is.Scope, "state": domain.HoldStands, "block": is.Block}
 	for name, value := range map[string]string{"sender": in.Sender, "device_id": is.Device, "stream": is.Stream, "ref": is.Ref} {
+		if value != "" {
+			out[name] = value
+		}
+	}
+	return httpx.JSON(w, http.StatusOK, out)
+}
+
+func createReview(s *Service, w http.ResponseWriter, r *http.Request) error {
+	var in ReviewAsked
+	if err := httpx.Decode(r, &in, 0); err != nil {
+		return err
+	}
+	is, err := s.Review(r.Context(), by(r), in)
+	if err != nil {
+		return err
+	}
+	out := map[string]any{"scope": is.Scope, "result": in.Result, "block": is.Block}
+	for name, value := range map[string]string{"sender": is.Sender, "device_id": is.Device, "stream": is.Stream} {
 		if value != "" {
 			out[name] = value
 		}

@@ -42,6 +42,7 @@ func (p *program) keepReads(ctx context.Context) {
 		Texts:     &note.Reader{Objects: o.of(working), Opener: p.sealer, Tenant: p.tenant},
 		Holds:     &store.Rules{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
 		Classes:   &store.Rules{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
+		Reviews:   &store.Reviews{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
 		Accesses:  p.indexRows(t),
 		Commands:  p.queue,
 		Clock:     clock.System{},

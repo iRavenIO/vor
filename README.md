@@ -395,6 +395,18 @@ When a dispute or an investigation begins, the records in its reach must not end
 - `GET /vor/v1/holds` lists all of them from the ledger, also those that were released. `?state=stands` leaves those out.
 - The events `odin.vor.hold.set` and `.released` hold the id of the hold and the block only. An event can come more than once, always with the same id.
 
+## Reviews
+
+A log that nobody looks at helps nobody. Vör does not review. It keeps the signed word of the person who did. The owner, an admin and an auditor have `vor.reviews.write` for it.
+
+`POST /vor/v1/acts/reviews` takes `{"from","to","result","text"}`, and for less than everything a `sender`, or a `sender` and a `stream`. `result` is `clean` or `findings`. The entry `review` holds the time it covers, the result, the hash of the text and who acted. The text is a [note](#notes). Nothing in Vör acts on a review.
+
+- `GET /vor/v1/reviews` (`vor.ledger.read`) lists them from the signed blocks. Asked with `from` and `to` it also gives `gaps`: the stretches of that time that no review covers. A review of everything covers each sender, and one of a sender each of its streams. Not the other way round: a review of one sender closes no gap of everything.
+- A review by the person who owns the reviewed sender is listed with `own: true`. A review of everything has no such mark.
+- `vor.review.every_days` (0 to 365, 0 at the start: off) raises the alert `vor.review.due` when the newest review of everything ends longer ago than that. Before the first review the time counts from the first block of the ledger.
+
+A review proves that somebody said so, and when. It does not prove that they looked.
+
 ## Checking the files without Odin
 
 `vor-verify` is a second program. It checks what Vör gave out with nothing but the files and the ids of the keys: no Odin, no network, no account. It is built from the standard library, the package of the log and the checks of this repository, and a test fails when anything of Odin comes into it.

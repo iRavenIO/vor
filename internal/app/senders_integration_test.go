@@ -148,16 +148,18 @@ func (s *sending) copy(t *testing.T) *sendingCopy {
 		Chain: s.reader, Alerts: s.alerts, Events: q, Clock: clock.System{}, Moved: reg.Moved})
 	notes := &ingestion.NoteKeeper{Rows: &store.Notes{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}}, Chain: s.reader, Files: objects,
 		Clock: clock.System{}, Ready: rules.Ready, KeepDays: func() int64 { return 3650 }, CopyDays: func() int64 { return 35 }}
+	reviews := &ingestion.ReviewKeeper{Rows: &store.Reviews{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}}, Chain: s.reader, Alerts: s.alerts,
+		Clock: clock.System{}, EveryDays: func() int64 { return 0 }}
 	l := ledger.New(ledger.Options{Newest: &newestHead{cache: s.stack.Cache(), tenant: s.stack.Tenant},
 		Later: &store.Marks{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}}, Newer: []string{"retention", "hold", "release"}, Reader: s.reader, Marks: &store.Marks{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}},
 		Alerts: s.alerts, Queue: q, Clock: clock.System{}, Pairs: pairs{p}, Tenant: s.stack.Tenant,
-		Origin: s.issuer.Base, Gather: func() time.Duration { return 10 * time.Millisecond }, Judge: judgeAll(reg.Judge, set.Judge, rules.Judge, notes.Judge), Seen: seeAll(reg, set, rules, deletions, notes), Senders: reg.Senders})
+		Origin: s.issuer.Base, Gather: func() time.Duration { return 10 * time.Millisecond }, Judge: judgeAll(reg.Judge, set.Judge, rules.Judge, notes.Judge), Seen: seeAll(reg, set, rules, deletions, notes, reviews), Senders: reg.Senders})
 	who := persons.New(persons.Options{Objects: objects, Sealer: p.sealer, Rows: &store.Persons{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}},
 		Chain: s.reader, Ledger: l, Alerts: s.alerts, Clock: clock.System{}, Tenant: s.stack.Tenant})
 	service := &ingestion.Service{Registry: reg, Ledger: l, People: who, Labels: rows, Cache: s.stack.Cache(), Clock: clock.System{}, Origin: s.issuer.Base,
 		Notes: &note.Notes{Objects: objects, Sealer: p.sealer, Clock: clock.System{}, Tenant: s.stack.Tenant},
 		Hints: &ingestion.Hints{Cache: s.stack.Cache(), Sealer: p.sealer, Clock: clock.System{}, Tenant: s.stack.Tenant}, AutoApprove: func() bool { return false }}
-	service.Segments, service.Deletions, service.Rules, service.Kept = segments, deletions, rules, notes
+	service.Segments, service.Deletions, service.Rules, service.Kept, service.Reviews = segments, deletions, rules, notes, reviews
 	notes.Ledger = l
 	deletions.Range = service.Range
 	service.Chain, service.Alerts, service.MaxBatch = l, s.alerts, func() int64 { return 8 << 20 }

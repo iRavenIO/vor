@@ -8,6 +8,7 @@ entry.idle
 entry.person
 entry.release
 entry.retention
+entry.review
 entry.segment
 entry.sender
 entry.setting

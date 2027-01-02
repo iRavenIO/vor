@@ -295,6 +295,47 @@ paths:
                   hash: { type: string }
                   header: { type: string, description: "the signed header of the block, in base64" }
         "default": { $ref: "#/components/responses/Error" }
+  /vor/v1/acts/reviews:
+    post:
+      operationId: createReview
+      summary: Says that the caller reviewed what was logged (vor.reviews.write, which the owner, an admin and an auditor have).
+      description: |
+        Takes Idempotency-Key. The ledger gets an entry `review` with the scope, the time it covers, the result, the hash of the
+        text and who acted. Nothing acts on it. With sender and stream the review covers that stream, with sender all of the
+        sender, and without both everything. `to` cannot lie in the future.
+        Errors: 400 invalid_request, 404 sender_not_found, 404 stream_not_found, 503 state_unknown, 503 ledger_behind,
+        503 store_unavailable.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [from, to, result, text]
+              additionalProperties: false
+              properties:
+                sender: { $ref: "#/components/schemas/SenderID" }
+                stream: { type: string, description: "the id of a run, or install; only with sender" }
+                from: { type: string, format: date-time }
+                to: { type: string, format: date-time }
+                result: { type: string, enum: [clean, findings] }
+                text: { type: string, description: "what was looked at and found; kept beside the ledger, as the reason of a deletion" }
+      responses:
+        "200":
+          description: the review
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [scope, result, block]
+                properties:
+                  scope: { type: string, enum: [stream, sender, tenant] }
+                  sender: { $ref: "#/components/schemas/SenderID" }
+                  device_id: { type: string, format: uuid }
+                  stream: { type: string }
+                  result: { type: string, enum: [clean, findings] }
+                  block: { type: integer, description: "the block of the entry" }
+        "default": { $ref: "#/components/responses/Error" }
   /vor/v1/acts/ledger/restore:
     post:
       operationId: restoreLedger
@@ -979,6 +1020,62 @@ paths:
                         by: { type: string, description: "the reference of who read" }
                         for: { type: string, description: "the reference of the user for whom a key read" }
                         as: { type: string, enum: [member, auditor] }
+                        block: { type: integer }
+                        at: { type: string, format: date-time }
+        "default": { $ref: "#/components/responses/Error" }
+  /vor/v1/reviews:
+    get:
+      operationId: listReviews
+      summary: The reviews, and the stretches that none covers (vor.ledger.read).
+      description: |
+        Oldest entry first. What is shown comes from the signed blocks. The text of a review is read with its note (getNote).
+        With sender or stream the list holds what covers something of it, a review of everything too. With from and to it holds
+        the reviews that touch that time, and `gaps` are the stretches of it that no review of the whole stream, the whole
+        sender or everything covers.
+        Errors: 400 invalid_request, 404 sender_not_found, 503 store_unavailable.
+      parameters:
+        - { name: sender, in: query, schema: { $ref: "#/components/schemas/SenderID" } }
+        - { name: stream, in: query, schema: { type: string }, description: "only with sender" }
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+        - { $ref: "#/components/parameters/Cursor" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: a page of reviews
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reviews]
+                properties:
+                  next_cursor: { type: string }
+                  gaps:
+                    type: array
+                    description: "only with from and to"
+                    items:
+                      type: object
+                      required: [from, to]
+                      properties:
+                        from: { type: string, format: date-time }
+                        to: { type: string, format: date-time }
+                  reviews:
+                    type: array
+                    items:
+                      type: object
+                      required: [scope, from, to, result, note, by, block, at]
+                      properties:
+                        scope: { type: string, enum: [stream, sender, tenant] }
+                        sender: { $ref: "#/components/schemas/SenderID" }
+                        device_id: { type: string, format: uuid }
+                        stream: { type: string }
+                        from: { type: string, format: date-time }
+                        to: { type: string, format: date-time }
+                        result: { type: string, enum: [clean, findings] }
+                        note: { type: string, description: "the note with the text" }
+                        by: { type: string, description: "the reference of who reviewed" }
+                        for: { type: string, description: "the reference of the user for whom a key acted" }
+                        own: { type: boolean, description: "whether the reviewer owns the reviewed sender; left out for a review of everything" }
                         block: { type: integer }
                         at: { type: string, format: date-time }
         "default": { $ref: "#/components/responses/Error" }

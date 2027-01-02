@@ -85,6 +85,8 @@ type Service struct {
 	Holds Holds
 	// Classes says where the entries of the retention classes lie.
 	Classes Classes
+	// Reviews are the rows of the reviews.
+	Reviews Reviews
 	// Accesses says where the entries of the reads lie.
 	Accesses Accesses
 	// Commands has the ledger note a read before anything is handed out. Without it nothing of a record is.

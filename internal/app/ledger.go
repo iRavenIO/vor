@@ -396,7 +396,7 @@ func judgeAll(judges ...func(calls [][]ledger.Entry) []error) func(calls [][]led
 }
 
 // seeAll gives each block to the senders, to the rules, to the deletions, to the notes and to the settings.
-func seeAll(senders *ingestion.Registry, settings *entered, rules *ingestion.Rules, deletions *ingestion.Deleter, notes *ingestion.NoteKeeper) func(ctx context.Context, b *ledger.Block) error {
+func seeAll(senders *ingestion.Registry, settings *entered, rules *ingestion.Rules, deletions *ingestion.Deleter, notes *ingestion.NoteKeeper, reviews *ingestion.ReviewKeeper) func(ctx context.Context, b *ledger.Block) error {
 	return func(ctx context.Context, b *ledger.Block) error {
 		if err := senders.Seen(ctx, b); err != nil {
 			return err
@@ -404,6 +404,7 @@ func seeAll(senders *ingestion.Registry, settings *entered, rules *ingestion.Rul
 		rules.Seen(b)
 		deletions.Seen(b)
 		notes.Seen(b)
+		reviews.Seen(b)
 		return settings.Seen(ctx, b)
 	}
 }
@@ -430,6 +431,12 @@ func (p *program) newNotes(o *areas) *ingestion.NoteKeeper {
 		CopyDays: func() int64 { return p.settings.Int("vor.backup.keep_days") }}
 }
 
+// newReviews makes what keeps the list of the reviews.
+func (p *program) newReviews(o *objects) *ingestion.ReviewKeeper {
+	return &ingestion.ReviewKeeper{Rows: &store.Reviews{DB: p.db, Tenant: p.tenant, Clock: clock.System{}}, Chain: p.blocks(o),
+		Alerts: Alerts{Queue: p.queue}, Clock: clock.System{}, EveryDays: func() int64 { return p.settings.Int("vor.review.every_days") }}
+}
+
 // newRules makes what knows the classes and the holds.
 func (p *program) newRules(o *objects, moved func() []string) *ingestion.Rules {
 	return ingestion.NewRules(ingestion.RulesOptions{Rows: &store.Rules{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
@@ -445,7 +452,7 @@ func (p *program) newEntered() *entered {
 }
 
 func (p *program) newLedger(o *objects, senders *ingestion.Registry, settings *entered, rules *ingestion.Rules,
-	deletions *ingestion.Deleter, notes *ingestion.NoteKeeper) *ledger.Ledger {
+	deletions *ingestion.Deleter, notes *ingestion.NoteKeeper, reviews *ingestion.ReviewKeeper) *ledger.Ledger {
 	return ledger.New(ledger.Options{
 		Reader: p.blocks(o),
 		Marks:  &store.Marks{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
@@ -453,7 +460,7 @@ func (p *program) newLedger(o *objects, senders *ingestion.Registry, settings *e
 		Alerts: Alerts{Queue: p.queue}, Queue: p.queue, Clock: clock.System{},
 		Pairs: pairs{p}, Tenant: p.tenant, Origin: p.baseURL,
 		Gather: func() time.Duration { return time.Duration(p.settings.Int("vor.ledger.block_ms")) * time.Millisecond },
-		Judge:  judgeAll(senders.Judge, settings.Judge, rules.Judge, notes.Judge), Seen: announcing(seeAll(senders, settings, rules, deletions, notes), p.written), Senders: senders.Senders,
+		Judge:  judgeAll(senders.Judge, settings.Judge, rules.Judge, notes.Judge), Seen: announcing(seeAll(senders, settings, rules, deletions, notes, reviews), p.written), Senders: senders.Senders,
 	})
 }
 
@@ -572,7 +579,8 @@ func (p *program) follow(parent context.Context, o *areas, soon func() <-chan ti
 	deletions := p.newDeleter(o, segments)
 	rules := p.newRules(o.of(sealed), senders.Moved)
 	notes := p.newNotes(o)
-	l := p.newLedger(o.of(sealed), senders, settings, rules, deletions, notes)
+	reviews := p.newReviews(o.of(sealed))
+	l := p.newLedger(o.of(sealed), senders, settings, rules, deletions, notes, reviews)
 	who := p.newPersons(o, l)
 	var sweeps sync.WaitGroup
 	kick := make(chan struct{}, 1)
@@ -626,7 +634,7 @@ func (p *program) follow(parent context.Context, o *areas, soon func() <-chan ti
 		Notes: &note.Notes{Objects: o.of(working), Sealer: p.sealer, Clock: clock.System{}, Tenant: p.tenant}, Cache: p.cache, Clock: clock.System{},
 		Hints:  &ingestion.Hints{Cache: p.cache, Sealer: p.sealer, Clock: clock.System{}, Tenant: p.tenant},
 		Origin: p.baseURL, AutoApprove: func() bool { return p.settings.Bool("vor.senders.auto_approve") },
-		Segments: segments, Deletions: deletions, Rules: rules, Kept: notes,
+		Segments: segments, Deletions: deletions, Rules: rules, Kept: notes, Reviews: reviews,
 		Chain: l, Alerts: Alerts{Queue: p.queue},
 		MaxBatch:         func() int64 { return p.settings.Int("vor.ingest.max_batch_mb") << 20 },
 		MaxWaiting:       func() int64 { return p.settings.Int("vor.ingest.max_waiting_mb") << 20 },
@@ -647,6 +655,7 @@ func (p *program) follow(parent context.Context, o *areas, soon func() <-chan ti
 	sweeps.Go(func() { service.Again.Run(ctx) })
 	notes.Ledger, notes.Ready = l, rules.Ready
 	sweeps.Go(func() { notes.Run(ctx) })
+	sweeps.Go(func() { reviews.Run(ctx) })
 	sweeps.Go(func() { deletions.Run(ctx) })
 	indexer, blocks := p.newIndexer(o, rows), make(chan struct{}, 1)
 	p.indexer.Store(indexer)
