@@ -21,7 +21,7 @@ const (
 // Faults that the ledger shows, beside the kinds of go/record.
 const (
 	// FaultCover: the segment entries do not cover the records from 1 to the last without a gap or an overlap.
-	FaultCover = "cover"
+	FaultCover = "coverage"
 	// FaultHead: an entry names another hash for its last record than the record has.
 	FaultHead = "head"
 	// FaultCount: there are more records, or fewer, than the entries say.
@@ -67,6 +67,8 @@ type Verdict struct {
 	Block int64
 	// Count is how many classes of faults there are.
 	Count int
+	// ClosedByCore: the end of the run was written by the core on the word of the place.
+	ClosedByCore bool
 }
 
 func fault(kind string, seq, block int64, records int64) Verdict {
@@ -75,9 +77,26 @@ func fault(kind string, seq, block int64, records int64) Verdict {
 
 // Check holds a stored run against the keys of its sender and against what the ledger says of it.
 func Check(r Run) Verdict {
-	// The entries first: they must cover 1 to the last record, each beginning where the one before ended.
+	stored := func(yield func(record.Stored) bool) {
+		if r.Records == nil {
+			return
+		}
+		for line := range r.Records {
+			if !yield(record.Stored{Bytes: line}) {
+				return
+			}
+		}
+	}
+	return Cover(record.Log{RunID: r.RunID, DeviceID: r.DeviceID, Records: stored, Seals: r.Seals, Install: r.Install, Keys: r.Keys,
+		Policy: r.Policy}, r.Stretches)
+}
+
+// Cover verifies a log and holds it against the segment entries of the ledger: they must cover record 1 to the last
+// without a gap or an overlap, and each must name the hash of its last record.
+func Cover(log record.Log, stretches []Stretch) Verdict {
+	// The entries first: each begins where the one before ended.
 	next := int64(1)
-	for _, s := range r.Stretches {
+	for _, s := range stretches {
 		if s.First != next || s.Last < s.First {
 			return fault(FaultCover, next, s.Block, 0)
 		}
@@ -87,30 +106,30 @@ func Check(r Run) Verdict {
 	// The records are gone over once: the verifier reads them, and on the way each head of an entry is compared.
 	var wrong *Verdict
 	seq, at := int64(0), 0
-	records := func(yield func(record.Stored) bool) {
-		if r.Records == nil {
+	given := log.Records
+	log.Records = func(yield func(record.Stored) bool) {
+		if given == nil {
 			return
 		}
-		for line := range r.Records {
+		for stored := range given {
 			seq++
 			if wrong == nil && seq > last {
 				v := fault(FaultCount, seq, 0, seq)
 				wrong = &v
 			}
-			for at < len(r.Stretches) && r.Stretches[at].Last < seq {
+			for at < len(stretches) && stretches[at].Last < seq {
 				at++
 			}
-			if wrong == nil && at < len(r.Stretches) && r.Stretches[at].Last == seq && record.HashOf(line) != r.Stretches[at].Head {
-				v := fault(FaultHead, seq, r.Stretches[at].Block, seq)
+			if wrong == nil && at < len(stretches) && stretches[at].Last == seq && record.HashOf(stored.Bytes) != stretches[at].Head {
+				v := fault(FaultHead, seq, stretches[at].Block, seq)
 				wrong = &v
 			}
-			if !yield(record.Stored{Bytes: line}) {
+			if !yield(stored) {
 				return
 			}
 		}
 	}
-	said := record.Log{RunID: r.RunID, DeviceID: r.DeviceID, Records: records, Seals: r.Seals, Install: r.Install, Keys: r.Keys,
-		Policy: r.Policy}.Verify()
+	said := log.Verify()
 	if wrong != nil {
 		wrong.Records = seq
 		return *wrong
@@ -118,7 +137,7 @@ func Check(r Run) Verdict {
 	if seq != last {
 		return fault(FaultCount, seq+1, 0, seq)
 	}
-	out := Verdict{State: Proven, Records: seq}
+	out := Verdict{State: Proven, Records: seq, ClosedByCore: said.ClosedByCore}
 	if said.SealedThrough != nil {
 		out.SealedThrough = *said.SealedThrough
 	}
@@ -143,9 +162,9 @@ func Check(r Run) Verdict {
 	return out
 }
 
-// Entry gives an entry of an installation log from its body, which is all that Vör keeps of it, and its id, which is its
-// place in the stream. Everything else in an entry is a copy of what the body says.
-func Entry(body []byte, id int64) (record.InstallEntry, bool) {
+// InstallEntry gives an entry of an installation log from its body, which is all that Vör keeps of it, and its id, which
+// is its place in the stream. Everything else in an entry is a copy of what the body says.
+func InstallEntry(body []byte, id int64) (record.InstallEntry, bool) {
 	said, err := record.Parse(body, record.MaxLine)
 	if err != nil || said.Kind() != record.Object || id < 1 {
 		return record.InstallEntry{}, false

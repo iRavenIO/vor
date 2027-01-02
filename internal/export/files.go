@@ -65,9 +65,11 @@ func Concerns(e ledger.Entry, device, stream string) bool {
 }
 
 // Evidence writes the evidence file of a run: what the ledger says of it, in the blocks as they were signed. blocks are
-// in order. Of them it writes each that holds an entry about the sender or the stream, and from the first of these on
-// each that begins an epoch. Every hash of a block's entries is written, and of the entries themselves the lines that
-// concern the run or begin the epoch. The last line is the newest signed header.
+// in order. Of them it writes each that holds an entry about the sender or the stream, the block that began the epoch
+// of the first of these, and each that begins an epoch after it. An epoch entry holds the keys that sign the blocks, so
+// a reader that is given only the ids of the keys can check every header. Every hash of a block's entries is written,
+// and of the entries themselves the lines that concern the run or begin the epoch. The last line is the newest signed
+// header.
 func Evidence(w io.Writer, about About, blocks []*ledger.Block, head *ledger.Block) error {
 	out := json.NewEncoder(w)
 	out.SetEscapeHTML(false)
@@ -75,21 +77,34 @@ func Evidence(w io.Writer, about About, blocks []*ledger.Block, head *ledger.Blo
 		"stream": about.Stream, "made_at": about.Made.UTC().Format(time.RFC3339)}); err != nil {
 		return err
 	}
+	// before is the line of the newest block that began an epoch, until a block concerns the run.
+	var before map[string]any
 	began := false
 	for _, b := range blocks {
-		hashes, lines := make([]string, len(b.Entries)), []string{}
+		hashes, lines, concerns := make([]string, len(b.Entries)), []string{}, false
 		for i, e := range b.Entries {
 			hashes[i] = e.Hash.String()
 			if Concerns(e, about.Device, about.Stream) {
-				lines, began = append(lines, string(e.Line)), true
+				lines, concerns = append(lines, string(e.Line)), true
 			} else if e.Kind == epoch {
 				lines = append(lines, string(e.Line))
 			}
 		}
-		if len(lines) == 0 || !began {
+		if len(lines) == 0 {
 			continue
 		}
-		if err := out.Encode(map[string]any{"header": base64.StdEncoding.EncodeToString(b.Signed), "entry_hashes": hashes, "entries": lines}); err != nil {
+		line := map[string]any{"header": base64.StdEncoding.EncodeToString(b.Signed), "entry_hashes": hashes, "entries": lines}
+		if !began && !concerns {
+			before = line
+			continue
+		}
+		if !began && before != nil {
+			if err := out.Encode(before); err != nil {
+				return err
+			}
+		}
+		began = true
+		if err := out.Encode(line); err != nil {
 			return err
 		}
 	}

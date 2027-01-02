@@ -251,7 +251,7 @@ The answer is `200` with a verdict, also when the verdict is a fault:
 | `not_ended` | Nothing is wrong up to the record `records`, and the run has no end yet |
 | `fault` | `fault` names the first one: its `kind`, and the record (`seq`) or the block where it was found. `faults` counts the classes |
 
-A fault is one of the log format (`link`, `seq`, `seal` and others), or one that only the ledger shows: `cover` (the entries leave a gap or overlap), `head` (an entry names another hash than the record has), `count` (more or fewer records than the entries say), `segment` (a stored segment does not open or is gone), `key` (its key was destroyed), `block` (a block does not open). One check goes over at most 200,000 records. A longer run is `413 verify_too_large`. A store that does not answer is `503`, never a verdict.
+A fault is one of the log format (`link`, `seq`, `seal` and others), or one that only the ledger shows: `coverage` (the entries leave a gap or overlap), `head` (an entry names another hash than the record has), `count` (more or fewer records than the entries say), `segment` (a stored segment does not open or is gone), `key` (its key was destroyed), `block` (a block does not open). One check goes over at most 200,000 records. A longer run is `413 verify_too_large`. A store that does not answer is `503`, never a verdict.
 
 ## Taking a run out
 
@@ -265,7 +265,7 @@ Somebody who trusts nobody takes a run out of Vör and checks it elsewhere.
 The export of a run is two files:
 
 - `<run>.jsonl` is the run in the export format of the log (`aviary-export/v1`), written from the stored bytes with the log's own code: the header, the records, the keys of the sender, the seals and the entries of the installation log. Aviary's `aviary-verify` checks it and needs nothing of Vör. A run that has not ended, or that has a fault, is written too, and the header says so.
-- `<run>.vor.jsonl` is the evidence. Line 1 is `{"schema":"vor-evidence/v1","origin","tenant","device_id","stream","made_at"}`. Then comes one line for each block that holds an entry about the sender, the run or its installation log, and for each block after the first of these that begins an epoch: `{"header":"<base64 of the signed header>","entry_hashes":[...],"entries":["<the lines that concern the run>"]}`. The last line is `{"head":"<base64 of the newest signed header>"}`.
+- `<run>.vor.jsonl` is the evidence. Line 1 is `{"schema":"vor-evidence/v1","origin","tenant","device_id","stream","made_at"}`. Then comes one line for each block that holds an entry about the sender, the run or its installation log, for the block that began the epoch of the first of these, and for each later block that begins an epoch: `{"header":"<base64 of the signed header>","entry_hashes":[...],"entries":["<the lines that concern the run>"]}`. The last line is `{"head":"<base64 of the newest signed header>"}`.
 
 A copy of the ledger is one file `ledger.tar`: every block up to the newest under its name, not compressed.
 
@@ -274,6 +274,56 @@ A copy of the ledger is one file `ledger.tar`: every block up to the newest unde
 - The states are `pending`, `made` (the files are there, the entry is not), `ready`, `failed` and `removed`. An export fails when something stored does not open, when a store is away, or when the entry does not come within 30 minutes. Its files are removed then. Ask again.
 - Who asked is kept in no table. It is in the command only, and the ledger and the row of the export hold the reference.
 - One export takes at most 200,000 records. A longer run is `413 export_too_large`.
+
+## Checking the files without Odin
+
+`vor-verify` is a second program. It checks what Vör gave out with nothing but the files and the ids of the keys: no Odin, no network, no account. It is built from the standard library, the package of the log and the checks of this repository, and a test fails when anything of Odin comes into it.
+
+```
+go build -o bin/vor-verify ./cmd/vor-verify
+
+vor-verify run    <run>.jsonl <run>.vor.jsonl --sender-key <id> --sender-key <id> --vor-key <id> --vor-key <id>
+vor-verify ledger <directory of blocks> --vor-key <id> --vor-key <id>
+vor-verify heads  <file with a signed header> <another> [--headers <file>]
+```
+
+**The ids of the keys must come from somewhere else than the files.** A file that brings its own keys proves only that it agrees with itself: whoever writes a whole export again signs it with keys of their own. Take the ids of the sender's keys from the device, and those of Vör from a place that the operator of the installation cannot change for you.
+
+The last line of the answer is the verdict.
+
+| Verdict | Exit code | It means |
+|---|---|---|
+| `proven` | 0 | The ids were given, everything fits, and the run has its end under a seal. When the core wrote the end on the word of the place, the line says so |
+| `proven up to record n, not ended` | 0 | The same, for a run that has no end yet. n is the newest sealed record that the ledger covers |
+| `fits together, keys not compared` | 1 | The files agree with each other. Without the ids of the sender's keys and of Vör's keys this proves nothing about who made them |
+| `fault: <kind>, record n, block m` | 1 | Something does not hold |
+| `one chain, signatures not checked` | 0 | Only from `heads`: the two headers are one block, or the headers between join them |
+| (no verdict) | 2 | A file cannot be read. A line longer than 16 MiB is refused before it is parsed |
+
+What `run` checks:
+
+| Check | Fault |
+|---|---|
+| The run file, by the code of the log, under the policy `hybrid` | the faults of the log |
+| The keys of the run file are exactly the given ones, and those that a key statement in a `sender` entry joins to them. A statement joins keys when keys that are already the sender's signed it, and the new ones too | `keys` |
+| Every header is signed by the given keys of Vör, for the installation and the tenant of the evidence, in epoch 1 | `receipt` |
+| The entry hashes give the `entries` of the header, and each entry shown is among them | `entries` |
+| The `segment` entries cover the records from 1 to the last without a gap or an overlap | `coverage`, `count` |
+| Each `head` of a segment is the hash of that record in the run file | `head` |
+| Headers that follow each other link by `prev`, and no time goes back | `chain` |
+
+`ledger` checks every block of a folder and the chain from block 1. `heads` compares two signed headers: the same number must have the same hash, and two numbers must be joined by the headers between them (`--headers`, a page of `GET /vor/v1/ledger/blocks` or one header to a line). Two headers of one epoch and one number with two hashes are printed as the proof of a split. A header brings no key, so `heads` does not check signatures; `ledger` does.
+
+What is said and is no fault:
+
+- A `fork` and a `tombstone` are named with their block and its time.
+- An entry of a kind that this version does not know is counted by kind. So is every unknown member: it is hashed like the rest.
+- **Who acted.** With `--who <file>` each opening of the file is held against the commitment of its `person` entry, and the answer names the person. Without the file, or when an opening does not match, the answer says `actor not opened`. An opening is never believed without its commitment.
+- **The floor of a class.** `ledger` reads the `retention` entries. A `tombstone` whose block is earlier than the block of a segment that it ends, plus the `min_days` of that segment's class at that time, is the fault `retention`. So is an entry that lowers `min_days` of a class or turns its ground from `law` or `claims` to `policy`. An erasure in a class whose ground is `policy` is reported and is no fault. The answer says what this rests on: the times are the installation's own clock unless a `timestamp` entry lies between the two blocks.
+
+What it does not do yet, and which issue it waits for: a run whose first records ended (a `tombstone` from record 1) gets the fault `ended`, because the code of the log cannot check a run that does not begin at record 1 (iRavenIO/aviary#70). The evidence of a run does not show `person` entries, so `run --who` names an actor only when the evidence shows the entry. Both are iRavenIO/vor#88.
+
+The stored forms are described in [docs/format.md](docs/format.md), exactly enough to write another verifier. `testdata/format/` holds a small ledger in these forms, and a second verifier in `format_test.go`, which shares no code with the first, checks it.
 
 ## The settings in the ledger
 

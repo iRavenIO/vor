@@ -156,12 +156,13 @@ func TestEvidence(t *testing.T) {
 		return &ledger.Block{Header: ledger.Header{N: n}, Signed: []byte("signed header " + string(rune('0'+n))), Entries: entries}
 	}
 	epoch := entry(t, text("kind", "epoch"))
+	older := entry(t, text("kind", "epoch"), text("reason", "first"))
 	enrolled := entry(t, text("kind", "sender"), text("device_id", device))
 	segment := entry(t, text("kind", "segment"), text("device_id", device), text("stream", run))
 	install := entry(t, text("kind", "segment"), text("device_id", device), text("stream", record.StreamInstall))
 	another := entry(t, text("kind", "segment"), text("device_id", device), text("stream", "run_01JABCDEFGHJKMNPQRSTVWXYZ1"))
 	foreign := entry(t, text("kind", "segment"), text("device_id", other), text("stream", run))
-	blocks := []*ledger.Block{block(1, epoch), block(2, foreign), block(3, enrolled, foreign), block(4, another), block(5, epoch),
+	blocks := []*ledger.Block{block(1, older), block(2, epoch, foreign), block(3, enrolled, foreign), block(4, another), block(5, epoch),
 		block(6, install, segment), block(7, foreign)}
 
 	var file bytes.Buffer
@@ -174,20 +175,23 @@ func TestEvidence(t *testing.T) {
 		require.NoError(t, json.Unmarshal(scan.Bytes(), &line))
 		lines = append(lines, line)
 	}
-	require.Len(t, lines, 5)
+	require.Len(t, lines, 6)
 	require.Equal(t, map[string]any{"schema": "vor-evidence/v1", "origin": "https://odin.example", "tenant": "t1", "device_id": device,
 		"stream": run, "made_at": "2027-01-02T10:00:00Z"}, lines[0])
 	signed := func(n int) string { return base64.StdEncoding.EncodeToString(blocks[n-1].Signed) }
-	// The block of the enrolment, with every hash and only the line of this sender. The epoch before it is left out: the
-	// blocks from the first that concerns the run are what counts.
+	// First the block that began the epoch of the first block that concerns the run: its keys signed that block. Only
+	// its epoch line is shown, and the epoch before it is left out.
+	require.Equal(t, map[string]any{"header": signed(2), "entry_hashes": []any{epoch.Hash.String(), foreign.Hash.String()},
+		"entries": []any{string(epoch.Line)}}, lines[1])
+	// The block of the enrolment, with every hash and only the line of this sender.
 	require.Equal(t, map[string]any{"header": signed(3), "entry_hashes": []any{enrolled.Hash.String(), foreign.Hash.String()},
-		"entries": []any{string(enrolled.Line)}}, lines[1])
+		"entries": []any{string(enrolled.Line)}}, lines[2])
 	// The epoch after it, and the block with the segments of the run and of the installation log. The blocks of another
 	// run and of another sender are left out.
-	require.Equal(t, map[string]any{"header": signed(5), "entry_hashes": []any{epoch.Hash.String()}, "entries": []any{string(epoch.Line)}}, lines[2])
+	require.Equal(t, map[string]any{"header": signed(5), "entry_hashes": []any{epoch.Hash.String()}, "entries": []any{string(epoch.Line)}}, lines[3])
 	require.Equal(t, map[string]any{"header": signed(6), "entry_hashes": []any{install.Hash.String(), segment.Hash.String()},
-		"entries": []any{string(install.Line), string(segment.Line)}}, lines[3])
-	require.Equal(t, map[string]any{"head": signed(7)}, lines[4])
+		"entries": []any{string(install.Line), string(segment.Line)}}, lines[4])
+	require.Equal(t, map[string]any{"head": signed(7)}, lines[5])
 
 	require.Error(t, Evidence(io.Discard, about, nil, nil))
 }

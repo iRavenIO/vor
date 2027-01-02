@@ -144,7 +144,7 @@ func (s *Service) Stored(ctx context.Context, id, stream string, most int64) (St
 		return out, err
 	}
 	for i, body := range bodies {
-		entry, ok := verify.Entry(body, int64(i+1))
+		entry, ok := verify.InstallEntry(body, int64(i+1))
 		if !ok {
 			out.Damaged = &verify.Verdict{State: verify.Fault, Kind: string(record.FaultInstallLog), Count: 1}
 			return out, nil

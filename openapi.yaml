@@ -431,7 +431,7 @@ paths:
                         type: string
                         description: >-
                           A fault of the log format (link, seq, seal, unsealed-tail and others), or one that only the
-                          ledger shows: cover (the entries leave a gap or overlap), head (an entry names another hash
+                          ledger shows: coverage (the entries leave a gap or overlap), head (an entry names another hash
                           than the record has), count (more or fewer records than the entries say), segment (a stored
                           segment does not open or is gone), key (the key of a stored segment was destroyed), block
                           (a block does not open).

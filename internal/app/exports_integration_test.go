@@ -29,6 +29,7 @@ import (
 	ingestion "github.com/iRavenIO/vor/internal/ingest"
 	"github.com/iRavenIO/vor/internal/ledger"
 	"github.com/iRavenIO/vor/internal/store"
+	checks "github.com/iRavenIO/vor/internal/verify"
 )
 
 // noted sends the commands to the queue of the stack and keeps what it sent.
@@ -243,6 +244,19 @@ func TestExport_ARunIsTakenOutAndChecked(t *testing.T) {
 	require.Equal(t, want, got)
 	require.Equal(t, map[string]any{"head": base64.StdEncoding.EncodeToString(newest.Signed)}, lines[len(lines)-1])
 
+	// The checks of the program that needs no Odin say the same of the two files: proven up to the newest seal.
+	receipt, err := s.inside(t).openKeys(ctx)
+	require.NoError(t, err)
+	var vorKeys []string
+	for _, signer := range receipt.signers {
+		vorKeys = append(vorKeys, signer.Public().ID())
+	}
+	liveEvidence := fetched(t, files[1].(map[string]any))
+	report, err := checks.CheckRun(checks.RunFiles{Run: file, Evidence: liveEvidence, SenderKeys: keys, VorKeys: vorKeys})
+	require.NoError(t, err)
+	require.Equal(t, "proven up to record 8, not ended", report.Verdict(), report.Said)
+	require.Equal(t, 0, report.Exit())
+
 	// The run ends. Now it is proven, and Aviary's own program accepts the file of its export.
 	last := d.End(t, run)
 	status, answer, _ = c.post(t, owner, d.Batch(t, run, 9, last))
@@ -269,6 +283,62 @@ func TestExport_ARunIsTakenOutAndChecked(t *testing.T) {
 	told, err = exec.CommandContext(ctx, program, args...).CombinedOutput()
 	require.NoError(t, err, string(told))
 
+	// Vör's own program checks the two files with the ids of the keys, and with nothing else.
+	evidence := filepath.Join(folder, run+".vor.jsonl")
+	endedRun, endedEvidence := fetched(t, ended["files"].([]any)[0].(map[string]any)), fetched(t, ended["files"].([]any)[1].(map[string]any))
+	require.NoError(t, os.WriteFile(evidence, endedEvidence, 0o600))
+	program = filepath.Join(folder, "vor-verify")
+	build = exec.CommandContext(ctx, "go", "build", "-o", program, "github.com/iRavenIO/vor/cmd/vor-verify")
+	build.Env = append(os.Environ(), "GOWORK=off")
+	told, err = build.CombinedOutput()
+	require.NoError(t, err, string(told))
+	var given []string
+	for _, key := range keys {
+		given = append(given, "--sender-key", key)
+	}
+	for _, key := range vorKeys {
+		given = append(given, "--vor-key", key)
+	}
+	lastLine := func(told []byte) string {
+		lines := bytes.Split(bytes.TrimSpace(told), []byte{'\n'})
+		return string(lines[len(lines)-1])
+	}
+	told, err = exec.CommandContext(ctx, program, append([]string{"run", name, evidence}, given...)...).CombinedOutput()
+	require.NoError(t, err, string(told))
+	require.Equal(t, "proven", lastLine(told))
+	// Without the ids the files only fit together, and the program does not end with 0.
+	told, err = exec.CommandContext(ctx, program, "run", name, evidence).CombinedOutput()
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit, string(told))
+	require.Equal(t, 1, exit.ExitCode())
+	require.Equal(t, "fits together, keys not compared", lastLine(told))
+
+	// The files are changed, one thing at a time.
+	faulty := func(in checks.RunFiles, kind string) {
+		t.Helper()
+		in.SenderKeys, in.VorKeys = keys, vorKeys
+		report, err := checks.CheckRun(in)
+		require.NoError(t, err)
+		require.Equal(t, checks.Fault, report.State, report.Verdict())
+		if kind != "" {
+			require.Equal(t, kind, report.Fault.Kind, report.Verdict())
+		}
+	}
+	// A record says another number.
+	faulty(checks.RunFiles{Run: bytes.Replace(endedRun, []byte(`"seq":3`), []byte(`"seq":4`), 1), Evidence: endedEvidence}, "")
+	// The evidence is the one of the live run: it does not cover the end.
+	faulty(checks.RunFiles{Run: endedRun, Evidence: liveEvidence}, checks.FaultCount)
+	// The run file is the live one, with the evidence of the ended run.
+	faulty(checks.RunFiles{Run: file, Evidence: endedEvidence}, checks.FaultCount)
+	// The keys of Vör are given as the keys of the sender.
+	report, err = checks.CheckRun(checks.RunFiles{Run: endedRun, Evidence: endedEvidence, SenderKeys: vorKeys, VorKeys: vorKeys})
+	require.NoError(t, err)
+	require.Equal(t, checks.FaultKeys, report.Fault.Kind, report.Verdict())
+	// The keys of the sender are given as the keys of Vör: no header is signed.
+	report, err = checks.CheckRun(checks.RunFiles{Run: endedRun, Evidence: endedEvidence, SenderKeys: keys, VorKeys: keys})
+	require.NoError(t, err)
+	require.Equal(t, checks.FaultReceipt, report.Fault.Kind, report.Verdict())
+
 	// The whole ledger is taken out: every block up to the newest, under its name.
 	top, _ := s.blocks(t)
 	whole := take(map[string]any{"ledger": true})
@@ -287,9 +357,16 @@ func TestExport_ARunIsTakenOutAndChecked(t *testing.T) {
 		_ = stored.Close()
 		require.NoError(t, err)
 		require.Equal(t, same, body)
+		require.NoError(t, os.MkdirAll(filepath.Join(folder, filepath.Dir(h.Name)), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(folder, h.Name), body, 0o600))
 	}
 	_, err = in.Next()
 	require.ErrorIs(t, err, io.EOF)
+	// The program checks the copy of the ledger as it came out of the file.
+	told, err = exec.CommandContext(ctx, program, append([]string{"ledger", filepath.Join(folder, filepath.Dir(ledger.Key(1)))}, given[len(keys)*2:]...)...).
+		CombinedOutput()
+	require.NoError(t, err, string(told))
+	require.Equal(t, "proven", lastLine(told))
 	require.Len(t, s.exportsOf(t), 3)
 
 	// A stored segment is changed: the check in place says so, with the block that names the segment.
