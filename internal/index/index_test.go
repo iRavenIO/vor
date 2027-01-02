@@ -72,6 +72,9 @@ type rows struct {
 	segments map[string]domain.IndexedSegment
 	entries  map[string]domain.IndexedEntry
 	acts     []domain.IndexedAct
+	parts    []domain.IndexedPart
+	found    map[string][]domain.Finding
+	asked    func(from, to time.Time)
 	writes   int
 	fail     error
 }
@@ -101,7 +104,7 @@ func (r *rows) Write(_ context.Context, b domain.IndexedBlock) error {
 	for _, one := range b.Records {
 		r.records[fmt.Sprintf("%s/%s/%d", one.Sender, one.Stream, one.Seq)] = one
 	}
-	r.acts = append(r.acts, b.Acts...)
+	r.acts, r.parts = append(r.acts, b.Acts...), append(r.parts, b.Parts...)
 	for _, one := range b.Segments {
 		r.segments[fmt.Sprintf("%s/%s/%d", one.Sender, one.Stream, one.First)] = one
 	}
@@ -109,6 +112,13 @@ func (r *rows) Write(_ context.Context, b domain.IndexedBlock) error {
 		r.entries[fmt.Sprintf("%d/%d", b.N, one.I)] = one
 	}
 	return nil
+}
+
+func (r *rows) Findings(_ context.Context, kind string, from, to time.Time, _ int) ([]domain.Finding, error) {
+	if r.asked != nil {
+		r.asked(from, to)
+	}
+	return r.found[kind], nil
 }
 
 func (r *rows) Empty(context.Context) error {

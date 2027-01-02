@@ -27,6 +27,28 @@ type IndexedAct struct {
 	event.Done
 }
 
+// IndexedPart is the start or the end of a part of a run, out of an event of a record.
+type IndexedPart struct {
+	Sender, Stream string
+	Seq, Ts        int64
+	event.Part
+}
+
+// The findings over the events of runs.
+const (
+	// Unstarted is an end of a part of a run that nobody started.
+	Unstarted = "unstarted"
+	// Outside is an act of a run that is not in the list of tools that its start names.
+	Outside = "outside_tools"
+)
+
+// Finding is what two events say and cannot both be right about, or what one of them misses. Part is 0 where it is of the whole
+// run, and Action is that of an act.
+type Finding struct {
+	Run, Action string
+	Part        int64
+}
+
 // IndexedSegment is what the index holds of one entry of the kind segment.
 type IndexedSegment struct {
 	Sender, Stream                      string
@@ -51,6 +73,7 @@ type IndexedBlock struct {
 	N, At    int64
 	Records  []IndexedRecord
 	Acts     []IndexedAct
+	Parts    []IndexedPart
 	Segments []IndexedSegment
 	Entries  []IndexedEntry
 	Accesses []IndexedAccess

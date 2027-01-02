@@ -7,10 +7,12 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/iRavenIO/aviary/go/record"
+	"github.com/iRavenIO/vor/internal/domain"
 	"github.com/iRavenIO/vor/send"
 )
 
@@ -85,4 +87,72 @@ func TestActs_OneTable(t *testing.T) {
 	rows, err = x.rows.Dump(t.Context(), "acts")
 	require.NoError(t, err)
 	require.Empty(t, rows)
+}
+
+// A run in three parts is three pairs. An end that nobody started is found, and so is an act outside the named tools.
+func TestRuns_PairsAndFindings(t *testing.T) {
+	s := prepare(t).sending(t)
+	c := s.copy(t)
+	owner, _, admin := s.tokens(t)
+	x := c.index(t)
+	from, _ := c.sender(t, owner, admin)
+	events := handed(t, "../event/testdata/run-1.jsonl")
+	require.NoError(t, from.Append(append(events, handed(t, "../event/testdata/act-1.jsonl")...)...))
+	require.NoError(t, from.Flush(t.Context()))
+	require.NoError(t, x.indexer.Sweep(t.Context()))
+
+	rows, err := x.rows.Dump(t.Context(), "runs")
+	require.NoError(t, err)
+	var pairs []string
+	for _, row := range rows {
+		pairs = append(pairs, strings.Join(strings.Fields(row)[:3], " "))
+	}
+	const run = "run_01KE0000000000000000000001"
+	require.Equal(t, []string{run + " 1 ended", run + " 1 started", run + " 2 ended", run + " 2 started", run + " 3 ended", run + " 3 started"}, pairs)
+	require.Contains(t, rows[1], " wish wsh_1 evt_7 usr_anna ['repo:read','huginn.call'] 50000 400 3600 ['inside'] ['run'] [1] [12] reviewer ")
+	require.Contains(t, rows[4], " done finished 1 0 1 0 120 sha384:")
+	before := x.tables(t)
+	require.NoError(t, x.indexer.Reindex(t.Context()))
+	require.Equal(t, before, x.tables(t))
+
+	// All is in its place, and the one act of the run is a tool that its start names.
+	x.clock.Add(time.Hour)
+	require.NoError(t, x.indexer.Sweep(t.Context()))
+	for _, kind := range []string{domain.Unstarted, domain.Outside} {
+		require.Zero(t, x.indexer.Found(kind))
+	}
+
+	lost, mail := events[1], handed(t, "../event/testdata/act-1.jsonl")[0]
+	lost.Attrs = with(lost.Attrs, "run", record.TextValue("run_lost"))
+	mail.Attrs = with(mail.Attrs, "subject", with(mail.Attrs.Get("subject"), "action", record.TextValue("mail.send")))
+	require.NoError(t, from.Append(lost, mail))
+	require.NoError(t, from.Flush(t.Context()))
+	for range 2 {
+		x.clock.Add(time.Hour)
+		require.NoError(t, x.indexer.Sweep(t.Context()))
+	}
+	require.True(t, s.alerts.stands("vor.run.unstarted"))
+	require.True(t, s.alerts.stands("vor.run.outside_tools"))
+	now := x.clock.Now()
+	found, err := x.rows.Findings(t.Context(), domain.Unstarted, now.Add(-24*time.Hour), now, 10)
+	require.NoError(t, err)
+	require.Equal(t, []domain.Finding{{Run: "run_lost", Part: 1}}, found)
+	found, err = x.rows.Findings(t.Context(), domain.Outside, now.Add(-24*time.Hour), now, 10)
+	require.NoError(t, err)
+	require.Equal(t, []domain.Finding{{Run: run, Action: "mail.send"}}, found)
+	// What is younger than the time to wait is not looked at.
+	found, err = x.rows.Findings(t.Context(), domain.Unstarted, now.Add(-24*time.Hour), now.Add(-3*time.Hour), 10)
+	require.NoError(t, err)
+	require.Empty(t, found)
+}
+
+// with gives an object with another value for one member.
+func with(v record.Value, name string, value record.Value) record.Value {
+	members := []record.Member{record.Field(name, value)}
+	for _, m := range v.Members() {
+		if m.Name != name {
+			members = append(members, m)
+		}
+	}
+	return record.ObjectValue(members...)
 }

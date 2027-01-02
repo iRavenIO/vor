@@ -7,6 +7,6 @@ CREATE TABLE IF NOT EXISTS {vor}.acts (
   policy String, policy_version UInt32, grant_id String, rule_block String,
   evidence_kind Array(LowCardinality(String)), evidence_id Array(String), evidence_by Array(String),
   trust LowCardinality(String), closed UInt32, nth UInt32, most UInt32, try UInt8,
-  result LowCardinality(String), result_rule String, unknown UInt32, block UInt64,
+  result LowCardinality(String), result_rule String, unknown UInt32, received_at DateTime64(6,'UTC'), block UInt64,
   INDEX by_run run TYPE bloom_filter GRANULARITY 4
 ) ENGINE = ReplacingMergeTree ORDER BY (tenant, place_kind, place, place_id, ts, sender, stream, seq);

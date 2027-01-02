@@ -71,7 +71,7 @@ It needs the development stack too. It builds `vor`, `vor-verify`, `vor-send` an
 2. The run is exported. `vor-verify` says `proven` with the ids of the keys and `fits together` without them, and `aviary-verify` passes the same file.
 3. `vor reindex` builds the index again, and the same lists give the same answers.
 4. The run is deleted. Its content cannot be read, and `vor-verify ledger` passes the whole ledger and names the tombstone.
-5. 1,000 lines are piped into `vor-send`. Each record has a receipt, and `vor-verify` says `proven` of the exported stream.
+5. 1,000 lines are piped into `vor-send`. Each record has a receipt, and `vor-verify` says `proven` of the exported stream. The last line is the end of a run with the digest of its journal, and a changed journal is found.
 
 It prints one line for each step that held, and ends with 0 only when all five did. To check an export by hand, see [`vor-verify`](#checking-the-files-without-odin).
 
@@ -277,7 +277,36 @@ A service names its acts as it likes. Some events are the same for every service
 | `try` | `true` when nothing was sent. Optional |
 | `result` | `is`: `sent`, `refused`, `held` or `unknown`. `refused` names the `rule`, and no other result does |
 
-No member holds content: no body, no title, no address of a person. A name or an id has at most 200 letters, digits and the signs `._:/#+~-`. A member of the form with something else in it is refused with its path, `attrs.place.kind` for example, and the package `send` refuses it before it is written. A member that the form does not name is no fault: it is in the hash, `vor-verify run` and `vor_index_members_unknown_total` count it, and it is not in the index.
+**`run.started`** and **`run.ended`**: what a run was allowed when it began, and what it did. Whoever starts the run sends the first, and the place that held it the second. A run that goes on after a wait has a start and an end for each `part`, counted from 1.
+
+| Member of `run.started` | What it is |
+|---|---|
+| `run`, `part` | The run and the number of its part |
+| `origin` | `kind`: `schedule`, `wish`, `person` or `run`; its `id`; and the `event` that a wish waited for |
+| `for` | The owner of the run |
+| `scopes` | The scopes of its credential, at most 128. Optional |
+| `frame` | `credits`, `calls`, `seconds`: the ceiling; `need`: what every call of a model needs. Optional |
+| `policy` | The answers of the policy by `kind`, each with `epoch` and `seq`. Optional |
+| `kit`, `kit_digest`, `level` | The kit, and the level of the box. Optional |
+| `tools_digest`, `tools` | The SHA-384 of the sorted list of tools, and their names when the policy wants them in the record. Optional |
+| `profile` | For each `agent` the `digest` of what it was told. Optional |
+
+| Member of `run.ended` | What it is |
+|---|---|
+| `run`, `part` | The run and the number of its part |
+| `end`, `cause` | How it ended and why, each one word, `waiting` for example. `cause` is optional |
+| `acts` | How many acts were `sent`, `refused`, `held` and `unknown`. Optional |
+| `cost` | `credits`. Optional |
+| `journal_digest` | The SHA-384 of the account that the run kept of itself, as the place read it at the end. Optional |
+
+Vör computes no digest of these. It compares the events that it took more than ten minutes and less than 30 days ago, each minute:
+
+- An end of a part that nobody started raises `vor.run.unstarted`, and `vor_runs_unstarted` counts them.
+- An act of a run whose starts name `tools`, with an action that is not among them, raises `vor.run.outside_tools`, and `vor_runs_outside_tools` counts them.
+
+An alert names the first new finding and how many there are. It ends when nothing is found any more. Without an index nothing is compared.
+
+No member of these events holds content: no body, no title, no task, no address of a person. A name or an id has at most 200 letters, digits and the signs `._:/#+~-`. A member of the form with something else in it is refused with its path, `attrs.place.kind` for example, and the package `send` refuses it before it is written. A member that the form does not name is no fault: it is in the hash, `vor-verify run` and `vor_index_members_unknown_total` count it, and it is not in the index.
 
 ### Records that wait for a seal
 
@@ -329,17 +358,18 @@ Beside its runs a device has one more chain: its installation log, with its keys
 
 Lists and searches need an index. The truth stays in the object store: the index is built from the ledger and the segments, and it can be thrown away and built again. Nothing decides from the index whether an object may be removed.
 
-The index lives in the trace store of the installation (ClickHouse), in the database of Vör. Without a trace store there is no index, and Vör takes batches all the same. It has six tables, and each replaces a row with the same key, so indexing a block twice has the effect of once.
+The index lives in the trace store of the installation (ClickHouse), in the database of Vör. Without a trace store there is no index, and Vör takes batches all the same. It has seven tables, and each replaces a row with the same key, so indexing a block twice has the effect of once.
 
 | Table | What a row is |
 |---|---|
 | `records` | A record: sender, stream, sequence, the first 16 bytes of its hash, its time, kind, origin and outcome, and the block that holds its segment |
 | `acts` | An event [`act`](#events-with-a-form) with its members, by its place, and how many members it had that this release does not know |
+| `runs` | An event [`run.started` or `run.ended`](#events-with-a-form) with its members, by the run and its part |
 | `segments` | An entry `segment` with its members, and its block |
 | `streams` | A stream: first and last time, last sequence, count of records, state |
 | `ledger` | An entry of any kind: block, place in the block, time, kind, sender, stream |
 
-From a record the index takes the time and three words of closed lists. A value that is no such word is left out, so no column holds content. From an event `act` it takes the members of its form, which are names, ids, numbers, digests and words of closed lists. A record of another schema is indexed by its sequence and its hash alone.
+From a record the index takes the time and three words of closed lists. A value that is no such word is left out, so no column holds content. From an [event with a form](#events-with-a-form) it takes the members of that form, which are names, ids, numbers, digests and words of closed lists. A record of another schema is indexed by its sequence and its hash alone.
 
 `ingest` indexes the blocks in order: when the command `odin.cmd.vor.index` says that a block was written, and each minute without being asked. The entries of a block are written last, so the highest block in `ledger` is the highest block that is wholly indexed. When the index stays behind for five minutes, the alert `vor.index.behind` is raised; it ends when the index has caught up. A segment that cannot be opened, because its key was destroyed or its object is gone, is indexed without its records, and `vor_index_segments_unread_total` counts it.
 
@@ -563,6 +593,7 @@ A review proves that somebody said so, and when. It does not prove that they loo
 go build -o bin/vor-verify ./cmd/vor-verify
 
 vor-verify run    <run>.jsonl <run>.vor.jsonl --sender-key <id> --sender-key <id> --vor-key <id> --vor-key <id> [--tsa-cert <file>]
+                  [--journal <file> [--of <run>] [--part <number>]]
 vor-verify ledger <directory of blocks> --vor-key <id> --vor-key <id> [--tsa-cert <file>]
 vor-verify stamp  <directory of blocks> <number of a block>
 vor-verify heads  <file with a signed header> <another> [--headers <file>]
@@ -597,6 +628,8 @@ What `run` checks:
 | Each `timestamp` entry names a block before its own. With `--tsa-cert` its token is over the hash of that block and verifies under the given certificates | `stamp` |
 
 `ledger` checks every block of a folder and the chain from block 1. `heads` compares two signed headers: the same number must have the same hash, and two numbers must be joined by the headers between them (`--headers`, a page of `GET /vor/v1/ledger/blocks` or one header to a line). Two headers of one epoch and one number with two hashes are printed as the proof of a split. A header brings no key, so `heads` does not check signatures; `ledger` does.
+
+**Was the journal of a run changed?** `--journal <file>` holds the account that a run kept of itself against the `journal_digest` of its [`run.ended`](#events-with-a-form). The log to export for this is that of the place that held the run. `--of` names the run when the log has the ends of several, and `--part` a part other than the newest. A difference is the fault `journal`, which says `changed` and both digests.
 
 What is said and is no fault:
 

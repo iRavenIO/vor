@@ -25,6 +25,8 @@ entry.tombstone 1
 entry.withdrawn 1
 entry.writer 1
 event.act 1
+event.run.ended 1
+event.run.started 1
 file.evidence 1
 object.key 1
 object.note 1

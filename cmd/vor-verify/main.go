@@ -24,12 +24,16 @@ import (
 const usage = `vor-verify checks the files of Vör without Odin and without a network.
 
   vor-verify run    <run>.jsonl <run>.vor.jsonl --sender-key <id> ... --vor-key <id> ... [--who <file>] [--tsa-cert <file>] ...
+                    [--journal <file> [--of <run>] [--part <number>]]
   vor-verify ledger <directory of blocks> --vor-key <id> ... [--who <file>] [--tsa-cert <file>] ...
   vor-verify stamp  <directory of blocks> <number of a block>
   vor-verify heads  <file with a signed header> <another> [--headers <file>]
 
 The ids of the keys must come from somewhere else than the files. Without them the answer says only that the files
 fit together. The last line of the answer is the verdict.
+
+--journal names the account that a run kept of itself. It is held against the digest that the place wrote down when the run
+ended (the event run.ended, in the log of the place).
 
 --tsa-cert names a file with certificates (PEM) of an authority for time stamps. Without it no time of an authority is
 claimed. The certificates, too, must come from somewhere else than the files. stamp writes the time stamp over a block
@@ -148,6 +152,36 @@ func blocksOf(dir string) ([][]byte, error) {
 
 var errUsage = errors.New("usage")
 
+// journal reads the account of a run, when one was named, and of which run it is.
+func (o options) journal(in *verify.RunFiles) error {
+	path, err := o.one("journal")
+	if err != nil {
+		return errors.Join(errUsage, err)
+	}
+	part, err := o.one("part")
+	if err != nil {
+		return errors.Join(errUsage, err)
+	}
+	if in.Of, err = o.one("of"); err != nil {
+		return errors.Join(errUsage, err)
+	}
+	if path == "" {
+		if part != "" || in.Of != "" {
+			return errors.Join(errUsage, errors.New("--of and --part go with --journal"))
+		}
+		return nil
+	}
+	if part != "" {
+		if in.Part, err = strconv.ParseInt(part, 10, 64); err != nil || in.Part < 1 {
+			return errors.Join(errUsage, errors.New("--part is a number from 1"))
+		}
+	}
+	if in.Journal, err = os.ReadFile(path); err == nil && in.Journal == nil {
+		in.Journal = []byte{}
+	}
+	return err
+}
+
 // check does what the command line asks.
 func check(args []string) (verify.Report, error) {
 	if len(args) == 0 {
@@ -155,7 +189,7 @@ func check(args []string) (verify.Report, error) {
 	}
 	switch args[0] {
 	case "run":
-		o, err := parse(args[1:], "sender-key", "vor-key", "who", "tsa-cert")
+		o, err := parse(args[1:], "sender-key", "vor-key", "who", "tsa-cert", "journal", "of", "part")
 		if err != nil || len(o.files) != 2 {
 			return verify.Report{}, errors.Join(errUsage, err)
 		}
@@ -170,6 +204,9 @@ func check(args []string) (verify.Report, error) {
 			return verify.Report{}, err
 		}
 		if in.Authorities, err = o.authorities(); err != nil {
+			return verify.Report{}, err
+		}
+		if err := o.journal(&in); err != nil {
 			return verify.Report{}, err
 		}
 		return verify.CheckRun(in)

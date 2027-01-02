@@ -45,6 +45,9 @@ type Rows interface {
 	Reached(ctx context.Context) (int64, error)
 	Write(ctx context.Context, b domain.IndexedBlock) error
 	Empty(ctx context.Context) error
+	// Findings gives what does not fit of a kind, among the events that Vör took between two times, with the least run first. It
+	// gives at most most.
+	Findings(ctx context.Context, kind string, from, to time.Time, most int) ([]domain.Finding, error)
 }
 
 // Owners tells the reference of the owner of a sender that an older block enrolled.
@@ -77,6 +80,9 @@ type Indexer struct {
 	unread int64
 	// unknown counts the members of events that their form does not name.
 	unknown int64
+	// looked is when the events of runs were compared last, and found has what was found then, by the kind.
+	looked time.Time
+	found  map[string][]domain.Finding
 }
 
 // New makes an indexer.
@@ -195,6 +201,10 @@ func (x *Indexer) read(ctx context.Context, b *ledger.Block) (domain.IndexedBloc
 						x.unknown += int64(done.Unknown)
 						out.Acts = append(out.Acts, domain.IndexedAct{Sender: device, Stream: stream, Seq: row.Seq, Ts: row.Ts, Done: done})
 					}
+					if part, ok := event.ReadPart(r); ok {
+						x.unknown += int64(part.Unknown)
+						out.Parts = append(out.Parts, domain.IndexedPart{Sender: device, Stream: stream, Seq: row.Seq, Ts: row.Ts, Part: part})
+					}
 				} else if entry, err := record.Parse(line, record.MaxLine); err == nil && stream == record.StreamInstall {
 					// An entry of the installation log is kept as its body.
 					row.Ts, _ = entry.Get("ts").Whole()
@@ -217,6 +227,9 @@ func (x *Indexer) Sweep(ctx context.Context) error {
 		return err // without a trace store there is no index, and nothing is behind
 	}
 	x.told(ctx, err)
+	if err == nil {
+		x.compare(ctx)
+	}
 	return err
 }
 

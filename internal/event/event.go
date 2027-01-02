@@ -24,10 +24,12 @@ type form struct {
 }
 
 // Numbers gives the number of the form of each event, as forms.txt lists it.
-func Numbers() map[string]int { return map[string]int{"event." + Act: 1} }
+func Numbers() map[string]int {
+	return map[string]int{"event." + Act: 1, "event." + RunStarted: 1, "event." + RunEnded: 1}
+}
 
 // forms are the members of attrs, by the action of the event.
-var forms = map[string][]form{Act: actForm}
+var forms = map[string][]form{Act: actForm, RunStarted: startForm, RunEnded: endForm}
 
 var (
 	// A name is an id or a name that a service gave. It has no space and no @, so that no sentence and no address fits.
