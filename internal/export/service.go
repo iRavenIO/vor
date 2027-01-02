@@ -2,11 +2,14 @@ package export
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha512"
 	"encoding/hex"
 	"errors"
 	"io"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/iRavenIO/aviary/go/record"
@@ -54,6 +57,8 @@ type Runs interface {
 type Index interface {
 	Reached(ctx context.Context) (int64, error)
 	About(ctx context.Context, device, stream string) ([]int64, error)
+	// Stamps gives the newest block before first that holds a time stamp, and the next ones after last, in order.
+	Stamps(ctx context.Context, first, last int64, most int) ([]int64, error)
 }
 
 // Chain reads the blocks.
@@ -220,8 +225,12 @@ func (s *Service) run(ctx context.Context, e domain.Export) ([]domain.ExportFile
 	if err != nil {
 		return nil, 0, err
 	}
+	blocks, around, err := s.around(ctx, e.Device, e.Stream, blocks)
+	if err != nil {
+		return nil, 0, err
+	}
 	var evidence bytes.Buffer
-	if err := Evidence(&evidence, About{Origin: s.Origin, Tenant: s.Tenant, Device: e.Device, Stream: e.Stream, Made: now}, blocks, head); err != nil {
+	if err := Evidence(&evidence, About{Origin: s.Origin, Tenant: s.Tenant, Device: e.Device, Stream: e.Stream, Made: now, Around: around}, blocks, head); err != nil {
 		return nil, 0, err
 	}
 	first, err := s.put(ctx, e.ID, e.Stream+".jsonl", file.Bytes())
@@ -278,6 +287,106 @@ func (s *Service) about(ctx context.Context, device, stream string, read []*ledg
 		}
 	}
 	return out, head, nil
+}
+
+const (
+	// mostAround is how many blocks an evidence file shows to join time stamps to the receipts. The line of a header has about
+	// 9 KB, so they are at most about 20 MB. An hour between two stamps has fewer blocks unless one comes each two seconds.
+	mostAround = 2000
+	// mostStamps is how many stamps after the last receipt are looked at. The first can be over a block before that
+	// receipt, when it was asked for while the receipt was written, and each copy of ingest can write one.
+	mostStamps = 8
+)
+
+var errFar = errors.New("export: the walk is at its end")
+
+// around adds the blocks that join the time stamps around a run to its receipts, and gives their numbers: from the one with
+// the newest stamp before the first receipt to the one with the first stamp over the last receipt or a later block. When
+// they are too many, only the blocks with the stamps are added. blocks are those about the run, in order, with every block
+// that the index has not seen.
+func (s *Service) around(ctx context.Context, device, stream string, blocks []*ledger.Block) ([]*ledger.Block, map[int64]bool, error) {
+	known, stamped := map[int64]*ledger.Block{}, map[int64]bool{}
+	first, last := int64(0), int64(0)
+	for _, b := range blocks {
+		known[b.N] = b
+		for _, e := range b.Entries {
+			text := func(name string) string { t, _ := e.Value.Get(name).Text(); return t }
+			switch {
+			case e.Kind == ledger.KindTimestamp:
+				stamped[b.N] = true
+			case e.Kind == ledger.KindSegment && text("device_id") == device && text("stream") == stream:
+				if first == 0 {
+					first = b.N
+				}
+				last = b.N
+			}
+		}
+	}
+	if first == 0 {
+		return blocks, nil, nil
+	}
+	numbers, err := s.Index.Stamps(ctx, first, last, mostStamps)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, n := range numbers {
+		stamped[n] = true
+	}
+	from, to := int64(0), int64(0)
+	for _, n := range slices.Sorted(maps.Keys(stamped)) {
+		if n < first {
+			from = n
+		}
+		if n <= last || to != 0 {
+			continue
+		}
+		b := known[n]
+		if b == nil {
+			if b, err = s.Chain.Block(ctx, n); err != nil {
+				return nil, nil, err
+			}
+			known[n] = b
+		}
+		for _, e := range b.Entries {
+			if over, _ := e.Value.Get("n").Whole(); e.Kind == ledger.KindTimestamp && over >= last {
+				to = n
+			}
+		}
+	}
+	if from == 0 && to == 0 {
+		return blocks, nil, nil
+	}
+	around := map[int64]bool{}
+	begin, end := cmp.Or(from, first), cmp.Or(to, last)
+	if end-begin < mostAround {
+		err := s.Chain.Blocks(ctx, begin-1, func(b *ledger.Block) error {
+			if b.N > end {
+				return errFar
+			}
+			known[b.N], around[b.N] = b, true
+			return nil
+		})
+		if err != nil && !errors.Is(err, errFar) {
+			return nil, nil, err
+		}
+	} else {
+		for _, n := range []int64{from, to} {
+			if n == 0 {
+				continue
+			}
+			if around[n] = true; known[n] == nil {
+				if known[n], err = s.Chain.Block(ctx, n); err != nil {
+					return nil, nil, err
+				}
+			}
+		}
+	}
+	// Evidence leaves out a block that was only looked at.
+	all := make([]*ledger.Block, 0, len(known))
+	for _, n := range slices.Sorted(maps.Keys(known)) {
+		all = append(all, known[n])
+	}
+	return all, around, nil
 }
 
 // ledger makes the copy of the whole ledger: every block up to the newest, in one tar file.

@@ -303,7 +303,7 @@ Somebody who trusts nobody takes a run out of Vör and checks it elsewhere.
 The export of a run is two files:
 
 - `<run>.jsonl` is the run in the export format of the log (`aviary-export/v1`), written from the stored bytes with the log's own code: the header, the records, the keys of the sender, the seals and the entries of the installation log. Aviary's `aviary-verify` checks it and needs nothing of Vör. A run that has not ended, or that has a fault, is written too, and the header says so.
-- `<run>.vor.jsonl` is the evidence. Line 1 is `{"schema":"vor-evidence/v1","origin","tenant","device_id","stream","made_at"}`. Then comes one line for each block that holds an entry about the sender, the run or its installation log, for the block that began the epoch of the first of these, and for each later block that begins an epoch: `{"header":"<base64 of the signed header>","entry_hashes":[...],"entries":["<the lines that concern the run>"]}`. The last line is `{"head":"<base64 of the newest signed header>"}`.
+- `<run>.vor.jsonl` is the evidence. Line 1 is `{"schema":"vor-evidence/v1","origin","tenant","device_id","stream","made_at"}`. Then comes one line for each block that holds an entry about the sender, the run or its installation log, for the block that began the epoch of the first of these, for each later block that begins an epoch, and for the blocks that [join the time stamps around the run](#checking-the-files-without-odin) to it, often with no entry: `{"header":"<base64 of the signed header>","entry_hashes":[...],"entries":["<the lines that concern the run>"]}`. The last line is `{"head":"<base64 of the newest signed header>"}`.
 
 A copy of the ledger is one file `ledger.tar`: every block up to the newest under its name, not compressed.
 
@@ -436,7 +436,7 @@ What is said and is no fault:
 **Times from an authority outside.** `--tsa-cert <file>` gives certificates (PEM) of a time stamp authority, and can be given more than once. Take them from the authority and not from the operator. Without one no time of an authority is claimed, and the answer says `time: by the installation's own clock`. With one:
 
 - `run` says `held after <time> and before <time>, by "<authority>"`. The first is the newest time stamp in a block before the first receipt of the run. The second is the first one over the block of the last receipt, or over a later block. So every receipt of the run was made between the two.
-- A time stamp counts for this only where the headers shown join it to the receipts without a gap. Across a gap only the signatures of Vör would give the order, and those are what a time stamp makes it unnecessary to trust. The export of a run does not show the stamps and the headers between yet (iRavenIO/vor#101).
+- A time stamp counts for this only where the headers shown join it to the receipts without a gap. Across a gap only the signatures of Vör would give the order, and those are what a time stamp makes it unnecessary to trust. The export of a run brings the headers from the stamp before it to the stamp after it. When these are more than 2,000 blocks it brings the two stamps without them, and the answer says that a full copy of the ledger joins them.
 - `ledger` says up to which block the newest time stamp proves that the blocks were there.
 
 `stamp` writes the first time stamp over a block as `<number>.tst`, and the hash that it is over as `<number>.sha384`, into the current directory. It checks nothing and overwrites nothing. OpenSSL then checks the two without Vör:

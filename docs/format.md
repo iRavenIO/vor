@@ -112,7 +112,7 @@ An export is two files.
 `<run>.vor.jsonl` is the evidence (`vor-evidence/v1`), JSON Lines:
 
 1. `{"schema":"vor-evidence/v1","origin","tenant","device_id","stream","made_at"}`.
-2. One line for each block shown: `{"header","entry_hashes","entries"}`. `header` is base64 of the signed header. `entry_hashes` has the hash of every entry of the block, in order. `entries` has the lines of the entries that are shown. Shown are the blocks with an entry about the sender or the stream, the block that began the epoch of the first of them, and every later block that begins an epoch.
+2. One line for each block shown: `{"header","entry_hashes","entries"}`. `header` is base64 of the signed header. `entry_hashes` has the hash of every entry of the block, in order. `entries` has the lines of the entries that are shown. Shown are the blocks with an entry about the sender or the stream, the block that began the epoch of the first of them, every later block that begins an epoch, and, when there are time stamps around the run, every block from the one that holds the last stamp before its first receipt to the one that holds the first stamp over its last receipt or a later block. A block shown only for that has its `timestamp` entries or none. Above 2,000 such blocks only the two with the stamps are shown.
 3. `{"head"}`: base64 of the newest signed header.
 
 The copy of the whole ledger is a tar file of the blocks, each under its name.

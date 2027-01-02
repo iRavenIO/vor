@@ -106,3 +106,10 @@ func (x *currentIndex) About(ctx context.Context, device, stream string) ([]int6
 	}
 	return x.Index.About(ctx, device, stream)
 }
+
+func (x *currentIndex) Stamps(ctx context.Context, first, last int64, most int) ([]int64, error) {
+	if !x.current.Load() {
+		return nil, domain.ErrNoIndex
+	}
+	return x.Index.Stamps(ctx, first, last, most)
+}

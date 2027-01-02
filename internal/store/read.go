@@ -216,6 +216,31 @@ func (x *Index) About(ctx context.Context, device, stream string) ([]int64, erro
 	return out, rows.Err()
 }
 
+// Stamps gives the newest block before first that holds a time stamp, and the next ones after last, at most most of them, in
+// order.
+func (x *Index) Stamps(ctx context.Context, first, last int64, most int) ([]int64, error) {
+	conn, err := x.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := conn.Query(ctx, x.sql("SELECT n FROM (SELECT DISTINCT n FROM {vor}.ledger FINAL WHERE tenant = ? AND kind = 'timestamp' AND n < ?"+
+		" ORDER BY n DESC LIMIT 1 UNION ALL SELECT DISTINCT n FROM {vor}.ledger FINAL WHERE tenant = ? AND kind = 'timestamp' AND n > ?"+
+		" ORDER BY n LIMIT ?) ORDER BY n"), x.Tenant, uint64(first), x.Tenant, uint64(last), uint64(most))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []int64
+	for rows.Next() {
+		var n uint64
+		if err := rows.Scan(&n); err != nil {
+			return nil, err
+		}
+		out = append(out, int64(n))
+	}
+	return out, rows.Err()
+}
+
 // Counts says how much a sender has sent, as far as the index knows.
 func (x *Index) Counts(ctx context.Context, device string) (domain.Counts, error) {
 	conn, err := x.Conn(ctx)

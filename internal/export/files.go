@@ -55,6 +55,9 @@ func RunFile(w io.Writer, run verify.Run, keys []record.PublicKey, lines [][]byt
 type About struct {
 	Origin, Tenant, Device, Stream string
 	Made                           time.Time
+	// Around are the numbers of the blocks that join the time stamps around the run to its receipts. Each is shown, if only
+	// with its header, and so are the time stamps in them.
+	Around map[int64]bool
 }
 
 // Concerns tells whether an entry is about a sender or about one of its streams: the run, or the installation log.
@@ -66,10 +69,10 @@ func Concerns(e ledger.Entry, device, stream string) bool {
 
 // Evidence writes the evidence file of a run: what the ledger says of it, in the blocks as they were signed. blocks are
 // in order. Of them it writes each that holds an entry about the sender or the stream, the block that began the epoch
-// of the first of these, and each that begins an epoch after it. An epoch entry holds the keys that sign the blocks, so
-// a reader that is given only the ids of the keys can check every header. Every hash of a block's entries is written,
-// and of the entries themselves the lines that concern the run or begin the epoch. The last line is the newest signed
-// header.
+// of the first of these, each that begins an epoch after it, and those around the run. An epoch entry holds the keys that
+// sign the blocks, so a reader that is given only the ids of the keys can check every header. Every hash of a block's
+// entries is written, and of the entries themselves the lines that concern the run or begin the epoch, and the time stamps
+// around the run. The last line is the newest signed header.
 func Evidence(w io.Writer, about About, blocks []*ledger.Block, head *ledger.Block) error {
 	out := json.NewEncoder(w)
 	out.SetEscapeHTML(false)
@@ -81,16 +84,16 @@ func Evidence(w io.Writer, about About, blocks []*ledger.Block, head *ledger.Blo
 	var before map[string]any
 	began := false
 	for _, b := range blocks {
-		hashes, lines, concerns := make([]string, len(b.Entries)), []string{}, false
+		hashes, lines, concerns := make([]string, len(b.Entries)), []string{}, about.Around[b.N]
 		for i, e := range b.Entries {
 			hashes[i] = e.Hash.String()
 			if Concerns(e, about.Device, about.Stream) {
 				lines, concerns = append(lines, string(e.Line)), true
-			} else if e.Kind == epoch {
+			} else if e.Kind == epoch || (e.Kind == ledger.KindTimestamp && about.Around[b.N]) {
 				lines = append(lines, string(e.Line))
 			}
 		}
-		if len(lines) == 0 {
+		if len(lines) == 0 && !concerns {
 			continue
 		}
 		line := map[string]any{"header": base64.StdEncoding.EncodeToString(b.Signed), "entry_hashes": hashes, "entries": lines}
