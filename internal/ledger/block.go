@@ -58,6 +58,8 @@ const (
 	KindFork = "fork"
 	// KindClock is the entry of what the clock of a copy was worth.
 	KindClock = "clock"
+	// KindTimestamp is the entry of a time stamp token that an authority outside gave over a block.
+	KindTimestamp = "timestamp"
 	// KindSetting is the entry of a change of a setting of the list Settings.
 	KindSetting = "setting"
 )

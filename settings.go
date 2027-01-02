@@ -41,6 +41,13 @@ func Settings() *settings.Set {
 		// The time servers that the clock of ingest is held against, by their full names. None: nothing is known of the clock.
 		{Name: "vor.time.sources", Type: "list", Default: []string{}, MaxItems: 4, WriteRole: "admin"},
 		number("vor.time.max_offset_ms", 1000, 10, 60000),
+		// The authority outside that stamps the blocks (RFC 3161), by its https address. Empty: nothing is stamped. Whom the
+		// ledger asks for its time, and whose certificates it trusts for that, is the owner's.
+		{Name: "vor.time.tsa_url", Type: "text", Default: "", Format: "url", WriteRole: "owner"},
+		// The certificates of that authority: each item is one as PEM, or "sha384:" and the hash of one that comes with the
+		// tokens. A token counts only when its signer is one of them or under one.
+		{Name: "vor.time.tsa_certs", Type: "list", Default: []string{}, MaxItems: 8, WriteRole: "owner"},
+		number("vor.time.stamp_minutes", 60, 5, 1440),
 		number("vor.export.keep_hours", 24, 1, 168),
 		// The bucket of what is written once. Empty is the bucket of the installation. Another bucket is another ledger, so
 		// this is the owner's.

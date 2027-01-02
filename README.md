@@ -255,6 +255,33 @@ The state is an entry `clock` of the ledger, with the sources that answered and 
 
 Batches are taken in every state. A ledger that stops loses records, and the entry says what the time was worth. A name of one label is no source: the names stand in the ledger, so only full host names are taken.
 
+### A time stamp from outside
+
+The clock above is Vör's own, and whoever runs Vör could set it. A time stamp token of an authority outside (RFC 3161) says that a block existed at a time that the operator did not choose. It is off until the owner sets it:
+
+| Setting | What it is |
+|---|---|
+| `vor.time.tsa_url` | The `https` address of the authority. Empty: off |
+| `vor.time.tsa_certs` | The certificates of the authority, at most 8 items. An item is a certificate as PEM, or `sha384:` and the SHA-384 hash of a certificate that the authority sends with its tokens (`openssl x509 -outform der \| openssl dgst -sha384`). A setting holds 2,000 characters, so a certificate with a long key goes in as its hash. A token counts only when its signer is one of them or stands under one |
+| `vor.time.stamp_minutes` | The time between two stamps, 5 to 1,440, 60 at the start |
+
+`ingest` then asks for a token over the hash of the newest block: the 48 bytes that the next block holds as `prev`, with the algorithm SHA-384. Only these bytes and a random number leave the installation. A request takes at most 10 seconds and an answer is at most 64 KiB, and no redirect is followed.
+
+Before anything is written, the token is checked: it is over the hash that was sent and answers this request; its signer is under the given certificates and was good at the time of the token; the signing certificate is for time stamping, for nothing else, and says that this must be understood; the signature holds; and the time is within 5 minutes of Vör's clock. A token that fails a check is not entered. One that holds becomes an entry:
+
+```json
+{"kind":"timestamp","epoch":1,"n":4211,"hash":"sha384:...","form":"rfc3161","token":"<base64 of the DER>","tsa":"sha384:<of the signing certificate>"}
+```
+
+Anybody can check it without Vör: `hash` is the `prev` of block `n`+1, and the token is an ordinary one that OpenSSL reads (`openssl ts -verify`). No batch waits for the authority.
+
+| Alert | What it says |
+|---|---|
+| `vor.timestamp.failed` | Three tries in a row gave no token that holds. `reason` says why, as a word. A token that holds ends it |
+| `vor.timestamp.cert_ends` | The certificate that signs the tokens ends within 180 days |
+
+Vör does not ask whether the authority has revoked its certificate. Each copy of `ingest` reads the stamps of the others in the ledger, so there is one an hour and not one for each copy; two copies that look in the same moment can both write one.
+
 ## The receipt keys
 
 Vör signs with two keys, ML-DSA-87 and ECDSA P-384. `migrate` makes them. The private parts are kept in the database, sealed by the key service under `odin-vor-receipt`, and `ingest` opens them into its memory. Each names its ledger, its epoch and its algorithm, and opens for nothing else. They are never in a file, a variable of the environment or a log. If the key service loses its key, they cannot be opened again.

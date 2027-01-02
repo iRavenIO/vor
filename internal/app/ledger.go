@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net/http"
 	"regexp"
 	"strings"
@@ -23,6 +24,7 @@ import (
 	"github.com/iRavenIO/vor/internal/note"
 	"github.com/iRavenIO/vor/internal/persons"
 	"github.com/iRavenIO/vor/internal/segment"
+	"github.com/iRavenIO/vor/internal/stamp"
 	"github.com/iRavenIO/vor/internal/store"
 )
 
@@ -475,6 +477,19 @@ func (o *areas) stayOpen(ctx context.Context, again func() <-chan time.Time) {
 	}
 }
 
+// stamping gives what asks the authority outside for a time stamp over the newest block, as the settings say.
+func (p *program) stamping(l ingestion.Appender, blocks ingestion.Blocks) *ingestion.StampWatch {
+	return &ingestion.StampWatch{Chain: l, Blocks: blocks, Alerts: Alerts{Queue: p.queue}, Clock: clock.System{},
+		Address: func() string { return p.settings.Text("vor.time.tsa_url") },
+		Certs:   func() []string { return p.settings.List("vor.time.tsa_certs") },
+		Every: func() time.Duration {
+			return time.Duration(p.settings.Int("vor.time.stamp_minutes")) * time.Minute
+		},
+		Ask: func(ctx context.Context, address string, hash []byte) ([]byte, *big.Int, error) {
+			return stamp.Ask(ctx, nil, address, hash)
+		}}
+}
+
 // storesOpen tells whether both areas have passed with the settings of now.
 func (p *program) storesOpen() bool {
 	o := p.objects.Load()
@@ -540,6 +555,16 @@ func (p *program) keepLedger(ctx context.Context) error {
 			Now: time.Now,
 		}}).Run(ctx, sources)
 	})
+	stamps := make(chan struct{}, 1)
+	for _, name := range []string{"vor.time.tsa_url", "vor.time.tsa_certs", "vor.time.stamp_minutes"} {
+		p.settings.OnChange(name, func() {
+			select {
+			case stamps <- struct{}{}:
+			default:
+			}
+		})
+	}
+	sweeps.Go(func() { p.stamping(l, ledger.Reader{Objects: o.of(sealed), Keys: p.epochKeys}).Run(ctx, stamps) })
 	sweeps.Go(func() {
 		entering{entered: settings, follow: l.Follow, current: p.settings.Int, append: l.Append, people: who}.run(ctx, kick)
 	})
