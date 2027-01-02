@@ -54,6 +54,8 @@ type People interface {
 // Follower reads the newest blocks. *ledger.Ledger is one.
 type Follower interface {
 	Follow(ctx context.Context) error
+	// Known takes a signed header that a sender holds, and fails when the store lacks its block.
+	Known(ctx context.Context, signed []byte) error
 }
 
 // Labels keeps what the owners call their senders. *store.Senders is one.

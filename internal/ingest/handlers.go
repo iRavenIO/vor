@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"mime"
@@ -145,7 +146,8 @@ func takeBatch(s *Service, w http.ResponseWriter, r *http.Request) error {
 
 func showHeads(s *Service, w http.ResponseWriter, r *http.Request) error {
 	var in struct {
-		Streams []string `json:"streams"`
+		Streams []string        `json:"streams"`
+		Known   json.RawMessage `json:"known"`
 	}
 	if err := httpx.Decode(r, &in, 0); err != nil {
 		return err
@@ -154,7 +156,7 @@ func showHeads(s *Service, w http.ResponseWriter, r *http.Request) error {
 		slices.ContainsFunc(in.Streams, func(id string) bool { return id != record.StreamInstall && !record.IsRunID(id) }) {
 		return httpx.Invalid("streams")
 	}
-	found, n, hash, err := s.Heads(r.Context(), by(r), r.PathValue("device_id"), in.Streams)
+	found, n, hash, err := s.Heads(r.Context(), by(r), r.PathValue("device_id"), in.Streams, knownOf(in.Known))
 	if err != nil {
 		return err
 	}

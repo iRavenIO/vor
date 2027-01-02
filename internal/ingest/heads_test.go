@@ -43,7 +43,7 @@ func (c *copyOf) segment(t *testing.T, stream string, first, last int64) error {
 
 func (c *copyOf) stands(t *testing.T, by caller, stream string, seq int64) {
 	t.Helper()
-	found, _, _, err := c.Heads(t.Context(), by, device(1), []string{stream})
+	found, _, _, err := c.Heads(t.Context(), by, device(1), []string{stream}, nil)
 	require.NoError(t, err)
 	require.Equal(t, seq, found[0].Seq)
 	if seq > 0 {
@@ -80,7 +80,7 @@ func TestHeads_EachStretchOnce(t *testing.T) {
 		c.stands(t, anna, runA, 9)
 		c.stands(t, anna, runB, 1)
 	}
-	_, _, _, err := one.Heads(t.Context(), ben, device(1), []string{runA})
+	_, _, _, err := one.Heads(t.Context(), ben, device(1), []string{runA}, nil)
 	refused(t, err, "sender_not_found")
 }
 
@@ -285,7 +285,7 @@ func TestHeads_ABlockWhileTheyAreRead(t *testing.T) {
 	require.NoError(t, c.segment(t, runA, 1, 3))
 	n, _, _ := c.Registry.heads.newest()
 	c.Hints.Cache = &during{Client: c.Hints.Cache, do: func() { require.NoError(t, c.segment(t, runA, 4, 6)) }}
-	found, told, _, err := c.Heads(t.Context(), anna, device(1), []string{runA, runB})
+	found, told, _, err := c.Heads(t.Context(), anna, device(1), []string{runA, runB}, nil)
 	require.NoError(t, err)
 	require.EqualValues(t, 3, found[0].Seq)
 	require.Equal(t, n, told)
@@ -321,7 +321,7 @@ func TestHeads_TheHintPointsToADamagedBlock(t *testing.T) {
 	defer cancel()
 	done := make(chan error)
 	go func() {
-		_, _, _, err := c.Heads(ctx, anna, device(1), []string{runA})
+		_, _, _, err := c.Heads(ctx, anna, device(1), []string{runA}, nil)
 		done <- err
 	}()
 	require.Eventually(t, func() bool { return w.told.isOn(UnreadableAlert) }, headFor, time.Millisecond)

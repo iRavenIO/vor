@@ -65,7 +65,15 @@ make itest
 
 The hash of a block is the value `prev` in the next one: SHA-384 over one zero byte and the header without its signatures. A header with a member that this version does not know is refused. No entry holds a text that a person typed: Vör writes only words of closed lists, numbers, hashes, ids that a machine made, and keys and signatures in base64. An entry that it does not know is hashed and counted like any other, and the log says how many there are.
 
-When an object stands in the ledger that is not the block it should be, or the newest blocks are gone, Vör writes nothing more until it is put right. The first case raises the alert `vor.ledger.damaged`. A block that this copy has not read before and that says it was made by a newer version also stops the writing, with the log line `ledger.newer_version` and without the alert.
+When an object stands in the ledger that is not the block it should be, or the newest blocks are gone, Vör writes nothing more until it is put right. The first case raises the alert `vor.ledger.damaged`, the second `vor.ledger.behind`. A block that this copy has not read before and that says it was made by a newer version also stops the writing, with the log line `ledger.newer_version` and without the alert.
+
+An older copy of the object store that somebody puts back is a whole ledger, and nothing in it says that the newest part is gone. So three places outside the store know the newest block:
+
+- The database: the table `vor_mark`, written at most once a minute.
+- The cache: the newest signed header, written with each block.
+- The senders. A sender may send the newest signed header that it holds, as it stands in a receipt, in base64 as `known`: in the first line of a batch or in the request for its heads.
+
+A header counts only when the receipt keys of its epoch signed it. Any other is ignored, with the log line `ledger.known_ignored`. When the store lacks a block that one of the three names, or holds another one at its number, every batch gets `503 ledger_behind` and no copy writes. The table `vor_later_head` keeps what was found missing, so every copy stops, not only the one that a sender spoke to. Vör opens by itself once the missing blocks are in the store again. It cannot yet go on without them: that is the second part of iRavenIO/vor#14.
 
 ## The object store
 

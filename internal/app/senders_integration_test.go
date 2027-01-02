@@ -146,7 +146,8 @@ func (s *sending) copy(t *testing.T) *sendingCopy {
 		Chain: s.reader, Alerts: s.alerts, Clock: clock.System{}})
 	notes := &ingestion.NoteKeeper{Rows: &store.Notes{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}}, Chain: s.reader, Files: objects,
 		Clock: clock.System{}, Ready: rules.Ready, KeepDays: func() int64 { return 3650 }, CopyDays: func() int64 { return 35 }}
-	l := ledger.New(ledger.Options{Newer: []string{"retention", "hold", "release"}, Reader: s.reader, Marks: &store.Marks{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}},
+	l := ledger.New(ledger.Options{Newest: &newestHead{cache: s.stack.Cache(), tenant: s.stack.Tenant},
+		Later: &store.Marks{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}}, Newer: []string{"retention", "hold", "release"}, Reader: s.reader, Marks: &store.Marks{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}},
 		Alerts: s.alerts, Queue: q, Clock: clock.System{}, Epoch: keys.epoch, Signers: keys.signers, Tenant: s.stack.Tenant,
 		Origin: s.issuer.Base, Gather: func() time.Duration { return 10 * time.Millisecond }, Judge: judgeAll(reg.Judge, set.Judge, rules.Judge, notes.Judge), Seen: seeAll(reg, set, rules, deletions, notes), Senders: reg.Senders})
 	who := persons.New(persons.Options{Objects: objects, Sealer: p.sealer, Rows: &store.Persons{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}},

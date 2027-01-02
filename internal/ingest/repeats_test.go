@@ -400,7 +400,7 @@ func TestFork_AnotherHistoryUnderASeal(t *testing.T) {
 		}
 	}
 	require.Len(t, s.entries(t, ledger.KindFork, s.run), 1)
-	heads, _, _, err := s.c.Heads(ctx, anna, s.is.DeviceID, []string{s.run})
+	heads, _, _, err := s.c.Heads(ctx, anna, s.is.DeviceID, []string{s.run}, nil)
 	require.NoError(t, err)
 	require.Equal(t, []Head{{Stream: s.run, Forked: true}}, heads)
 
@@ -409,7 +409,7 @@ func TestFork_AnotherHistoryUnderASeal(t *testing.T) {
 	took, err := s.c.Take(ctx, anna, batchOf(t, next, run, 1, 5))
 	require.NoError(t, err)
 	require.Equal(t, 5, took.Accepted)
-	heads, _, _, err = s.c.Heads(ctx, anna, s.is.DeviceID, []string{s.run, run})
+	heads, _, _, err = s.c.Heads(ctx, anna, s.is.DeviceID, []string{s.run, run}, nil)
 	require.NoError(t, err)
 	require.Equal(t, []Head{{Stream: s.run, Forked: true}, {Stream: run, Seq: 5, Hash: took.Hash, Block: took.Block}}, heads)
 	second, _ := s.log(t, run)

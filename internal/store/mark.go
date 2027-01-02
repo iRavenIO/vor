@@ -35,3 +35,29 @@ func (s *Marks) SetMark(ctx context.Context, m domain.Mark) error {
 		Args: []any{s.Tenant, m.Epoch, m.N, m.Hash, now, now}})
 	return err
 }
+
+// Later gives the blocks that Vör signed and that the object store was found to lack.
+func (s *Marks) Later(ctx context.Context) ([]domain.Mark, error) {
+	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT epoch, n, hash FROM vor_later_head WHERE tenant_id = ? ORDER BY epoch, n, hash",
+		Args: []any{s.Tenant}})
+	if err != nil {
+		return nil, err
+	}
+	var out []domain.Mark
+	for rows.Next() {
+		var m domain.Mark
+		if err := rows.Scan(&m.Epoch, &m.N, &m.Hash); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, nil
+}
+
+// AddLater notes one of them. One that is there stays.
+func (s *Marks) AddLater(ctx context.Context, m domain.Mark) error {
+	now := s.Clock.Now().UnixMilli()
+	_, err := s.DB.Exec(ctx, rq.Stmt{SQL: "INSERT INTO vor_later_head (tenant_id, epoch, n, hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)" +
+		" ON CONFLICT DO NOTHING", Args: []any{s.Tenant, m.Epoch, m.N, m.Hash, now, now}})
+	return err
+}
