@@ -406,14 +406,19 @@ func (b *Block) Follows(before Header, hash record.Hash) error {
 
 // firstEntry begins the ledger with the public keys that sign it.
 func firstEntry(signers []record.Signer) (Entry, error) {
+	return NewEntry(record.ObjectValue(record.Field("kind", record.TextValue(kindEpoch)), record.Field("reason", record.TextValue("first")),
+		record.Field("keys", publicKeysOf(signers)), record.Field("previous", record.ArrayValue()), record.Field("from", record.WholeValue(1))))
+}
+
+// publicKeysOf gives the public keys of a pair in full.
+func publicKeysOf(signers []record.Signer) record.Value {
 	var keys []record.Value
 	for _, s := range signers {
 		k := s.Public()
 		keys = append(keys, record.ObjectValue(record.Field("alg", record.TextValue(k.Algorithm())),
 			record.Field("key_id", record.TextValue(k.ID())), record.Field("public_key", record.TextValue(base64.StdEncoding.EncodeToString(k.Raw())))))
 	}
-	return NewEntry(record.ObjectValue(record.Field("kind", record.TextValue(kindEpoch)), record.Field("reason", record.TextValue("first")),
-		record.Field("keys", record.ArrayValue(keys...)), record.Field("previous", record.ArrayValue()), record.Field("from", record.WholeValue(1))))
+	return record.ArrayValue(keys...)
 }
 
 func idleEntry() (Entry, error) {

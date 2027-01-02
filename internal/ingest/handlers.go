@@ -51,6 +51,28 @@ func Register(rt *authz.Router, service func() *Service) {
 	rt.Handle("POST /vor/v1/acts/notes/{id}/remove", with(removeNote), authz.Rule{Permission: "vor.records.delete"}, httpx.Idempotent())
 	rt.Handle("POST /vor/v1/acts/senders/{id}/streams/{stream}/delete", with(deleteStream), authz.Rule{Permission: "vor.records.delete"},
 		httpx.Idempotent())
+	rt.Handle("POST /vor/v1/acts/ledger/restore", with(acceptRestore), authz.Rule{Permission: "vor.ledger.restore"}, httpx.Idempotent())
+}
+
+func acceptRestore(s *Service, w http.ResponseWriter, r *http.Request) error {
+	if r.ContentLength != 0 {
+		if err := httpx.Decode(r, &struct{}{}, 0); err != nil {
+			return err
+		}
+	}
+	is, err := s.Restore(r.Context(), by(r))
+	if err != nil {
+		return err
+	}
+	behind, skipped := []map[string]any{}, []map[string]any{}
+	for _, m := range is.Behind {
+		behind = append(behind, map[string]any{"epoch": m.Epoch, "n": m.N, "hash": m.Hash})
+	}
+	for _, o := range is.Skipped() {
+		skipped = append(skipped, map[string]any{"n": o.N, "digest": o.Digest})
+	}
+	return httpx.JSON(w, http.StatusOK, map[string]any{"epoch": is.Epoch, "block": is.N, "hash": is.Hash.String(),
+		"header": base64.StdEncoding.EncodeToString(is.Signed), "behind": behind, "skipped": skipped})
 }
 
 func answer(w http.ResponseWriter, status int, is domain.Sender) error {

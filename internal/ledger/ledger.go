@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/iRavenIO/aviary/go/record"
@@ -108,7 +110,13 @@ type Ledger struct {
 	checked  domain.Mark
 	markedAt time.Time
 	over     *call
-	// found are the later heads that the store holds again.
+	ignored  atomic.Int64
+	// again is closed once a restore was accepted.
+	again chan struct{}
+	once  sync.Once
+	// missed is the head that this copy noted last as one that the store lacks.
+	missed domain.Mark
+	// found are the later heads that the store holds again, or that a restore gave up.
 	found map[domain.Mark]bool
 	// stuck is where the last reading found an object that is no block, and no block that passes it.
 	stuck          stuck
@@ -144,7 +152,7 @@ func New(o Options) *Ledger {
 	if o.Later == nil {
 		o.Later = nowhere{}
 	}
-	return &Ledger{o: o, calls: make(chan *call), asks: make(chan *call), done: make(chan struct{}), found: map[domain.Mark]bool{}}
+	return &Ledger{again: make(chan struct{}), o: o, calls: make(chan *call), asks: make(chan *call), done: make(chan struct{}), found: map[domain.Mark]bool{}}
 }
 
 // Append puts the entries of one call into one block and answers when that block was read back. After any error but
@@ -196,13 +204,32 @@ func (l *Ledger) wait(ctx context.Context, to chan<- *call, c *call) (*Receipt, 
 	}
 }
 
-// Run writes what callers append until ctx ends. It is called once.
+// Restarted is true once a restore was accepted, here or by another copy. What this copy knows then belongs to blocks that
+// are given up: Run ends, and the caller makes everything anew.
+func (l *Ledger) Restarted() bool {
+	select {
+	case <-l.again:
+		return true
+	default:
+		return false
+	}
+}
+
+func (l *Ledger) restart() { l.once.Do(func() { close(l.again) }) }
+
+// Run writes what callers append until ctx ends or a restore was accepted. It is called once.
 func (l *Ledger) Run(ctx context.Context) {
 	defer close(l.done)
 	look := time.NewTicker(lookEvery)
 	defer look.Stop()
 	l.Look(ctx)
 	for {
+		if l.Restarted() {
+			if l.over != nil {
+				l.over.answer <- answer{err: ErrStopped}
+			}
+			return
+		}
 		if l.over != nil {
 			l.write(ctx, l.gather(ctx))
 			continue
@@ -210,6 +237,7 @@ func (l *Ledger) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-l.again:
 		case <-look.C:
 			l.Look(ctx)
 		case c := <-l.asks:
@@ -378,6 +406,39 @@ func (l *Ledger) follow(ctx context.Context) error {
 }
 
 func (l *Ledger) read(ctx context.Context) error {
+	err := l.reads(ctx)
+	if l.head.N == 0 || !errors.Is(err, ErrBehind) {
+		return err
+	}
+	// What this copy read last may be gone. Then a restore gave it up, or it is a later block that the store lacks and that
+	// perhaps nobody else knows.
+	head := l.top()
+	there, asked := l.holds(ctx, head)
+	if asked != nil || there {
+		return err
+	}
+	given, asked := l.o.givenUp(ctx, head)
+	if asked != nil {
+		return err
+	}
+	if given {
+		l.restart()
+		return errGivenUp
+	}
+	if l.missed != head {
+		if l.o.Later.AddLater(ctx, head) == nil {
+			l.missed = head
+		}
+	}
+	return err
+}
+
+// top gives the head as a mark.
+func (l *Ledger) top() domain.Mark {
+	return domain.Mark{Epoch: l.head.Epoch, N: l.head.N, Hash: l.hash.String()}
+}
+
+func (l *Ledger) reads(ctx context.Context) error {
 	// What is known outside is read before the store: a block that it names was in the store by then.
 	newest, known, err := l.newest(ctx)
 	if err != nil {
@@ -405,6 +466,20 @@ func (l *Ledger) blocks(ctx context.Context) error {
 			return err
 		}
 	}
+	if l.head.N == 0 && marked {
+		// A mark that a restore gave up says nothing of where to begin.
+		there, err := l.holds(ctx, mark)
+		if err != nil {
+			return err
+		}
+		if !there {
+			given, err := l.o.givenUp(ctx, mark)
+			if err != nil {
+				return err
+			}
+			marked = !given
+		}
+	}
 	// next is the block to take up: the one after the head, or the one of the mark where a copy begins.
 	next := l.head.N + 1
 	begin := l.head.N == 0 && marked
@@ -421,9 +496,20 @@ func (l *Ledger) blocks(ctx context.Context) error {
 		return err
 	}
 	if l.head.N < mark.N {
-		return fmt.Errorf("%w: block %d was marked, and the newest one is %d", ErrBehind, mark.N, l.head.N)
+		err = fmt.Errorf("%w: block %d was marked, and the newest one is %d", ErrBehind, mark.N, l.head.N)
+	} else {
+		err = l.compare(ctx, mark)
 	}
-	return l.compare(ctx, mark)
+	if !errors.Is(err, ErrBehind) {
+		return err
+	}
+	given, asked := l.o.givenUp(ctx, mark)
+	if asked != nil || !given {
+		return err
+	}
+	// The mark of before a restore. The next one replaces it.
+	l.checked, l.markedAt = domain.Mark{}, time.Time{}
+	return nil
 }
 
 // stuck is an object that is no block, and the newest object at that time. While neither changes nothing between them is
@@ -535,7 +621,7 @@ func (l *Ledger) take(ctx context.Context, b *Block) error {
 // mark notes the head, at most once a minute.
 func (l *Ledger) mark(ctx context.Context) {
 	now := l.o.Clock.Now()
-	m := domain.Mark{Epoch: l.head.Epoch, N: l.head.N, Hash: l.hash.String()}
+	m := l.top()
 	if m == l.checked || (!l.markedAt.IsZero() && now.Sub(l.markedAt).Abs() < markEvery) {
 		return
 	}
@@ -549,12 +635,19 @@ func (l *Ledger) mark(ctx context.Context) {
 
 // put writes the next block and reads it back. It gives false when another copy wrote that number first.
 func (l *Ledger) put(ctx context.Context, entries []Entry) (*Block, bool, error) {
-	n := l.head.N + 1
+	epoch := l.o.Epoch
+	if l.head.N > 0 {
+		epoch = l.head.Epoch
+	}
+	return l.putAt(ctx, l.head.N+1, epoch, entries)
+}
+
+func (l *Ledger) putAt(ctx context.Context, n, epoch int64, entries []Entry) (*Block, bool, error) {
 	senders, err := l.o.Senders(entries)
 	if err != nil {
 		return nil, false, err
 	}
-	h := Header{At: l.o.Clock.Now().UnixMicro(), Epoch: l.o.Epoch, N: n, Origin: l.o.Origin, Prev: l.hash,
+	h := Header{At: l.o.Clock.Now().UnixMicro(), Epoch: epoch, N: n, Origin: l.o.Origin, Prev: l.hash,
 		Senders: senders, Tenant: l.o.Tenant}
 	if l.head.N > 0 {
 		switch {

@@ -232,6 +232,50 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/Sender" }
         "default": { $ref: "#/components/responses/Error" }
+  /vor/v1/acts/ledger/restore:
+    post:
+      operationId: restoreLedger
+      summary: Accepts that the newest part of the ledger is lost (vor.ledger.restore, which only the owner has).
+      description: |
+        Takes Idempotency-Key and no body. It is for an older copy of the object store that was put back, when the missing
+        blocks are nowhere else. It cannot be taken back. The next block begins a new epoch with an entry `epoch` whose
+        reason is `restored`. It names who accepted the loss, every later block that Vör knew of, and every object that it
+        passes. Then each copy of ingest begins again, and carries out again the deletions that were lost. Batches and heads
+        answer 503 meanwhile.
+        Errors: 409 ledger_not_behind when nothing is missing, 409 ledger_damaged when a block is missing below others or
+        too many objects are no blocks, 503 key_service_unavailable, 503 store_unavailable.
+      responses:
+        "200":
+          description: the block that begins the new epoch
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [epoch, block, hash, header, behind, skipped]
+                properties:
+                  epoch: { type: integer }
+                  block: { type: integer, description: "the number of the block" }
+                  hash: { type: string }
+                  header: { type: string, description: "the signed header of the block, in base64" }
+                  behind:
+                    type: array
+                    description: the later blocks that are given up
+                    items:
+                      type: object
+                      required: [epoch, n, hash]
+                      properties:
+                        epoch: { type: integer }
+                        n: { type: integer }
+                        hash: { type: string }
+                  skipped:
+                    type: array
+                    description: the objects that are no blocks. A real block may have stood at each of these numbers
+                    items:
+                      type: object
+                      required: [n, digest]
+                      properties:
+                        n: { type: integer }
+                        digest: { type: string, description: "SHA-384 of the object" }
   /vor/v1/acts/notes/{id}/remove:
     post:
       operationId: removeNote

@@ -73,6 +73,7 @@ func (l *Ledger) holds(ctx context.Context, m domain.Mark) (bool, error) {
 func (l *Ledger) Known(ctx context.Context, signed []byte) error {
 	m, err := l.shown(ctx, signed)
 	if errors.Is(err, errNotOurs) {
+		l.ignored.Add(1)
 		logx.Event(ctx, "ledger.known_ignored")
 		return nil
 	}
@@ -82,9 +83,21 @@ func (l *Ledger) Known(ctx context.Context, signed []byte) error {
 	return l.hold(ctx, m)
 }
 
+// settled is true for a block that the store holds, and for one that a restore gave up.
+func (l *Ledger) settled(ctx context.Context, m domain.Mark) (bool, error) {
+	there, err := l.holds(ctx, m)
+	if err != nil || there {
+		return there, err
+	}
+	return l.o.givenUp(ctx, m)
+}
+
+// Ignored is how many signed headers this copy was shown that proved nothing, since its start.
+func (l *Ledger) Ignored() int64 { return l.ignored.Load() }
+
 // hold compares a block that Vör signed with the store, and notes one that the store lacks.
 func (l *Ledger) hold(ctx context.Context, m domain.Mark) error {
-	there, err := l.holds(ctx, m)
+	there, err := l.settled(ctx, m)
 	if err != nil || there {
 		return err
 	}
@@ -142,7 +155,7 @@ func (l *Ledger) outside(ctx context.Context, newest domain.Mark, known bool) er
 		if l.found[m] {
 			continue
 		}
-		there, err := l.holds(ctx, m)
+		there, err := l.settled(ctx, m)
 		if err != nil {
 			return err
 		}

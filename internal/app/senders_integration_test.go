@@ -160,6 +160,10 @@ func (s *sending) copy(t *testing.T) *sendingCopy {
 	deletions.Range = service.Range
 	service.Chain, service.Alerts, service.MaxBatch = l, s.alerts, func() int64 { return 8 << 20 }
 	service.MaxWaiting, service.MaxWaitingSender = func() int64 { return 256 << 20 }, func() int64 { return 1024 << 20 }
+	service.Accepter, service.Introduced = l, who
+	service.Again = &ingestion.Again{Rows: p.restores(), End: service.EndAgain}
+	// Nearly every test has none, and then it is ready at once.
+	_, _ = service.Again.Keep(t.Context())
 	rt := authz.NewRouter(authz.Deps{Limits: httpx.Limits{Product: product, Cache: s.stack.Cache(), Clock: clock.System{}, Proxies: 1},
 		BaseURL: s.issuer.Base, InstallState: func(context.Context) (string, error) { return "installed", nil }, Verifier: s.issuer.Verifier()})
 	ingestion.Register(rt, func() *ingestion.Service { return service })
@@ -168,6 +172,7 @@ func (s *sending) copy(t *testing.T) *sendingCopy {
 	var running sync.WaitGroup
 	running.Go(func() { l.Run(ctx) })
 	running.Go(func() { reg.ReadBack(ctx) })
+	running.Go(func() { service.Again.Run(ctx) })
 	stop := sync.OnceFunc(func() { server.Close(); cancel(); running.Wait() })
 	t.Cleanup(stop)
 	return &sendingCopy{sending: s, registry: reg, ledger: l, service: service, objects: area, deletions: deletions, settings: set, people: who, url: server.URL, stop: stop}

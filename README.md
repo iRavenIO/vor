@@ -73,7 +73,31 @@ An older copy of the object store that somebody puts back is a whole ledger, and
 - The cache: the newest signed header, written with each block.
 - The senders. A sender may send the newest signed header that it holds, as it stands in a receipt, in base64 as `known`: in the first line of a batch or in the request for its heads.
 
-A header counts only when the receipt keys of its epoch signed it. Any other is ignored, with the log line `ledger.known_ignored`. When the store lacks a block that one of the three names, or holds another one at its number, every batch gets `503 ledger_behind` and no copy writes. The table `vor_later_head` keeps what was found missing, so every copy stops, not only the one that a sender spoke to. Vör opens by itself once the missing blocks are in the store again. It cannot yet go on without them: that is the second part of iRavenIO/vor#14.
+A header counts only when the receipt keys of its epoch signed it. Any other is ignored, with the log line `ledger.known_ignored`, and the gauge `vor_ledger_known_ignored_total` counts it. When the store lacks a block that one of the three names, or holds another one at its number, every batch gets `503 ledger_behind` and no copy writes. The table `vor_later_head` keeps what was found missing, so every copy stops, not only the one that a sender spoke to. Vör opens by itself once the missing blocks are in the store again.
+
+### When the newest part is lost for good
+
+The owner accepts the loss with `POST /vor/v1/acts/ledger/restore`. It needs `vor.ledger.restore`, which only the owner has, and it cannot be taken back. First look for the missing blocks in every copy of the store: what this act gives up does not count any more, even when it is found later.
+
+Then, in this order:
+
+1. The next block begins a new epoch with an entry `epoch`. Its reason is `restored`, and it says who accepted the loss (`by`), every later block that Vör knew of (`behind`), and every object at the next numbers that is no block (`skipped`, with its SHA-384). Nothing is removed from the ledger. Numbers are used again, so a block is named by its epoch and its number together.
+2. Each copy of `ingest` begins again by itself. The tables that copy the ledger are emptied and made again. The index too, and until then a stream is looked up in the ledger, which takes longer.
+3. The deletions are carried out again. A tombstone that is still there destroys the data keys that came back. One that was lost is written anew, with the same cause and the hash of the same reason, on the word of the owner who accepted the restore. Until each was tried once, batches and heads get `503`. A stream with such a deletion stays closed for readers.
+4. The senders ask for their heads and send again what the ledger no longer holds.
+
+Look at these limits before you accept:
+
+- When the database was put back too, a deletion that it does not know is not carried out again. The owner has to delete that stream once more.
+- When a hold or a class that had ended stands again, it can refuse a deletion. The log line `deletions.again_refused` says so, and Vör tries each minute.
+- What no sender still has is lost.
+
+| Answer | Meaning |
+|---|---|
+| `409 ledger_not_behind` | The store holds every block that Vör knows of. There is nothing to accept |
+| `409 ledger_damaged` | A block is missing below others, or more than 1,000 objects in a row are no blocks. Only the missing objects can put that right |
+
+The event `odin.vor.ledger.restored` tells it, with the epoch and the block.
 
 ## The object store
 
@@ -291,7 +315,7 @@ A copy of the ledger is one file `ledger.tar`: every block up to the newest unde
 - **Then the keys.** Vör destroys the data keys of the stream. The segments stay in the store as bytes that nobody can open. A key in the memory of a copy is forgotten at once there, and within a minute in every other copy.
 - **Then the rest.** With the keys go the export files of the stream, the segments of it that wait for a seal, and what the index took from its records (times, kinds, origins, outcomes). The index keeps the stream with the state `deleted` and its count.
 - **Only a read says that a key is gone.** A removal that was answered can have been lost, so `ingest` lists the keys again. Until none is left the state is `begun`, and `ingest` tries again each minute. Then the state is `removed`, and the event `odin.vor.stream.deleted` goes out, with ids and the numbers of the records only. Its id is that of the deletion, so a copy that tells it a second time (after a lost table) tells the same event.
-- **The copies.** A copy of the store can hold a destroyed key for `vor.backup.keep_days` more days. The answer names that day as `complete_on`, and the state is `complete` after it. Vör cannot reach into a copy: whoever restores one before that day brings the key back, and the tombstone says that it must go again.
+- **The copies.** A copy of the store can hold a destroyed key for `vor.backup.keep_days` more days. The answer names that day as `complete_on`, and the state is `complete` after it. Vör cannot reach into a copy: whoever restores one before that day brings the key back, and Vör destroys it again when the owner accepts the restore.
 - **What remains.** The ledger holds for ever that the stream was there: the id of the device, the id of the stream, the numbers of its records, their hashes and the times of its blocks. The answer lists this as `remains`.
 - **Afterwards.** The stream takes nothing more and gives nothing out: every route for it answers `410 stream_deleted`, and the heads of the sender show it with `deleted`. The other streams of the sender go on. A second deletion answers with the first.
 - The table `vor_deletion` is a copy of the tombstones. A lost row comes back from the ledger with the same id.

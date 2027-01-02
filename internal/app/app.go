@@ -330,6 +330,12 @@ func (p *program) serve(ctx context.Context) error {
 		}
 		return 0
 	})
+	metrics.Gauge("vor_ledger_known_ignored_total", func() float64 {
+		if s := p.senders.Load(); s != nil {
+			return s.Ignored()
+		}
+		return 0
+	})
 	metrics.Gauge("vor_waiting_aged_total", func() float64 {
 		if s := p.senders.Load(); s != nil {
 			return s.Aged()

@@ -572,6 +572,32 @@ func (p *program) keepLedger(ctx context.Context) error {
 	if err := o.checked(ctx, soon); err != nil || ctx.Err() != nil {
 		return err
 	}
+	for {
+		again, err := p.follow(ctx, o, soon)
+		if err != nil || !again || ctx.Err() != nil {
+			return err
+		}
+		logx.Event(ctx, "ledger.begins_again")
+	}
+}
+
+// follow makes all that follows the ledger and runs it until ctx ends or a restore is accepted, here or by another copy. What
+// was read of the ledger before a restore speaks of blocks that are gone, so everything is then made anew: again is true.
+func (p *program) follow(parent context.Context, o *areas, soon func() <-chan time.Time) (again bool, err error) {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	for {
+		err := begun(ctx, p.restores(), ledger.Reader{Objects: o.of(sealed), Keys: p.epochKeys})
+		if err == nil {
+			break
+		}
+		logx.Event(ctx, "ledger.restores_not_read", logx.ErrorKind("store"))
+		select {
+		case <-ctx.Done():
+			return false, nil
+		case <-soon():
+		}
+	}
 	senders := p.newRegistry(o.of(sealed))
 	settings := p.newEntered()
 	p.written = make(chan int64, 16)
@@ -581,7 +607,7 @@ func (p *program) keepLedger(ctx context.Context) error {
 	notes := p.newNotes(o)
 	l, err := p.newLedger(o.of(sealed), senders, settings, rules, deletions, notes)
 	if err != nil {
-		return err
+		return false, err
 	}
 	who := p.newPersons(o, l)
 	var sweeps sync.WaitGroup
@@ -644,9 +670,12 @@ func (p *program) keepLedger(ctx context.Context) error {
 	// The index follows the ledger. Batches go on without it.
 	traced := &trace{p: p}
 	defer traced.close()
-	rows := p.indexRows(traced)
+	rows := newCurrentIndex(p.indexRows(traced), p.restores())
 	service.Index = rows
 	deletions.Range = service.Range
+	service.Accepter, service.Introduced = l, who
+	service.Again = &ingestion.Again{Rows: p.restores(), End: service.EndAgain}
+	sweeps.Go(func() { service.Again.Run(ctx) })
 	notes.Ledger, notes.Ready = l, rules.Ready
 	sweeps.Go(func() { notes.Run(ctx) })
 	sweeps.Go(func() { deletions.Run(ctx) })
@@ -665,6 +694,8 @@ func (p *program) keepLedger(ctx context.Context) error {
 	// Only ingest removes a waiting segment for its age.
 	sweeps.Go(func() { service.RunSweep(ctx) })
 	l.Run(ctx)
+	// The rest ends with it, and what it still says is of no use to anybody.
+	cancel()
 	sweeps.Wait()
-	return nil
+	return l.Restarted(), nil
 }

@@ -592,3 +592,60 @@ func (s *Persons) Erase(ctx context.Context, ref string) error {
 	logx.Event(ctx, "persons.erased")
 	return nil
 }
+
+// Introduce gives the reference of a person and the entry that ties it to who they are, for an act that is written while the
+// ledger is behind its copies. What the tables say of the ledger does not count then, so the entry always comes along: the
+// ledger may have it already, and a second one harms nothing.
+func (s *Persons) Introduce(ctx context.Context, p Person) (ref string, entry record.Value, err error) {
+	if err := p.check(); err != nil {
+		return "", record.Value{}, err
+	}
+	lookup, err := s.lookup(ctx, p)
+	if err != nil {
+		return "", record.Value{}, err
+	}
+	for range tries {
+		if ref, err = s.o.Rows.Tie(ctx, lookup, newRef()); err != nil {
+			return "", record.Value{}, unavailable(err)
+		}
+		_, erased, err := s.o.Rows.Of(ctx, ref)
+		if err != nil {
+			return "", record.Value{}, unavailable(err)
+		}
+		if erased > 0 {
+			// Also when the tombstone is among what is lost: an erased reference is never used again.
+			if err := s.o.Rows.Untie(ctx, ref); err != nil {
+				return "", record.Value{}, unavailable(err)
+			}
+			continue
+		}
+		commit, err := s.opened(ctx, ref, p)
+		if err != nil {
+			return "", record.Value{}, err
+		}
+		return ref, record.ObjectValue(record.Field("kind", record.TextValue(ledger.KindPerson)), record.Field("ref", record.TextValue(ref)),
+			record.Field("commit", record.TextValue(commit))), nil
+	}
+	return "", record.Value{}, unavailable(errEnds)
+}
+
+// opened gives the commitment of the newest opening that says who the person is, and writes one where there is none.
+func (s *Persons) opened(ctx context.Context, ref string, p Person) (string, error) {
+	there, err := s.list(ctx, ref)
+	if err != nil {
+		return "", err
+	}
+	number := 1
+	for _, o := range slices.Backward(there) {
+		number = max(number, o.number+1)
+		got, commit, err := s.open(ctx, o)
+		if errors.Is(err, ErrUnavailable) {
+			return "", err
+		}
+		if err == nil && same(got, p) {
+			return commit, nil
+		}
+	}
+	_, commit, err := s.write(ctx, ref, number, p)
+	return commit, err
+}
