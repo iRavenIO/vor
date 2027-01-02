@@ -52,7 +52,7 @@ type Notes struct {
 // Note is what an entry says of a note.
 type Note struct{ ID, Said string }
 
-func key(id string) string { return "note/" + id + ".note" }
+func key(id string) string { return Folder + id + ".note" }
 
 // place is what a note is sealed for: its purpose and its full path, which names the ledger.
 func (n *Notes) place(id string) string { return "vor_note/" + n.Tenant + "/vor/" + key(id) }
@@ -68,21 +68,33 @@ func Check(text string) error {
 	return nil
 }
 
-// Put writes a note of the author with this reference. It must stand before the entry that names it. The hash is that of an
-// entry, over the canonical JSON {"salt","text"}. The errors hold neither the text nor the salt.
+func secret(salt, text string) []record.Member {
+	return []record.Member{record.Field("salt", record.TextValue(salt)), record.Field("text", record.TextValue(text))}
+}
+
+// saidOf gives the hash that an entry holds of a note: that of an entry, over the canonical JSON {"salt","text"}.
+func saidOf(salt, text string) (string, error) {
+	hashed, err := record.ObjectValue(secret(salt, text)...).Canonical()
+	if err != nil {
+		return "", ErrText
+	}
+	return record.HashOf(hashed).String(), nil
+}
+
+// Put writes a note of the author with this reference. It must stand before the entry that names it. The
+// errors hold neither the text nor the salt.
 func (n *Notes) Put(ctx context.Context, author, text string) (Note, error) {
 	if err := Check(text); err != nil {
 		return Note{}, err
 	}
 	salt := make([]byte, saltSize)
 	_, _ = rand.Read(salt) // never fails
-	secret := []record.Member{record.Field("salt", record.TextValue(base64.StdEncoding.EncodeToString(salt))), record.Field("text", record.TextValue(text))}
-	hashed, err := record.ObjectValue(secret...).Canonical()
+	said, err := saidOf(base64.StdEncoding.EncodeToString(salt), text)
 	if err != nil {
-		return Note{}, ErrText
+		return Note{}, err
 	}
-	is := Note{ID: ids.New("vnt"), Said: record.HashOf(hashed).String()}
-	plain, err := record.ObjectValue(append(secret, record.Field("at", record.WholeValue(n.Clock.Now().UnixMicro())),
+	is := Note{ID: ids.New("vnt"), Said: said}
+	plain, err := record.ObjectValue(append(secret(base64.StdEncoding.EncodeToString(salt), text), record.Field("at", record.WholeValue(n.Clock.Now().UnixMicro())),
 		record.Field("author", record.TextValue(author)), record.Field("id", record.TextValue(is.ID)))...).Canonical()
 	if err != nil {
 		return Note{}, ErrText

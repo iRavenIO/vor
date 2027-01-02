@@ -13,10 +13,12 @@ import (
 	"github.com/iRavenIO/odin/pkg/logx"
 	"github.com/iRavenIO/vor/internal/domain"
 	"github.com/iRavenIO/vor/internal/ledger"
+	"github.com/iRavenIO/vor/internal/note"
 	"github.com/iRavenIO/vor/internal/segment"
 )
 
 func init() {
+	errs.Register("note_differs", 409, "The note is not the one that its entry in the ledger names. Nothing of it is given out.")
 	errs.Register("verify_too_large", 413, "The stream has more records than one check goes over.")
 }
 
@@ -75,6 +77,19 @@ type Service struct {
 	Marks    Marks
 	// Deletions says which streams a tombstone ended. Nothing of such a stream is given out.
 	Deletions Deletions
+	// Notes says which entry names a note, and Texts opens the note.
+	Notes Notes
+	Texts Texts
+}
+
+// Notes are the rows of the notes. *store.Notes is one.
+type Notes interface {
+	One(ctx context.Context, id string) (domain.Note, bool, error)
+}
+
+// Texts opens notes. *note.Reader is one.
+type Texts interface {
+	Read(ctx context.Context, id string) (note.Read, error)
 }
 
 // Deletions are the rows of the tombstones. *store.Deletions is one.

@@ -40,6 +40,7 @@ func init() {
 	errs.Register("sender_retired", 409, "The sender is retired.")
 	errs.Register("stream_not_found", 404, "The sender has no such stream.")
 	errs.Register("stream_deleted", 410, "The stream was deleted. It takes nothing more, and nothing of it is given out.")
+	errs.Register("note_not_found", 404, "There is no such note, or it was removed.")
 	errs.Register("statement_refused", 422, "The key statement was not made for this installation and this challenge, or does not hold.")
 	errs.Register("ledger_behind", 503, "The object store does not hold the ledger that was written. Nothing is written until that is put right.")
 }
@@ -70,6 +71,8 @@ type Service struct {
 	People   People
 	Labels   Labels
 	Notes    *note.Notes
+	// Kept finds the notes again and removes them.
+	Kept *NoteKeeper
 	// Deletions finishes what a tombstone begins.
 	Deletions *Deleter
 	// Rules are what a deletion is judged by.

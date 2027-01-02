@@ -38,6 +38,8 @@ func Settings() *settings.Set {
 		// How long copies are kept decides how long deleted content can come back, so it is the owner's. Each change of it is
 		// an entry of the ledger.
 		owners(number("vor.backup.keep_days", 35, 1, 3650)),
+		// How long the text of a note is kept beside the chain. 0 keeps it. Only the owner removes a note, so this is theirs.
+		owners(number("vor.notes.keep_days", 3650, 0, 36500)),
 		// The time servers that the clock of ingest is held against, by their full names. None: nothing is known of the clock.
 		{Name: "vor.time.sources", Type: "list", Default: []string{}, MaxItems: 4, WriteRole: "admin"},
 		number("vor.time.max_offset_ms", 1000, 10, 60000),

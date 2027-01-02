@@ -73,7 +73,7 @@ func ruleEntry(t *testing.T, before rules, members ...record.Member) (record.Val
 func (c *copyOf) write(t *testing.T, members ...record.Member) {
 	t.Helper()
 	require.NoError(t, c.Ledger.Follow(t.Context()))
-	require.NoError(t, c.Rules.ready(t.Context()))
+	require.NoError(t, c.Rules.Ready(t.Context()))
 	v, _ := ruleEntry(t, c.Rules.now, members...)
 	_, err := c.people.l.Append(t.Context(), v)
 	require.NoError(t, err)
@@ -196,7 +196,7 @@ func TestDelete_AHoldAtTheSameMoment(t *testing.T) {
 		run, _ := w.sent(2)
 		id, second := w.sender().ID, w.copy()
 		require.NoError(t, second.Ledger.Follow(t.Context()))
-		require.NoError(t, second.Rules.ready(t.Context()))
+		require.NoError(t, second.Rules.Ready(t.Context()))
 		hold, _ := ruleEntry(t, second.Rules.now, holdOn("vh_one", w.device, run)...)
 		var deleted, held error
 		var both sync.WaitGroup
@@ -298,7 +298,7 @@ func TestRules_AnOldHold(t *testing.T) {
 		r := NewRules(RulesOptions{Rows: c.rows, Chain: chain, Alerts: alerts, Clock: testkit.Clock(start)})
 		r.Seen(chain[9_999]) // the copy starts at the mark
 		require.Equal(t, "state_unknown", codeOf(r.Judge([][]ledger.Entry{{entryOf(t, hold)}})[0]), name)
-		require.NoError(t, r.ready(t.Context()), name)
+		require.NoError(t, r.Ready(t.Context()), name)
 		require.Equal(t, after.digest(), r.now.digest(), name)
 		require.Equal(t, c.raised, alerts.raised[StateAlert], name)
 		require.Equal(t, []domain.Hold{stands}, c.rows.holds, name)

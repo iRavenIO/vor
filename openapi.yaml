@@ -230,6 +230,34 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/Sender" }
         "default": { $ref: "#/components/responses/Error" }
+  /vor/v1/acts/notes/{id}/remove:
+    post:
+      operationId: removeNote
+      summary: Removes the text of a note for good (vor.records.delete, which only the owner has).
+      description: |
+        Takes Idempotency-Key. The ledger gets an entry `tombstone` that names the note, and then the object with the
+        text is removed. The entry that the note belongs to keeps its hash. state is begun until a read finds no object
+        (it is tried again each minute), then removed, and complete after complete_on, as with a deletion.
+        A second call answers with the first removal. Errors: 404 note_not_found, 409 held with details.hold while a
+        hold over everything stands, 409 version_conflict, 503 state_unknown, 503 store_unavailable.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, pattern: "^vnt_" } }
+      responses:
+        "200":
+          description: the removal as it stands
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, block, at, state]
+                properties:
+                  id: { type: string }
+                  block: { type: integer, description: "the block of the tombstone" }
+                  at: { type: string, format: date-time, description: "the time of that block" }
+                  state: { type: string, enum: [begun, removed, complete] }
+                  removed_at: { type: string, format: date-time, description: "when a read found no object; absent while begun" }
+                  complete_on: { type: string, format: date-time, description: "after this no copy of the store holds the note; absent while begun" }
+        "default": { $ref: "#/components/responses/Error" }
   /vor/v1/acts/senders/{id}/streams/{stream}/delete:
     post:
       operationId: deleteStream
@@ -273,7 +301,7 @@ paths:
     get:
       operationId: listSenders
       summary: Lists the senders, in the order of their ids (vor.senders.read).
-      description: "No route shows the reason of a retirement. Errors: 400 invalid_request with details.field."
+      description: "The reason of a retirement is a note (GET /vor/v1/notes/{id}). Errors: 400 invalid_request with details.field."
       parameters:
         - { name: state, in: query, schema: { type: string, enum: [pending, active, forked, retired] } }
         - { name: owner, in: query, schema: { type: string }, description: "the reference of the person or the key that enrolled the sender, as the ledger names it" }
@@ -533,6 +561,31 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Export" }
+        "default": { $ref: "#/components/responses/Error" }
+  /vor/v1/notes/{id}:
+    get:
+      operationId: getNote
+      summary: The text that a person typed for an act (vor.content.read).
+      description: |
+        An entry of the ledger holds the hash `said` and the id `note`. The text is given only when it fits that hash.
+        Errors: 404 note_not_found (also a note that was removed), 409 note_differs when the text does not fit its entry
+        or its object is missing, 503 key_service_unavailable, 503 store_unavailable.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, pattern: "^vnt_" } }
+      responses:
+        "200":
+          description: the note
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, text, author, at, block]
+                properties:
+                  id: { type: string }
+                  text: { type: string }
+                  author: { type: string, description: "the reference of who typed it, as the ledger names it" }
+                  at: { type: string, format: date-time, description: "when it was written" }
+                  block: { type: integer, description: "the block with the entry that names it" }
         "default": { $ref: "#/components/responses/Error" }
   /vor/v1/ledger/head:
     get:

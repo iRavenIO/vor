@@ -267,7 +267,10 @@ func (h *heads) judge(now state, before map[streamID]head, entries []ledger.Entr
 		id, s := stretchOf(e)
 		is, there := now.device(id.device)
 		if e.Kind == ledger.KindTombstone && id.stream == "" {
-			continue // a tombstone of a person names no stream
+			if endedNote(e) == "" && text("ref") == "" {
+				return nil, errMoved // it ends nothing
+			}
+			continue // a tombstone of a person or of a note names no stream
 		}
 		if e.Kind == ledger.KindTombstone {
 			// A tombstone ends a stream as it stands, or its first records only, whatever became of the sender. That the

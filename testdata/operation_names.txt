@@ -3,11 +3,13 @@ GET /vor/v1/ingest/senders/{device_id} getSender
 GET /vor/v1/keys listKeys
 GET /vor/v1/ledger/blocks listBlocks
 GET /vor/v1/ledger/head getLedgerHead
+GET /vor/v1/notes/{id} getNote
 GET /vor/v1/senders listSenders
 GET /vor/v1/senders/{id} readSender
 GET /vor/v1/senders/{id}/streams/{stream} getStream
 GET /vor/v1/senders/{id}/streams/{stream}/records listRecords
 GET /vor/v1/streams listStreams
+POST /vor/v1/acts/notes/{id}/remove removeNote
 POST /vor/v1/acts/senders/{id}/approve approveSender
 POST /vor/v1/acts/senders/{id}/retire retireSender
 POST /vor/v1/acts/senders/{id}/streams/{stream}/delete deleteStream

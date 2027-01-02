@@ -260,6 +260,8 @@ func (a *acts) name(r *Report, b Block, e Entry) {
 		r.say("block %d of %s: device %s showed another record %d of the stream %s than the one that is held", b.N, when(b.At),
 			e.text("device_id"), e.whole("seq"), e.text("stream"))
 	case e.Kind != kindTombstone:
+	case e.text("stream") == "" && e.text("ref") == "" && e.text("note") != "":
+		r.say("block %d of %s: a tombstone ends the note %s (%s), by %s", b.N, when(b.At), e.text("note"), e.text("cause"), a.actor(e.Value.Get("by")))
 	case e.text("stream") == "":
 		r.say("block %d of %s: a tombstone ends the person %s, by %s", b.N, when(b.At), e.text("ref"), a.actor(e.Value.Get("by")))
 	case e.whole("first") == 1 && e.text("cause") == "retention":

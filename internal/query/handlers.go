@@ -45,6 +45,7 @@ func Register(rt *authz.Router, service func() *Service) {
 	rt.Handle("POST /vor/v1/senders/{id}/streams/{stream}/verify", with(verifyStream), records)
 	rt.Handle("POST /vor/v1/exports", with(askExport), exports)
 	rt.Handle("GET /vor/v1/exports/{id}", with(oneExport), exports)
+	rt.Handle("GET /vor/v1/notes/{id}", with(oneNote), content)
 	rt.Handle("GET /vor/v1/ledger/head", with(ledgerHead), chain)
 	rt.Handle("GET /vor/v1/ledger/blocks", with(listBlocks), chain)
 }

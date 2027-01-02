@@ -331,9 +331,12 @@ type world struct {
 	refs  *sync.Map
 	auto  bool
 	// ended are the rows of the tombstones, and taken the exports.
-	ended *ended
-	ruled *ruledRows
-	taken *taken
+	ended    *ended
+	ruled    *ruledRows
+	noteRows *notedRows
+	// keepNotes is how many days a note is kept.
+	keepNotes int64
+	taken     *taken
 }
 
 func newWorld(t *testing.T) *world {
@@ -341,7 +344,7 @@ func newWorld(t *testing.T) *world {
 	return &world{t: t, clock: c, cache: testkit.Cache(c), store: &memory{objects: map[string][]byte{}},
 		db:   &tables{rows: map[string]domain.Sender{}, labels: map[string]string{}},
 		told: &told{on: map[string]map[string]any{}, raised: map[string]int{}, events: map[string][]string{}}, refs: &sync.Map{},
-		ended: &ended{}, ruled: &ruledRows{}, taken: &taken{}}
+		ended: &ended{}, ruled: &ruledRows{}, noteRows: &notedRows{}, taken: &taken{}}
 }
 
 type copyOf struct {
@@ -365,11 +368,14 @@ func (w *world) copy() *copyOf {
 	deletions := &Deleter{Rows: w.ended, Chain: w.reader(), Keys: segments, Exports: w.taken, Files: w.store, Events: w.told, Clock: w.clock,
 		KeepDays: func() int64 { return 35 }}
 	rules := NewRules(RulesOptions{Rows: w.ruled, Chain: w.reader(), Alerts: w.told, Clock: w.clock})
+	notes := &NoteKeeper{Rows: w.noteRows, Chain: w.reader(), Files: w.store, Clock: w.clock, Ready: rules.Ready,
+		KeepDays: func() int64 { return w.keepNotes }, CopyDays: func() int64 { return 35 }}
 	seen := func(ctx context.Context, b *ledger.Block) error {
 		if err := reg.Seen(ctx, b); err != nil {
 			return err
 		}
 		rules.Seen(b)
+		notes.Seen(b)
 		deletions.Seen(b)
 		return nil
 	}
@@ -378,9 +384,11 @@ func (w *world) copy() *copyOf {
 		Newer: []string{kindRetention, kindHold, kindRelease},
 		Judge: func(calls [][]ledger.Entry) []error {
 			out := reg.Judge(calls)
-			for i, err := range rules.Judge(calls) {
-				if out[i] == nil {
-					out[i] = err
+			for _, judge := range []func([][]ledger.Entry) []error{rules.Judge, notes.Judge} {
+				for i, err := range judge(calls) {
+					if out[i] == nil {
+						out[i] = err
+					}
 				}
 			}
 			return out
@@ -395,12 +403,12 @@ func (w *world) copy() *copyOf {
 	w.store.now = w.clock.Now
 	mib := func(n int64) func() int64 { return func() int64 { return n << 20 } }
 	out := &copyOf{people: p, stop: stop, Service: &Service{Registry: reg, Ledger: l, People: p, Labels: w.db,
-		Segments: segments, Deletions: deletions, Rules: rules,
+		Segments: segments, Deletions: deletions, Rules: rules, Kept: notes,
 		Chain: l, Alerts: w.told, MaxBatch: mib(8), MaxWaiting: mib(256), MaxWaitingSender: mib(1024),
 		Notes: &note.Notes{Objects: w.store, Sealer: noSeal{}, Clock: w.clock, Tenant: "tnt_one"}, Cache: w.cache, Clock: w.clock, Origin: origin,
 		Hints:       &Hints{Cache: w.cache, Sealer: noSeal{}, Clock: w.clock, Tenant: "tnt_one"},
 		AutoApprove: func() bool { return w.auto }}}
-	deletions.Range = out.Range
+	deletions.Range, notes.Ledger = out.Range, l
 	return out
 }
 

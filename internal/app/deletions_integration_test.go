@@ -3,6 +3,8 @@
 package app
 
 import (
+	"bytes"
+	"encoding/base64"
 	"io"
 	"strconv"
 	"strings"
@@ -11,9 +13,11 @@ import (
 
 	"github.com/iRavenIO/aviary/go/record"
 	"github.com/iRavenIO/odin/pkg/clock"
+	"github.com/iRavenIO/odin/pkg/errs"
 	"github.com/iRavenIO/odin/pkg/rq"
 	"github.com/iRavenIO/vor/internal/export"
 	"github.com/iRavenIO/vor/internal/ledger"
+	"github.com/iRavenIO/vor/internal/note"
 	"github.com/iRavenIO/vor/internal/store"
 	checks "github.com/iRavenIO/vor/internal/verify"
 	"github.com/stretchr/testify/require"
@@ -223,4 +227,45 @@ func TestDeletion_ARunEndsAndItsKeysAreDestroyed(t *testing.T) {
 	require.NoError(t, c.deletions.Keep(ctx))
 	require.Equal(t, deletion, s.read(t, "SELECT id FROM vor_deletion WHERE removed_at > 0 ORDER BY block, place")[0])
 	require.Len(t, s.read(t, "SELECT id FROM vor_deletion WHERE removed_at > 0"), 2)
+
+	// The reason of the first deletion is a note: read back, refused once its object was changed, and removed by the owner.
+	require.NoError(t, c.service.Kept.Keep(ctx))
+	kept := s.read(t, "SELECT note FROM vor_deletion ORDER BY block, place")[0]
+	where := "/vor/v1/notes/" + kept
+	status, answer = r.call(t, "GET", where, admin, nil)
+	require.Equal(t, [2]any{200, "the customer asked for it"}, [2]any{status, answer["text"]}, answer)
+	_, chained := s.acts(t)
+	require.NotContains(t, chained, "the customer asked for it")
+	object := note.Key(kept)
+	body, err := c.objects.Get(ctx, object)
+	require.NoError(t, err)
+	good, err := io.ReadAll(body)
+	require.NoError(t, err)
+	require.NoError(t, body.Close())
+	p := s.inside(t)
+	for _, bad := range []string{"no note", ""} {
+		if bad == "" {
+			// A note that somebody sealed again with another text opens, and does not fit the hash in the ledger.
+			bad, err = p.sealer.Seal(ctx, "odin-vor-notes", []byte(`{"at":1,"author":"vp_x","id":"`+kept+`","salt":"`+
+				base64.StdEncoding.EncodeToString(make([]byte, 32))+`","text":"another reason"}`), "vor_note/"+s.stack.Tenant+"/vor/"+object)
+			require.NoError(t, err)
+		}
+		require.NoError(t, s.stack.Blob(product).Put(ctx, object, strings.NewReader(bad), int64(len(bad))))
+		status, answer = r.call(t, "GET", where, admin, nil)
+		require.Equal(t, [2]any{409, "note_differs"}, [2]any{status, answer["code"]})
+	}
+	require.NoError(t, s.stack.Blob(product).Put(ctx, object, bytes.NewReader(good), int64(len(good))))
+	status, _ = c.call(t, "POST", "/vor/v1/acts/notes/"+kept+"/remove", admin, nil)
+	require.Equal(t, 403, status)
+	status, answer = c.call(t, "POST", "/vor/v1/acts/notes/"+kept+"/remove", owner, nil)
+	require.Equal(t, [2]any{200, "removed"}, [2]any{status, answer["state"]}, answer)
+	status, answer = r.call(t, "GET", where, admin, nil)
+	require.Equal(t, [2]any{404, "note_not_found"}, [2]any{status, answer["code"]})
+	_, err = c.objects.Get(ctx, object)
+	require.True(t, errs.Is(err, "not_found"))
+	require.NotEmpty(t, s.read(t, "SELECT id FROM vor_note WHERE end_block > 0 AND removed_at > 0"))
+	require.NoError(t, c.service.Kept.Rows.Empty(ctx))
+	require.NoError(t, c.service.Kept.Keep(ctx))
+	require.Equal(t, []string{kept}, s.read(t, "SELECT id FROM vor_note WHERE end_block > 0 AND removed_at > 0"), "made again from the ledger")
+	require.NotContains(t, s.log.String(), "the customer asked for it")
 }

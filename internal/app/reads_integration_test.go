@@ -17,6 +17,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/httpx"
 	"github.com/iRavenIO/odin/pkg/ids"
 	"github.com/iRavenIO/vor/internal/ledger"
+	"github.com/iRavenIO/vor/internal/note"
 	querying "github.com/iRavenIO/vor/internal/query"
 	"github.com/iRavenIO/vor/internal/segment"
 	"github.com/iRavenIO/vor/internal/store"
@@ -33,6 +34,8 @@ func (c *sendingCopy) reading(t *testing.T, x *indexed) *sendingCopy {
 		Chain:     c.reader,
 		Marks:     &store.Marks{DB: c.db, Tenant: c.stack.Tenant, Clock: clock.System{}},
 		Deletions: &store.Deletions{DB: c.db, Tenant: c.stack.Tenant, Clock: clock.System{}},
+		Notes:     &store.Notes{DB: c.db, Tenant: c.stack.Tenant, Clock: clock.System{}},
+		Texts:     &note.Reader{Objects: c.objects, Opener: p.sealer, Tenant: c.stack.Tenant},
 	}
 	rt := authz.NewRouter(authz.Deps{Limits: httpx.Limits{Product: product, Cache: c.stack.Cache(), Clock: clock.System{}, Proxies: 1},
 		BaseURL: c.issuer.Base, InstallState: func(context.Context) (string, error) { return "installed", nil }, Verifier: c.issuer.Verifier()})

@@ -47,6 +47,7 @@ func Register(rt *authz.Router, service func() *Service) {
 	rt.Handle("POST /vor/v1/ingest/batches", with(takeBatch), send)
 	rt.Handle("POST /vor/v1/acts/senders/{id}/approve", with(approve), act, httpx.Idempotent())
 	rt.Handle("POST /vor/v1/acts/senders/{id}/retire", with(retire), act, httpx.Idempotent())
+	rt.Handle("POST /vor/v1/acts/notes/{id}/remove", with(removeNote), authz.Rule{Permission: "vor.records.delete"}, httpx.Idempotent())
 	rt.Handle("POST /vor/v1/acts/senders/{id}/streams/{stream}/delete", with(deleteStream), authz.Rule{Permission: "vor.records.delete"},
 		httpx.Idempotent())
 }
@@ -233,6 +234,18 @@ func deleteStream(s *Service, w http.ResponseWriter, r *http.Request) error {
 		"cause": is.Cause, "block": is.Block, "at": is.At.UTC().Format(time.RFC3339Nano), "state": is.State, "remains": Remains}
 	if !is.CompleteOn.IsZero() {
 		out["removed_at"], out["complete_on"] = is.Removed.UTC().Format(time.RFC3339Nano), is.CompleteOn.UTC().Format(time.RFC3339Nano)
+	}
+	return httpx.JSON(w, http.StatusOK, out)
+}
+
+func removeNote(s *Service, w http.ResponseWriter, r *http.Request) error {
+	is, err := s.RemoveNote(r.Context(), by(r), r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	out := map[string]any{"id": is.ID, "block": is.EndBlock, "at": is.Ended.Format(time.RFC3339Nano), "state": is.State}
+	if !is.CompleteOn.IsZero() {
+		out["removed_at"], out["complete_on"] = is.Removed.Format(time.RFC3339Nano), is.CompleteOn.Format(time.RFC3339Nano)
 	}
 	return httpx.JSON(w, http.StatusOK, out)
 }

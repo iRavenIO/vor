@@ -196,6 +196,12 @@ func (r *Rules) Judge(calls [][]ledger.Entry) []error {
 				}
 			case e.Kind == ledger.KindSegment && read:
 				histories[id] = h.with(e, r.o.Clock.Now().UnixMicro())
+			case endedNote(e) != "":
+				if !r.fresh() {
+					out[i] = errs.New("state_unknown")
+				} else {
+					out[i] = next.forbidsNote()
+				}
 			case e.Kind == ledger.KindTombstone && id.stream != "":
 				cause, _ := e.Value.Get("cause").Text()
 				head, ends := h.ends(s.last)
@@ -244,9 +250,9 @@ func (r *Rules) Run(ctx context.Context) {
 	}
 }
 
-// ready brings the rules up to the newest block when they are behind it. It gives state_unknown when that fails, and
+// Ready brings the rules up to the newest block when they are behind it. It gives state_unknown when that fails, and
 // while another look at the tables runs.
-func (r *Rules) ready(ctx context.Context) error {
+func (r *Rules) Ready(ctx context.Context) error {
 	fresh := func() bool {
 		r.mu.Lock()
 		defer r.mu.Unlock()
