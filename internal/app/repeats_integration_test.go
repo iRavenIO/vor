@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -185,8 +186,12 @@ func TestFork_AnotherHistory(t *testing.T) {
 		require.False(t, bytes.Contains(sealed, line), "the evidence is sealed")
 	}
 	require.True(t, s.alerts.stands("vor.sender.forked"))
-	m := <-events
-	require.Equal(t, "vor.sender.forked", m.Type)
+	select {
+	case m := <-events:
+		require.Equal(t, "vor.sender.forked", m.Type)
+	case <-time.After(30 * time.Second):
+		t.Fatal("no event says that the sender forked")
+	}
 
 	// The first history is as it was, and the stream takes nothing more from either.
 	require.Equal(t, before, s.entriesOf(t, ledger.KindSegment, run))
