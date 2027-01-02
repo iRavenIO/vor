@@ -127,9 +127,11 @@ type covering struct {
 }
 
 // sealed opens every seal with the keys of the sender and gives the newest. A seal is of this sender and this run, or of
-// its installation log, and the record at its number has its hash. One of the record before the batch must name the hash that the first record
-// names: it covers what waits. A batch without a seal is no fault: its records wait.
-func sealed(b Batch, keys record.Keys, prev record.Hash) (newest covering, err error) {
+// its installation log, and the record at its number has its hash. One of the record before the batch must name the hash
+// that the first record names: it covers what waits. A batch without a seal is no fault: its records wait.
+//
+// A seal of keys that the sender had before covers nothing new: old is the highest record that one names.
+func sealed(b Batch, keys record.Keys, past []record.Keys, prev record.Hash) (newest covering, old int64, err error) {
 	scope, run := record.ScopeRun, b.Stream
 	if b.RecordSchema == installSchema {
 		scope, run = record.ScopeInstall, ""
@@ -140,32 +142,41 @@ func sealed(b Batch, keys record.Keys, prev record.Hash) (newest covering, err e
 			return
 		}
 		if at, ok := below(b, &opened); !ok {
-			newest, err = covering{}, refusal(reasonEnvelope, at)
+			newest, old, err = covering{}, 0, refusal(reasonEnvelope, at)
 		}
 	}()
 	for _, signed := range b.Seals {
 		seal, err := record.OpenSeal(signed, record.PolicyHybrid, keys)
+		before := false
+		for i := len(past) - 1; err != nil && i >= 0; i-- {
+			seal, err = record.OpenSeal(signed, record.PolicyHybrid, past[i])
+			before = err == nil
+		}
 		if err != nil || seal.DeviceID != b.Device || seal.Scope != scope || seal.RunID != run ||
 			seal.Seq > b.Last() || seal.Seq < b.First-1 || seal.Seq < 1 {
-			return covering{}, refusal(reasonSeal, 0)
+			return covering{}, 0, refusal(reasonSeal, 0)
 		}
 		claimed := prev
 		if seal.Seq >= b.First {
 			claimed = record.HashOf(b.Records[seal.Seq-b.First])
 		}
 		if seal.Head != claimed {
-			return covering{}, refusal(reasonHash, seal.Seq)
+			return covering{}, 0, refusal(reasonHash, seal.Seq)
+		}
+		if before {
+			old = max(old, seal.Seq)
+			continue
 		}
 		if !newest.found || seal.Seq > newest.seq {
 			newest, opened = covering{seal.Seq, seal.Ts, true, signed}, seal
 		}
 	}
-	return newest, nil
+	return newest, old, nil
 }
 
-func keysOf(is domain.Sender) (record.Keys, error) {
+func keysOf(pair []domain.SenderKey) (record.Keys, error) {
 	var keys []record.PublicKey
-	for _, k := range is.Keys {
+	for _, k := range pair {
 		key, err := record.NewPublicKey(k.Alg, k.Public)
 		if err != nil {
 			return nil, err
@@ -301,16 +312,19 @@ func (s *Service) hold(ctx context.Context, is domain.Sender, stream segment.Str
 // nothing but repeats is answered with the receipt of the block that holds the head. Another record there, under a seal
 // of the sender, is a fork: it is entered, and the stream takes nothing more.
 func (s *Service) Take(ctx context.Context, by caller, b Batch) (Taken, error) {
-	var owned bool
+	var owned string
 	took, err := s.take(ctx, by, b, &owned)
-	if known := (*errs.Error)(nil); owned && errors.As(err, &known) && known.Code == "batch_refused" {
+	if known := (*errs.Error)(nil); owned != "" && errors.As(err, &known) && known.Code == "batch_refused" {
 		s.refused(ctx, b)
+	}
+	if err == nil {
+		s.Silence.Heard(ctx, owned)
 	}
 	return took, err
 }
 
-// take is Take. owned is set once the caller is known to own the sender.
-func (s *Service) take(ctx context.Context, by caller, whole Batch, owned *bool) (Taken, error) {
+// take is Take. owned gets the id of the sender once the caller is known to own it.
+func (s *Service) take(ctx context.Context, by caller, whole Batch, owned *string) (Taken, error) {
 	if !s.Again.Ready() {
 		return Taken{}, errNotReady
 	}
@@ -341,7 +355,7 @@ func (s *Service) take(ctx context.Context, by caller, whole Batch, owned *bool)
 		if !ok {
 			return Taken{}, errs.New("sender_not_found")
 		}
-		*owned = true
+		*owned = is.ID
 		switch is.State {
 		case domain.SenderPending:
 			return Taken{}, errs.New("sender_pending")
@@ -367,17 +381,25 @@ func (s *Service) take(ctx context.Context, by caller, whole Batch, owned *bool)
 			}
 			prev = before
 		}
-		keys, err := keysOf(is)
-		if err != nil {
-			return Taken{}, err
+		var pairs []record.Keys
+		for _, pair := range is.Pairs() {
+			keys, err := keysOf(pair)
+			if err != nil {
+				return Taken{}, err
+			}
+			pairs = append(pairs, keys)
 		}
-		seal, err := sealed(b, keys, prev)
+		seal, old, err := sealed(b, pairs[len(pairs)-1], pairs[:len(pairs)-1], prev)
 		if err != nil {
 			return Taken{}, err
 		}
 		held, err := s.head(ctx, is, b.Stream)
 		if err != nil {
 			return Taken{}, err
+		}
+		// An old seal may stand beside one of the new keys that covers its record too, as after a time without a network.
+		if old > held.seq && (!seal.found || old > seal.seq) {
+			return Taken{}, refusal(reasonSeal, 0)
 		}
 		var (
 			differs int64
@@ -501,7 +523,14 @@ func (s *Service) take(ctx context.Context, by caller, whole Batch, owned *bool)
 		if s.Between != nil {
 			s.Between("copied")
 		}
+		var objects []string
+		for _, e := range wrote.entries {
+			object, _ := e.Get("object").Text()
+			objects = append(objects, object)
+		}
+		noted := s.Registry.Under(is.KeyIDs(), objects...)
 		receipt, err := s.appendAll(ctx, wrote.entries...)
+		noted()
 		if errors.Is(err, ledger.ErrDropped) {
 			continue // another copy was first, or the sender changed: the batch is judged again from the start
 		}

@@ -58,7 +58,7 @@ func TestBatch_LinksAndSeals(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, prev.IsZero())
 	require.Equal(t, record.HashOf(records[4]), head)
-	newest, err := sealed(whole, keys, prev)
+	newest, _, err := sealed(whole, keys, nil, prev)
 	require.NoError(t, err)
 	require.True(t, newest.found)
 	require.EqualValues(t, 5, newest.seq)
@@ -103,7 +103,7 @@ func TestBatch_LinksAndSeals(t *testing.T) {
 	last4 := changed(4)
 	_, _, err = links(read(1, last4, seals))
 	require.NoError(t, err)
-	_, err = sealed(read(1, last4, seals), keys, prev)
+	_, _, err = sealed(read(1, last4, seals), keys, nil, prev)
 	require.Equal(t, "batch_refused hash", reasonIn(err))
 
 	other := apitest.SignersOf(t, 2)
@@ -120,35 +120,35 @@ func TestBatch_LinksAndSeals(t *testing.T) {
 		"one byte of the seal changed":    append(bytes.Clone(seals[len(seals)-1][:len(seals[len(seals)-1])-2]), 'x', '}'),
 		"a policy in the place of a seal": sealStatement(t, s.Signers, s.Device),
 	} {
-		_, err := sealed(read(1, records, [][]byte{seal}), keys, prev)
+		_, _, err := sealed(read(1, records, [][]byte{seal}), keys, nil, prev)
 		require.Error(t, err, name)
 		require.Equal(t, "batch_refused seal", reasonIn(err), name)
 	}
-	_, err = sealed(read(1, records, [][]byte{sealOf(t, s.Signers, s.Device, run, record.HashOf(records[0]), 5)}), keys, prev)
+	_, _, err = sealed(read(1, records, [][]byte{sealOf(t, s.Signers, s.Device, run, record.HashOf(records[0]), 5)}), keys, nil, prev)
 	require.Equal(t, "batch_refused hash", reasonIn(err), "a seal with another head")
 
 	// No seal is no fault: the records wait. A seal of a record before the last covers up to that record.
-	newest, err = sealed(read(1, records, nil), keys, prev)
+	newest, _, err = sealed(read(1, records, nil), keys, nil, prev)
 	require.NoError(t, err)
 	require.False(t, newest.found)
-	newest, err = sealed(read(1, records, [][]byte{sealOf(t, s.Signers, s.Device, run, record.HashOf(records[3]), 4)}), keys, prev)
+	newest, _, err = sealed(read(1, records, [][]byte{sealOf(t, s.Signers, s.Device, run, record.HashOf(records[3]), 4)}), keys, nil, prev)
 	require.NoError(t, err)
 	require.Equal(t, int64(4), newest.seq)
 
 	// A good seal beside one of a record inside the stretch, and one of the record before it. The newest counts.
 	first := record.HashOf(records[0])
-	newest, err = sealed(read(2, records[1:], [][]byte{seals[len(seals)-1], sealOf(t, s.Signers, s.Device, run, first, 1),
-		sealOf(t, s.Signers, s.Device, run, record.HashOf(records[2]), 3)}), keys, first)
+	newest, _, err = sealed(read(2, records[1:], [][]byte{seals[len(seals)-1], sealOf(t, s.Signers, s.Device, run, first, 1),
+		sealOf(t, s.Signers, s.Device, run, record.HashOf(records[2]), 3)}), keys, nil, first)
 	require.NoError(t, err)
 	require.Equal(t, int64(5), newest.seq)
 	// The seal of the record before the batch alone: it covers what waits, and it must name the hash that the batch names.
-	newest, err = sealed(read(2, records[1:], [][]byte{sealOf(t, s.Signers, s.Device, run, first, 1)}), keys, first)
+	newest, _, err = sealed(read(2, records[1:], [][]byte{sealOf(t, s.Signers, s.Device, run, first, 1)}), keys, nil, first)
 	require.NoError(t, err)
 	require.Equal(t, covering{seq: 1, ts: newest.ts, found: true, line: newest.line}, newest)
 	require.NotEmpty(t, newest.line)
-	_, err = sealed(read(2, records[1:], [][]byte{sealOf(t, s.Signers, s.Device, run, head5, 1)}), keys, first)
+	_, _, err = sealed(read(2, records[1:], [][]byte{sealOf(t, s.Signers, s.Device, run, head5, 1)}), keys, nil, first)
 	require.Equal(t, "batch_refused hash", reasonIn(err), "a seal of the record before, with another hash")
-	_, err = sealed(read(3, records[2:], [][]byte{sealOf(t, s.Signers, s.Device, run, first, 1), seals[len(seals)-1]}), keys, record.HashOf(records[1]))
+	_, _, err = sealed(read(3, records[2:], [][]byte{sealOf(t, s.Signers, s.Device, run, first, 1), seals[len(seals)-1]}), keys, nil, record.HashOf(records[1]))
 	require.Equal(t, "batch_refused seal", reasonIn(err), "a seal far below the stretch")
 }
 

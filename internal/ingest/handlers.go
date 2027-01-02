@@ -44,6 +44,7 @@ func Register(rt *authz.Router, service func() *Service) {
 	rt.Handle("POST /vor/v1/ingest/challenges", with(challenge), send)
 	rt.Handle("POST /vor/v1/ingest/senders", with(enrol), send)
 	rt.Handle("GET /vor/v1/ingest/senders/{device_id}", with(own), send)
+	rt.Handle("POST /vor/v1/ingest/senders/{device_id}/keys", with(changeKeys), send)
 	rt.Handle("POST /vor/v1/ingest/senders/{device_id}/heads", with(showHeads), send)
 	rt.Handle("POST /vor/v1/ingest/batches", with(takeBatch), send)
 	rt.Handle("POST /vor/v1/acts/senders/{id}/approve", with(approve), act, httpx.Idempotent())
@@ -151,6 +152,24 @@ func enrol(s *Service, w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	return answer(w, http.StatusCreated, is)
+}
+
+func changeKeys(s *Service, w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Statement string `json:"statement"`
+	}
+	if err := httpx.Decode(r, &in, 2*domain.MaxStatement); err != nil {
+		return err
+	}
+	signed, err := base64.StdEncoding.DecodeString(in.Statement)
+	if err != nil {
+		return httpx.Invalid("statement")
+	}
+	is, err := s.ChangeKeys(r.Context(), by(r), r.PathValue("device_id"), signed)
+	if err != nil {
+		return err
+	}
+	return answer(w, http.StatusOK, is)
 }
 
 func own(s *Service, w http.ResponseWriter, r *http.Request) error {

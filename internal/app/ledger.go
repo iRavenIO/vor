@@ -638,6 +638,9 @@ func (p *program) follow(parent context.Context, o *areas, soon func() <-chan ti
 	service.Index = rows
 	deletions.Range = service.Range
 	service.Accepter, service.Renewer, service.Introduced = l, l, who
+	service.Silence = &ingestion.Silence{Rows: p.senderRows(), Registry: senders, Clock: clock.System{},
+		Days: func() int64 { return p.settings.Int("vor.senders.silent_days") }}
+	sweeps.Go(func() { service.Silence.Run(ctx) })
 	service.Again = &ingestion.Again{Rows: p.restores(), End: service.EndAgain}
 	service.Asking = p.newAsking()
 	service.DelayDays = func() int64 { return p.settings.Int("vor.retention.delay_days") }
@@ -656,6 +659,7 @@ func (p *program) follow(parent context.Context, o *areas, soon func() <-chan ti
 	exporter := &ingestion.Exporter{Exports: p.exportRows(), People: who, Ledger: l,
 		Blocks: p.blocks(o.of(sealed)), Events: p.queue}
 	sweeps.Go(func() { p.consumeNotes(ctx, exporter.Note) })
+	sweeps.Go(func() { p.consumeUsers(ctx, service.OwnerGone) })
 	p.senders.Store(service)
 	// Only ingest removes a waiting segment for its age.
 	sweeps.Go(func() { service.RunSweep(ctx) })

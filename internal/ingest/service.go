@@ -61,6 +61,8 @@ type Follower interface {
 // Labels keeps what the owners call their senders. *store.Senders is one.
 type Labels interface {
 	Label(ctx context.Context, id, label string) error
+	// Unlabel takes the labels of these senders away.
+	Unlabel(ctx context.Context, ids ...string) error
 }
 
 // entries gives the entries of an act, once the references of its people are known.
@@ -75,6 +77,8 @@ type Service struct {
 	Notes    *note.Notes
 	// Kept finds the notes again and removes them.
 	Kept *NoteKeeper
+	// Silence tells of the senders that send nothing.
+	Silence *Silence
 	// Renewer replaces the receipt keys.
 	Renewer Renewer
 	// Accepter and Introduced are what accepts a restore, and Again what it gave up.
@@ -298,6 +302,9 @@ func (s *Service) Enrol(ctx context.Context, by caller, label, sort string, sign
 			if !mine || !slices.Equal(is.KeyIDs(), (domain.Sender{Keys: st.Keys}).KeyIDs()) {
 				return domain.Sender{}, errs.New("sender_exists")
 			}
+			if is.State == domain.SenderRetired {
+				return is, nil // its label may have gone with its owner
+			}
 			// Also when it was there before: the answer to an enrolment can be lost before the label is kept.
 			return is, s.Labels.Label(ctx, is.ID, label)
 		}
@@ -320,18 +327,27 @@ func (s *Service) Enrol(ctx context.Context, by caller, label, sort string, sign
 
 func (s *Service) enrolment(by caller, sort string, signed []byte, st domain.Statement) entries {
 	id, approve := ids.New("snd"), s.AutoApprove()
-	var keys []record.Value
-	for _, k := range st.Keys {
-		keys = append(keys, record.ObjectValue(text("alg", k.Alg), text("key_id", k.ID), text("public_key", base64.StdEncoding.EncodeToString(k.Public))))
-	}
 	return func(refs []string) ([]record.Value, error) {
 		out := []record.Value{entry(actEnrolled, id, st.DeviceID, by.by(refs), text("owner", refs[0]), text("sort", sort),
-			record.Field("keys", record.ArrayValue(keys...)), text("statement", base64.StdEncoding.EncodeToString(signed)))}
+			keysField(st.Keys), statementField(signed))}
 		if approve {
 			out = append(out, entry(actApproved, id, st.DeviceID, record.ObjectValue(text("kind", "system")), text("class", domain.DefaultClass)))
 		}
 		return out, nil
 	}
+}
+
+func statementField(signed []byte) record.Member {
+	return text("statement", base64.StdEncoding.EncodeToString(signed))
+}
+
+// keysField gives the public keys of a statement in full.
+func keysField(of []domain.SenderKey) record.Member {
+	var keys []record.Value
+	for _, k := range of {
+		keys = append(keys, record.ObjectValue(text("alg", k.Alg), text("key_id", k.ID), text("public_key", base64.StdEncoding.EncodeToString(k.Public))))
+	}
+	return record.Field("keys", record.ArrayValue(keys...))
 }
 
 func (s *Service) append(ctx context.Context, by caller, of entries) error {
@@ -449,7 +465,11 @@ func (s *Service) Retire(ctx context.Context, by caller, id, reason string) (dom
 			if kept.ID == "" {
 				var err error
 				// The author is who acts.
-				if kept, err = s.Notes.Put(ctx, refs[len(refs)-1], reason); err != nil {
+				author := "system"
+				if !by.system {
+					author = refs[len(refs)-1]
+				}
+				if kept, err = s.Notes.Put(ctx, author, reason); err != nil {
 					return nil, err
 				}
 			}

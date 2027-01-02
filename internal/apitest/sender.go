@@ -269,3 +269,14 @@ func BodyOf(device, stream, schema string, first int64, records, seals [][]byte)
 	}
 	return out.Bytes()
 }
+
+// Rekey gives the device other keys and seals the heads of its runs with them.
+func (s *Sender) Rekey(t testing.TB, next []record.Signer, runs ...string) {
+	t.Helper()
+	s.Signers = next
+	for _, run := range runs {
+		if err := s.writer.Reseal(context.Background(), run); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

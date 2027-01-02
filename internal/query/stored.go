@@ -30,7 +30,7 @@ const (
 type Stored struct {
 	Sender domain.Listed
 	Run    verify.Run
-	// Keys are the keys of the sender, in the order of the ledger.
+	// Keys are the keys of the sender, in the order of the ledger, also those that it had before.
 	Keys []record.PublicKey
 	// Lines are the records, from record 1 on.
 	Lines [][]byte
@@ -41,8 +41,8 @@ type Stored struct {
 }
 
 func keysOf(is domain.Sender) ([]record.PublicKey, error) {
-	keys := make([]record.PublicKey, 0, len(is.Keys))
-	for _, k := range is.Keys {
+	keys := make([]record.PublicKey, 0, len(is.AllKeys()))
+	for _, k := range is.AllKeys() {
 		key, err := record.NewPublicKey(k.Alg, k.Public)
 		if err != nil {
 			return nil, err

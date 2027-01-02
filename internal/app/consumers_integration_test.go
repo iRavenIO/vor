@@ -14,9 +14,11 @@ import (
 	"github.com/iRavenIO/odin/pkg/queue"
 	"github.com/iRavenIO/vor/internal/domain"
 	"github.com/iRavenIO/vor/internal/index"
+	ingestion "github.com/iRavenIO/vor/internal/ingest"
 )
 
-// The program reads what is for it from the real queue: the command to index a block and that to enter an export.
+// The program reads what is for it from the real queue: the command to index a block, that to enter an export, and the event
+// of a deleted user.
 func TestConsumers_ReadTheirCommands(t *testing.T) {
 	s := prepare(t)
 	s.migrate(t)
@@ -25,14 +27,18 @@ func TestConsumers_ReadTheirCommands(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	var running sync.WaitGroup
 	t.Cleanup(func() { cancel(); running.Wait() })
-	kick, notes := make(chan struct{}, 1), make(chan string, 1)
+	kick, notes, users := make(chan struct{}, 1), make(chan string, 1), make(chan string, 1)
 	running.Go(func() { p.consumeIndex(ctx, kick) })
 	running.Go(func() {
 		p.consumeNotes(ctx, func(_ context.Context, n domain.ExportNote) error { notes <- n.ID; return nil })
 	})
+	running.Go(func() {
+		p.consumeUsers(ctx, func(_ context.Context, m queue.Message) error { users <- string(m.Data); return nil })
+	})
 	q := s.stack.Queue()
 	require.NoError(t, q.PublishAs(ctx, index.Command, ids.New("evt"), queue.Actor{}, map[string]int64{"v": index.CommandForm, "n": 1}))
 	require.NoError(t, q.PublishAs(ctx, domain.NoteCommand, ids.New("evt"), queue.Actor{}, domain.ExportNote{ID: "one"}))
+	require.NoError(t, q.PublishAs(ctx, ingestion.UserDeleted, ids.New("evt"), queue.Actor{}, map[string]string{"user": "usr_one"}))
 	select {
 	case <-kick:
 	case <-time.After(time.Minute):
@@ -43,5 +49,11 @@ func TestConsumers_ReadTheirCommands(t *testing.T) {
 		require.Equal(t, "one", id)
 	case <-time.After(time.Minute):
 		t.Fatal("the command of an export was not read")
+	}
+	select {
+	case data := <-users:
+		require.JSONEq(t, `{"user":"usr_one"}`, data)
+	case <-time.After(time.Minute):
+		t.Fatal("the event of a deleted user was not read")
 	}
 }
