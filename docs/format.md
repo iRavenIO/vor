@@ -1,0 +1,114 @@
+# The stored forms of Vör
+
+This page describes every form that Vör stores or gives out, exactly enough to write a verifier without the code of Vör. The folder `testdata/format/` holds a small ledger in these forms. A second verifier in `format_test.go`, written from this page, checks those files and fails on a changed byte.
+
+The number of each form stands in `forms.txt`. A form changes only with a new number.
+
+## Words used on every page
+
+- **Canonical JSON**: JSON as the record contract of Aviary defines it (`go/record`): no white space, the members of an object in the order of their names, whole numbers up to 2^53. Every line that is hashed or signed is canonical JSON.
+- **Hash of a line**: `sha384:` and 96 hex digits of SHA-384 over **one zero byte and then the bytes of the line**, without the line feed. The zero byte is the leaf form of RFC 9162. The hash of a record, of an entry, of a header and a commitment are of this kind.
+- **Digest of content**: `sha384:` and 96 hex digits of SHA-384 over the bytes alone. The id of a key (`key_id`, over the raw public key) and the hash of a file (`file_sha384`, `object_hash`, `plain_hash`) are of this kind.
+- **Time**: microseconds since 1 January 1970 UTC, as a whole number.
+- **A key in full**: `{"alg","key_id","public_key"}`. `alg` is `ml-dsa-87` or `ecdsa-p384-sha384`, `public_key` is base64 of the raw key as the record contract encodes it.
+- **An actor** (`by`): `{"kind","ref"?,"for"?}`. `kind` is `person`, `key` or `system`. `ref` is the reference of the person or key (`vp_` and 26 characters). `for` is the person that a key acted for.
+
+## The ledger
+
+The ledger is a chain of numbered blocks in the object store. Block n is the object `<tenant>/vor/ledger/<n, 12 digits>.jsonl`. It is written once and never changed.
+
+A block is JSON Lines. Every line ends with a line feed. Line 1 is the header. Each further line is one entry.
+
+### The header
+
+The header is canonical JSON with exactly these members:
+
+| Member | Type | Meaning |
+|---|---|---|
+| `at` | time | When the block was made, by the clock of the installation |
+| `clock` | text | Only when it has a value: the state of that clock |
+| `count` | whole number | How many entries the block has |
+| `entries` | hash | The hash (zero byte first) over the raw 48 bytes of the hash of each entry, joined in order |
+| `epoch` | whole number | The epoch of the keys that signed it. This version writes 1 |
+| `n` | whole number | The number of the block, from 1 |
+| `origin` | text | The base address of the installation |
+| `prev` | hash | The hash of the header of block n-1, over its line **without the member `signatures`**. In block 1 it is 96 zeros |
+| `schema` | text | `vor-receipt/v1` |
+| `senders` | hash | A digest of all senders after this block |
+| `signatures` | list | One `{"alg","key_id","sig"}` for each receipt key. `sig` is base64 |
+| `tenant` | text | The tenant of the ledger |
+
+A signature covers the text `vor-receipt/v1`, a line feed, and the canonical JSON of the header without `signatures`. A header is valid when one signature of each of the two algorithms verifies under a key of Vör, and none fails.
+
+A block follows the one before it when its `n` is one more, its `prev` is the hash of that header, and its `at` is not earlier.
+
+### Entries
+
+An entry is canonical JSON of an object with a member `kind`. A reader that does not know a kind or a member hashes it, counts it and reports it. It is never a fault.
+
+| Kind | Members |
+|---|---|
+| `epoch` | `reason` (`first`), `from` (whole number: the first block of the epoch), `previous` (list of hashes), `keys` (list of keys in full: the receipt keys that sign the blocks). Block 1 begins with it |
+| `idle` | none. It keeps the chain moving when nothing happens |
+| `person` | `ref` (reference), `commit` (hash of the opening, see below) |
+| `sender` | `act` (`enrolled`, `approved`, `retired`, `linked`, `forked`), `id` (`snd_` and 26 characters), `device_id` (UUID in lower case), `by` (actor); where the act has them: `owner` (reference), `sort` (`device`, `core`, `service`, `collector`), `keys` (list of keys in full), `statement` (base64 of a signed key statement, `aviary-key-change/v1`), `class`, `previous` (id of a sender), `said` (hash), `note` (`vnt_` and 26 characters) |
+| `segment` | `device_id`, `stream` (the id of a run, or `install`), `first` and `last` (the numbers of its records), `head` (hash of record `last`), `object` (name of the segment), `object_hash` and `plain_hash` (digests of the stored and of the plain bytes), `key` (name of the key object), `seal_seq` and `seal_ts` (the seal that covers it); optional `ahead` (true), `class` |
+| `fork` | `device_id`, `stream`, `seq`, `held` and `seen` (the hash that is kept, and the one that the sender showed under a seal), `object` |
+| `clock` | `state`, `sources` (list of `{"name","offset_us"}`) |
+| `timestamp` | `epoch`, `n`, `hash` (of the header of block n), `form` (`rfc3161`), `token` (base64), `tsa` (digest of the certificate) |
+| `export` | `id` (`vxp_` and 26 characters), `file_sha384`, `by`; for a run also `device_id` and `stream` |
+| `setting` | `name`, `old`, `new`, `by` |
+
+Entries that `vor-verify` reads and that a later version writes:
+
+| Kind | Members |
+|---|---|
+| `tombstone` | For records: `device_id`, `stream`, `first`, `last`, `head`, `cause` (`request`, `retention`, `erasure`), `by`, `said`. For a person: `ref`, `by` |
+| `retention` | `class` (name), `min_days`, `max_days` (optional), `ground` (`law`, `claims`, `policy`), `from` (time from which it counts; absent: the time of its block), `state`, `by` |
+
+The segments of one stream cover its records from 1 without a gap or an overlap, in the order of the ledger.
+
+## Objects beside the ledger
+
+These objects are sealed. A verifier without the keys of the installation cannot open them, and does not need to: the ledger holds their hashes.
+
+| Object | Name under `<tenant>/vor/` | Plain form |
+|---|---|---|
+| Segment | `seg/<device>/<stream>/<first, 12 digits>-<last, 12 digits>-<16 hex>.seg` | JSON Lines. Line 1: `{"device_id","first","head","last","prev","record_schema","schema":"vor-segment/v1","stream"}`. Then the records `first` to `last`, then the seals, each as it came |
+| Data key | `key/<device>/<stream>/<year and month, 6 digits>.key` | 32 bytes, sealed by the key service under `odin-vor-streams`, bound to the owner and to the full name of the object |
+| Opening | `who/<ref>/<number>-<first 16 hex of the commitment>.who` | Canonical JSON `{"id","kind","name","salt"}`; `salt` is base64 of 32 bytes. Sealed under `odin-vor-persons` |
+| Note | `note/<id>.note` | Canonical JSON `{"at","author","id","salt","text"}`. Sealed under `odin-vor-notes` |
+
+A stored segment is the four bytes `VOR1`, a nonce of 12 bytes, and the plain form sealed with AES-256-GCM under the data key. The associated data is the full name of the segment, a line feed, and the full name of the key object.
+
+The commitment of a `person` entry is the hash (zero byte first) of the canonical JSON of the opening. The `said` of an entry with a note is the hash of the canonical JSON `{"salt","text"}`.
+
+## The export of a run
+
+An export is two files.
+
+`<run>.jsonl` is the run in the export form of Aviary (`aviary-export/v1`): a header, the records as they were signed, the keys, the seals and the entries of the installation log. `go/record` reads and checks it.
+
+`<run>.vor.jsonl` is the evidence (`vor-evidence/v1`), JSON Lines:
+
+1. `{"schema":"vor-evidence/v1","origin","tenant","device_id","stream","made_at"}`.
+2. One line for each block shown: `{"header","entry_hashes","entries"}`. `header` is base64 of the signed header. `entry_hashes` has the hash of every entry of the block, in order. `entries` has the lines of the entries that are shown. Shown are the blocks with an entry about the sender or the stream, the block that began the epoch of the first of them, and every later block that begins an epoch.
+3. `{"head"}`: base64 of the newest signed header.
+
+The copy of the whole ledger is a tar file of the blocks, each under its name.
+
+## The file of openings
+
+`vor-verify --who <file>` reads JSON Lines: `{"ref":"vp_...","opening":{"id","kind","name","salt"}}`. An opening counts only when its hash is the `commit` of a `person` entry with that reference.
+
+## The fixed files
+
+| File in `testdata/format/` | What it is |
+|---|---|
+| `ledger/` | Nine blocks |
+| `run.jsonl`, `run.vor.jsonl` | The export of a run of that ledger |
+| `keys.json` | The run, the device, and the ids of the keys of the sender and of Vör |
+| `who.jsonl` | One opening |
+| `split/a.txt`, `split/b.txt` | Two signed headers of block 3 with two hashes |
+
+The keys of these files are made from fixed seeds in the tests. They protect nothing.

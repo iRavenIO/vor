@@ -139,14 +139,14 @@ func TestEntry(t *testing.T) {
 	entries, _ := d.Entries(t, 1, 0)
 	require.NotEmpty(t, entries)
 	for _, want := range entries {
-		got, ok := verify.Entry(want.Body, want.ID)
+		got, ok := verify.InstallEntry(want.Body, want.ID)
 		require.True(t, ok)
 		require.Equal(t, want, got)
 	}
 	for _, none := range [][]byte{nil, []byte("entry"), []byte(`[]`), []byte(`{"kind":"run-head"}`), []byte(`{"ts":1}`)} {
-		_, ok := verify.Entry(none, 1)
+		_, ok := verify.InstallEntry(none, 1)
 		require.False(t, ok, string(none))
 	}
-	_, ok := verify.Entry(entries[0].Body, 0)
+	_, ok := verify.InstallEntry(entries[0].Body, 0)
 	require.False(t, ok)
 }

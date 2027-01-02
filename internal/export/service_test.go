@@ -298,12 +298,14 @@ func TestExport_OfARun(t *testing.T) {
 		require.NoError(t, json.Unmarshal(scan.Bytes(), &line))
 		lines = append(lines, line)
 	}
-	// The blocks 2 and 4 speak of the run: the one the index knew, and the one it had not reached. The head is the newest.
-	require.Len(t, lines, 4)
+	// Block 1 began the epoch. The blocks 2 and 4 speak of the run: the one the index knew, and the one it had not
+	// reached. The head is the newest.
+	require.Len(t, lines, 5)
+	require.Equal(t, "aDE=", lines[1]["header"])
 	require.Equal(t, []any{"tnt_one", "https://odin.example", device, run}, []any{lines[0]["tenant"], lines[0]["origin"], lines[0]["device_id"], lines[0]["stream"]})
-	require.Equal(t, "aDI=", lines[1]["header"])
-	require.Equal(t, "aDQ=", lines[2]["header"])
-	require.Equal(t, map[string]any{"head": "aDQ="}, lines[3])
+	require.Equal(t, "aDI=", lines[2]["header"])
+	require.Equal(t, "aDQ=", lines[3]["header"])
+	require.Equal(t, map[string]any{"head": "aDQ="}, lines[4])
 
 	// The row knows the files and the newest block, and the command names the run file and who asked.
 	row := w.rows[asked.ID]
