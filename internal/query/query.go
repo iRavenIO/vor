@@ -80,6 +80,8 @@ type Service struct {
 	// Notes says which entry names a note, and Texts opens the note.
 	Notes Notes
 	Texts Texts
+	// Holds says where the entries of the holds lie.
+	Holds Holds
 }
 
 // Notes are the rows of the notes. *store.Notes is one.

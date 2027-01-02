@@ -467,7 +467,7 @@ func (p *program) newNotes(o *areas) *ingestion.NoteKeeper {
 // newRules makes what knows the classes and the holds.
 func (p *program) newRules(o *objects) *ingestion.Rules {
 	return ingestion.NewRules(ingestion.RulesOptions{Rows: &store.Rules{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
-		Chain: ledger.Reader{Objects: o, Keys: p.epochKeys}, Alerts: Alerts{Queue: p.queue}, Clock: clock.System{}})
+		Chain: ledger.Reader{Objects: o, Keys: p.epochKeys}, Alerts: Alerts{Queue: p.queue}, Events: p.queue, Clock: clock.System{}})
 }
 
 // newEntered makes what knows the settings that the ledger has.

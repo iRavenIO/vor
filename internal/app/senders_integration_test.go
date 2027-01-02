@@ -145,7 +145,7 @@ func (s *sending) copy(t *testing.T) *sendingCopy {
 		Keys: segments, Exports: &store.Exports{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}},
 		Files: area, Events: q, Clock: clock.System{}, KeepDays: func() int64 { return 35 }}
 	rules := ingestion.NewRules(ingestion.RulesOptions{Rows: &store.Rules{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}},
-		Chain: s.reader, Alerts: s.alerts, Clock: clock.System{}})
+		Chain: s.reader, Alerts: s.alerts, Events: q, Clock: clock.System{}})
 	notes := &ingestion.NoteKeeper{Rows: &store.Notes{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}}, Chain: s.reader, Files: objects,
 		Clock: clock.System{}, Ready: rules.Ready, KeepDays: func() int64 { return 3650 }, CopyDays: func() int64 { return 35 }}
 	l := ledger.New(ledger.Options{Newest: &newestHead{cache: s.stack.Cache(), tenant: s.stack.Tenant},

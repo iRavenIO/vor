@@ -370,7 +370,7 @@ func (w *world) copy() *copyOf {
 	segments := segment.New(segment.Options{Sealed: w.store, Working: w.store, Sealer: noSeal{}, Clock: w.clock, Tenant: "tnt_one"})
 	deletions := &Deleter{Rows: w.ended, Chain: w.reader(), Keys: segments, Exports: w.taken, Files: w.store, Events: w.told, Clock: w.clock,
 		KeepDays: func() int64 { return 35 }}
-	rules := NewRules(RulesOptions{Rows: w.ruled, Chain: w.reader(), Alerts: w.told, Clock: w.clock})
+	rules := NewRules(RulesOptions{Rows: w.ruled, Chain: w.reader(), Alerts: w.told, Events: w.told, Clock: w.clock})
 	notes := &NoteKeeper{Rows: w.noteRows, Chain: w.reader(), Files: w.store, Clock: w.clock, Ready: rules.Ready,
 		KeepDays: func() int64 { return w.keepNotes }, CopyDays: func() int64 { return 35 }}
 	seen := func(ctx context.Context, b *ledger.Block) error {

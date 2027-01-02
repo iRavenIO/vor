@@ -34,7 +34,7 @@ func (r *ruledRows) Load(context.Context) (int64, []domain.ClassChange, []domain
 	return r.applied, slices.Clone(r.changes), slices.Clone(r.holds), nil
 }
 
-func (r *ruledRows) Apply(_ context.Context, from, n int64, changes []domain.ClassChange, held []domain.Hold, released []string) (bool, error) {
+func (r *ruledRows) Apply(_ context.Context, from, n int64, changes []domain.ClassChange, held []domain.Hold, released []domain.Release) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.down {
@@ -44,7 +44,9 @@ func (r *ruledRows) Apply(_ context.Context, from, n int64, changes []domain.Cla
 		return false, nil
 	}
 	r.changes, r.holds = append(r.changes, changes...), append(r.holds, held...)
-	r.holds = slices.DeleteFunc(r.holds, func(h domain.Hold) bool { return slices.Contains(released, h.ID) })
+	r.holds = slices.DeleteFunc(r.holds, func(h domain.Hold) bool {
+		return slices.ContainsFunc(released, func(r domain.Release) bool { return r.Hold == h.ID })
+	})
 	r.applied = n
 	return true, nil
 }
@@ -295,7 +297,7 @@ func TestRules_AnOldHold(t *testing.T) {
 		"tables with one that the ledger has not": {&ruledRows{applied: 2, holds: []domain.Hold{stands}}, 1},
 	} {
 		alerts := &told{on: map[string]map[string]any{}, raised: map[string]int{}, events: map[string][]string{}}
-		r := NewRules(RulesOptions{Rows: c.rows, Chain: chain, Alerts: alerts, Clock: testkit.Clock(start)})
+		r := NewRules(RulesOptions{Rows: c.rows, Chain: chain, Alerts: alerts, Events: alerts, Clock: testkit.Clock(start)})
 		r.Seen(chain[9_999]) // the copy starts at the mark
 		require.Equal(t, "state_unknown", codeOf(r.Judge([][]ledger.Entry{{entryOf(t, hold)}})[0]), name)
 		require.NoError(t, r.Ready(t.Context()), name)
@@ -392,7 +394,7 @@ func TestHeads_ATombstoneBeforeTheHead(t *testing.T) {
 
 // A segment that comes while the history is read is known to the judge: its key is not destroyed with the earlier ones.
 func TestRules_ASegmentWhileTheHistoryIsRead(t *testing.T) {
-	r := NewRules(RulesOptions{Rows: &ruledRows{}, Chain: longChain{}, Alerts: &told{}, Clock: testkit.Clock(start)})
+	r := NewRules(RulesOptions{Rows: &ruledRows{}, Chain: longChain{}, Alerts: &told{}, Events: &told{}, Clock: testkit.Clock(start)})
 	r.known = true
 	id := streamID{device(1), runA}
 	// Both have the data key of the same month.

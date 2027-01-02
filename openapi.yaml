@@ -323,6 +323,82 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Deletion" }
         "default": { $ref: "#/components/responses/Error" }
+  /vor/v1/acts/holds:
+    post:
+      operationId: createHold
+      summary: Sets a hold, so that nothing in its scope ends (vor.holds.write, which the owner and an admin have).
+      description: |
+        Takes Idempotency-Key. The ledger gets an entry `hold` with the scope, the hash of the reason and who acted. Until
+        its release every deletion in its scope answers 409 held. A hold shortens nothing and lifts no floor.
+        Each scope takes exactly the members that it needs, and refuses the others with 400 invalid_request:
+        `stream` takes sender and stream, `sender` takes sender, `person` takes ref, and `tenant` takes none.
+        Errors: 404 sender_not_found, 404 stream_not_found, 404 person_not_found when no sender belongs to the
+        reference, 409 version_conflict, 503 state_unknown, 503 ledger_behind, 503 store_unavailable.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [scope, reason]
+              additionalProperties: false
+              properties:
+                scope: { type: string, enum: [stream, sender, person, tenant] }
+                sender: { $ref: "#/components/schemas/SenderID" }
+                stream: { type: string, description: "the id of a run, or install" }
+                ref: { type: string, pattern: "^vp_", description: "the reference of the person who owns the senders" }
+                reason: { type: string, description: "kept beside the ledger, as the reason of a deletion" }
+      responses:
+        "200":
+          description: the hold
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, scope, state, block]
+                properties:
+                  id: { type: string, pattern: "^vh_" }
+                  scope: { type: string, enum: [stream, sender, person, tenant] }
+                  state: { type: string, enum: [stands] }
+                  sender: { $ref: "#/components/schemas/SenderID" }
+                  device_id: { type: string, format: uuid }
+                  stream: { type: string }
+                  ref: { type: string }
+                  block: { type: integer, description: "the block of the entry" }
+        "default": { $ref: "#/components/responses/Error" }
+  /vor/v1/acts/holds/{id}/release:
+    post:
+      operationId: releaseHold
+      summary: Ends a hold (vor.holds.write).
+      description: |
+        Takes Idempotency-Key. The ledger gets an entry `release` with the hash of the reason and who acted. The entry of
+        the hold stays. Errors: 404 hold_not_found (also a hold that was released), 409 version_conflict, 503
+        state_unknown, 503 ledger_behind, 503 store_unavailable.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, pattern: "^vh_" } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              additionalProperties: false
+              properties:
+                reason: { type: string }
+      responses:
+        "200":
+          description: the end of the hold
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, state, released_block]
+                properties:
+                  id: { type: string, pattern: "^vh_" }
+                  state: { type: string, enum: [released] }
+                  released_block: { type: integer, description: "the block of the entry" }
+        "default": { $ref: "#/components/responses/Error" }
   /vor/v1/acts/senders/{id}/streams/{stream}/delete:
     post:
       operationId: deleteStream
@@ -661,6 +737,29 @@ paths:
                   at: { type: string, format: date-time, description: "when it was written" }
                   block: { type: integer, description: "the block with the entry that names it" }
         "default": { $ref: "#/components/responses/Error" }
+  /vor/v1/holds:
+    get:
+      operationId: listHolds
+      summary: The holds, with their state (vor.ledger.read).
+      description: |
+        Oldest first. What is shown comes from the signed blocks. A reason is read with its note (getNote).
+        Errors: 503 store_unavailable.
+      parameters:
+        - { name: state, in: query, schema: { type: string, enum: [stands] }, description: "leaves out those that were released" }
+        - { $ref: "#/components/parameters/Cursor" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: a page of holds
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [holds]
+                properties:
+                  next_cursor: { type: string }
+                  holds: { type: array, items: { $ref: "#/components/schemas/Hold" } }
+        "default": { $ref: "#/components/responses/Error" }
   /vor/v1/ledger/head:
     get:
       operationId: getLedgerHead
@@ -770,6 +869,24 @@ components:
         state: { type: string, enum: [asked] }
         asked_at: { type: string, format: date-time }
         ends_at: { type: string, format: date-time, description: "after this nobody can confirm it" }
+    Hold:
+      type: object
+      required: [id, scope, state, block, at, note]
+      properties:
+        id: { type: string, pattern: "^vh_" }
+        scope: { type: string, enum: [stream, sender, person, tenant] }
+        state: { type: string, enum: [stands, released] }
+        device_id: { type: string, format: uuid }
+        stream: { type: string }
+        ref: { type: string, description: "the person whose senders are held" }
+        block: { type: integer, description: "the block of the hold" }
+        at: { type: string, format: date-time }
+        by: { type: string, description: "the reference of who set it" }
+        note: { type: string, description: "the note with the reason" }
+        released_block: { type: integer }
+        released_at: { type: string, format: date-time }
+        released_by: { type: string }
+        released_note: { type: string }
     Deletion:
       type: object
       required: [id, sender, device_id, stream, first, last, cause, block, at, state, remains]

@@ -6,9 +6,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/iRavenIO/aviary/go/record"
 	"github.com/iRavenIO/odin/pkg/clock"
 	"github.com/iRavenIO/odin/pkg/errs"
 	"github.com/iRavenIO/odin/pkg/logx"
+	"github.com/iRavenIO/odin/pkg/queue"
 	"github.com/iRavenIO/vor/internal/domain"
 	"github.com/iRavenIO/vor/internal/ledger"
 )
@@ -26,7 +28,7 @@ type RuleRows interface {
 	Load(ctx context.Context) (applied int64, changes []domain.ClassChange, holds []domain.Hold, err error)
 	// Apply writes what the blocks after from and up to n say, all or nothing. It gives false and writes nothing when
 	// the tables do not stand at from any more.
-	Apply(ctx context.Context, from, n int64, changes []domain.ClassChange, held []domain.Hold, released []string) (bool, error)
+	Apply(ctx context.Context, from, n int64, changes []domain.ClassChange, held []domain.Hold, released []domain.Release) (bool, error)
 	// Empty removes every row, so that the tables stand at no block.
 	Empty(ctx context.Context) error
 }
@@ -36,6 +38,7 @@ type RulesOptions struct {
 	Rows   RuleRows
 	Chain  Chain
 	Alerts ledger.Alerts
+	Events Events
 	Clock  clock.Clock
 }
 
@@ -160,6 +163,32 @@ func states(e ledger.Entry, after rules) bool {
 	return !has || state == after.digest()
 }
 
+// withState gives an entry of these kinds with the digest of the rules after it. The judge refuses it when another one came first.
+func (r *Rules) withState(members ...record.Member) (record.Value, error) {
+	bare, err := ledger.NewEntry(record.ObjectValue(members...))
+	if err != nil {
+		return record.Value{}, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.fresh() {
+		return record.Value{}, errMoved
+	}
+	after := r.now.clone()
+	if err := after.fold(bare, r.n+1, 0, r.o.Clock.Now().UnixMicro()); err != nil {
+		return record.Value{}, errMoved
+	}
+	return record.ObjectValue(append(members, text("state", after.digest()))...), nil
+}
+
+// stands tells whether a hold stands.
+func (r *Rules) stands(id string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, ok := r.now.holds[id]
+	return ok
+}
+
 func (r *Rules) kick() {
 	select {
 	case r.wake <- struct{}{}:
@@ -277,11 +306,18 @@ type read struct {
 	to       int64
 	changes  []domain.ClassChange
 	held     []domain.Hold
-	released []string
+	released []domain.Release
+	events   []ruleEvent
 	// marked is the digest of the rules after the block that was asked for, when the pass came so far.
 	marked string
 	// broken tells that an entry is not one that the entries before it allow.
 	broken bool
+}
+
+// ruleEvent is the event of a hold that was set or released.
+type ruleEvent struct {
+	subject, id, hold string
+	block             int64
 }
 
 // forward reads the blocks after from into the rules, and notes the digest after the block mark.
@@ -310,8 +346,10 @@ func (r *Rules) forward(ctx context.Context, from int64, start rules, mark int64
 				out.changes = append(out.changes, changes[len(changes)-1])
 			case kindHold:
 				out.held = append(out.held, out.rules.holds[text("id")])
+				out.events = append(out.events, ruleEvent{"odin.vor.hold.set", entryID("evt", b.N, i, e), text("id"), b.N})
 			case kindRelease:
-				out.released = append(out.released, text("hold"))
+				out.released = append(out.released, domain.Release{Hold: text("hold"), Block: b.N, Place: i})
+				out.events = append(out.events, ruleEvent{"odin.vor.hold.released", entryID("evt", b.N, i, e), text("hold"), b.N})
 			}
 		}
 		out.to = b.N
@@ -393,6 +431,13 @@ func (r *Rules) keep(ctx context.Context) error {
 		return nil
 	}
 	if got.to > applied {
+		// The events go before the tables say that their blocks are done, so a copy that stops in between loses none. The next
+		// one sends them again under the same ids.
+		for _, t := range got.events {
+			if err := r.o.Events.PublishAs(ctx, t.subject, t.id, queue.Actor{}, map[string]any{"hold_id": t.hold, "block": t.block}); err != nil {
+				return unavailable(err)
+			}
+		}
 		// Another copy may be first. Its rows are held against the ledger at the next look.
 		if _, err := r.o.Rows.Apply(ctx, applied, got.to, got.changes, got.held, got.released); err != nil {
 			return unavailable(err)

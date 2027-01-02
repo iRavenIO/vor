@@ -324,10 +324,14 @@ func (s *Service) enrolment(by caller, sort string, signed []byte, st domain.Sta
 }
 
 func (s *Service) append(ctx context.Context, by caller, of entries) error {
+	_, err := s.appended(ctx, by, of)
+	return err
+}
+
+func (s *Service) appended(ctx context.Context, by caller, of entries) (*ledger.Receipt, error) {
 	ctx, cancel := context.WithTimeout(ctx, actFor)
 	defer cancel()
-	_, err := s.People.Append(ctx, by.people(), of)
-	return err
+	return s.People.Append(ctx, by.people(), of)
 }
 
 // Own gives a sender of the caller by its device id.

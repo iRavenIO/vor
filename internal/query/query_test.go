@@ -61,6 +61,7 @@ type held struct {
 	// ended are the tombstones, by the device and the stream.
 	ended    map[string][]domain.Deletion
 	endedErr error
+	holds    []domain.Hold
 }
 
 func (h *held) List(_ context.Context, state, owner, after string, limit int) (out []domain.Listed, err error) {
@@ -78,6 +79,18 @@ func (h *held) List(_ context.Context, state, owner, after string, limit int) (o
 // Of gives the tombstones of a stream that a test put there.
 func (h *held) Of(_ context.Context, device, stream string) ([]domain.Deletion, error) {
 	return h.ended[device+"/"+stream], h.endedErr
+}
+
+func (h *held) Holds(_ context.Context, standing bool, after string, limit int) (out []domain.Hold, err error) {
+	if h.noTables {
+		return nil, errAway
+	}
+	for _, is := range h.holds {
+		if is.ID > after && (!standing || is.Released.Block == 0) && len(out) < limit {
+			out = append(out, is)
+		}
+	}
+	return out, nil
 }
 
 func (h *held) One(_ context.Context, id string) (domain.Listed, bool, error) {
@@ -230,7 +243,7 @@ func newWorld(t *testing.T) *world {
 	cache := testkit.Cache(clock)
 	issuer := testkit.NewIssuer(t, cache, clock)
 	w := &world{t: t, h: &held{records: map[string][]domain.Held{}, stretches: map[string][]domain.Stretch{}, segments: map[string]segment.Content{}}}
-	service := &Service{Senders: w.h, Index: w.h, Segments: w.h, Chain: w.h, Marks: w.h, Deletions: w.h}
+	service := &Service{Senders: w.h, Index: w.h, Segments: w.h, Chain: w.h, Marks: w.h, Deletions: w.h, Holds: w.h}
 	w.service = service
 	rt := authz.NewRouter(authz.Deps{Limits: httpx.Limits{Product: "vor", Cache: cache, Clock: clock, Proxies: 1}, BaseURL: issuer.Base,
 		InstallState: func(context.Context) (string, error) { return "installed", nil }, Verifier: issuer.Verifier()})

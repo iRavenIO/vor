@@ -52,6 +52,9 @@ func Register(rt *authz.Router, service func() *Service) {
 	rt.Handle("POST /vor/v1/acts/senders/{id}/streams/{stream}/delete", with(deleteStream), authz.Rule{Permission: "vor.records.delete"},
 		httpx.Idempotent())
 	rt.Handle("POST /vor/v1/acts/deletions/{id}/confirm", with(confirmDeletion), authz.Rule{Permission: "vor.records.confirm"}, httpx.Idempotent())
+	holds := authz.Rule{Permission: "vor.holds.write"}
+	rt.Handle("POST /vor/v1/acts/holds", with(createHold), holds, httpx.Idempotent())
+	rt.Handle("POST /vor/v1/acts/holds/{id}/release", with(releaseHold), holds, httpx.Idempotent())
 	rt.Handle("POST /vor/v1/acts/ledger/restore", with(acceptRestore), authz.Rule{Permission: "vor.ledger.restore"}, httpx.Idempotent())
 }
 
@@ -281,6 +284,41 @@ func confirmDeletion(s *Service, w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	return answerDeleted(w, is)
+}
+
+func createHold(s *Service, w http.ResponseWriter, r *http.Request) error {
+	var in HoldAsked
+	if err := httpx.Decode(r, &in, 0); err != nil {
+		return err
+	}
+	is, err := s.Hold(r.Context(), by(r), in)
+	if err != nil {
+		return err
+	}
+	out := map[string]any{"id": is.ID, "scope": is.Scope, "state": domain.HoldStands, "block": is.Block}
+	for name, value := range map[string]string{"sender": in.Sender, "device_id": is.Device, "stream": is.Stream, "ref": is.Ref} {
+		if value != "" {
+			out[name] = value
+		}
+	}
+	return httpx.JSON(w, http.StatusOK, out)
+}
+
+func releaseHold(s *Service, w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Reason string `json:"reason"`
+	}
+	if err := httpx.Decode(r, &in, 0); err != nil {
+		return err
+	}
+	if note.Check(in.Reason) != nil {
+		return httpx.Invalid("reason")
+	}
+	is, err := s.Release(r.Context(), by(r), r.PathValue("id"), in.Reason)
+	if err != nil {
+		return err
+	}
+	return httpx.JSON(w, http.StatusOK, map[string]any{"id": is.Hold, "state": domain.HoldReleased, "released_block": is.Block})
 }
 
 func answerDeleted(w http.ResponseWriter, is Deleted) error {
