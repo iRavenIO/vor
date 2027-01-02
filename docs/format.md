@@ -71,7 +71,6 @@ Entries that `vor-verify` reads and that a later version writes:
 |---|---|
 | `tombstone` | For a person: `ref`, `by` |
 | `retention` | `class` (name), `min_days`, `max_days` (optional), `ground` (`law`, `claims`, `policy`), `from` (time from which it counts; absent: the time of its block), `state`, `by` |
-
 | `hold` | `id`, `scope` (`stream`, `sender`, `person`, `tenant`), `device_id`, `stream`, `ref` (as the scope needs them), `said`, `note`, `state`, `by` |
 | `release` | `hold` (the id), `said`, `note`, `state`, `by` |
 

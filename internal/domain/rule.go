@@ -27,7 +27,18 @@ type Hold struct {
 	ID, Scope string
 	// Device is named by the scopes stream and sender, Stream by stream, and Ref, the reference of a person, by person.
 	Device, Stream, Ref string
-	Block               int64
+	// Block and Place say where its entry lies.
+	Block int64
+	Place int
+	// Released says where the entry of its release lies, and is zero while the hold stands.
+	Released Release
+}
+
+// Release is the end of a hold.
+type Release struct {
+	Hold  string
+	Block int64
+	Place int
 }
 
 // The scopes of a hold.
@@ -36,6 +47,12 @@ const (
 	HoldSender = "sender"
 	HoldPerson = "person"
 	HoldTenant = "tenant"
+)
+
+// The states of a hold as it is shown.
+const (
+	HoldStands   = "stands"
+	HoldReleased = "released"
 )
 
 // Covers tells whether a stream of a sender with this owner is in the scope of the hold.

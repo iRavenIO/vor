@@ -7,8 +7,10 @@ entry.clock 1
 entry.epoch 1
 entry.export 1
 entry.fork 1
+entry.hold 1
 entry.idle 1
 entry.person 1
+entry.release 1
 entry.segment 1
 entry.sender 1
 entry.setting 1

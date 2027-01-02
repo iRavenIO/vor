@@ -66,6 +66,9 @@ const (
 	KindSetting = "setting"
 	// KindTombstone is the entry that ends records of a stream: their data keys are destroyed.
 	KindTombstone = "tombstone"
+	// KindHold is the entry of a hold, and KindRelease the one that ends it.
+	KindHold    = "hold"
+	KindRelease = "release"
 )
 
 // Folder is where the blocks lie in the sealed area.

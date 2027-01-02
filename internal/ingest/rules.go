@@ -15,11 +15,11 @@ import (
 	"github.com/iRavenIO/vor/internal/ledger"
 )
 
-// The kinds that say what a deletion is judged by. This version reads them and writes none of them.
+// The kinds that say what a deletion is judged by. This version writes the holds and their releases, and reads all.
 const (
 	kindRetention = "retention"
-	kindHold      = "hold"
-	kindRelease   = "release"
+	kindHold      = ledger.KindHold
+	kindRelease   = ledger.KindRelease
 	kindChecked   = "checked"
 )
 
@@ -146,7 +146,7 @@ func (r rules) fold(e ledger.Entry, n int64, place int, at int64) error {
 		r.classes[name] = append(r.classes[name], domain.ClassChange{Class: name, From: from, At: at, MinDays: minDays, MaxDays: maxDays,
 			Ground: ground, Block: n, Place: place})
 	case kindHold:
-		h := domain.Hold{ID: text("id"), Scope: text("scope"), Device: text("device_id"), Stream: text("stream"), Ref: text("ref"), Block: n}
+		h := domain.Hold{ID: text("id"), Scope: text("scope"), Device: text("device_id"), Stream: text("stream"), Ref: text("ref"), Block: n, Place: place}
 		if _, stands := r.holds[h.ID]; h.ID == "" || h.Scope == "" || stands {
 			return fmt.Errorf("%w: a hold has no id or no scope, or it stands already", errRule)
 		}

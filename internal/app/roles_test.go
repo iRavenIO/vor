@@ -18,6 +18,7 @@ func TestRoles(t *testing.T) {
 		"vor.content.read":    {true, true, false, false},
 		"vor.export":          {true, true, false, false},
 		"vor.records.confirm": {true, true, false, false},
+		"vor.holds.write":     {true, true, false, false},
 		"vor.records.delete":  {true, false, false, false},
 		"vor.ledger.restore":  {true, false, false, false},
 		"vor.send":            {false, false, false, false},

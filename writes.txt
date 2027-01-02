@@ -2,8 +2,10 @@ entry.clock
 entry.epoch
 entry.export
 entry.fork
+entry.hold
 entry.idle
 entry.person
+entry.release
 entry.segment
 entry.sender
 entry.setting

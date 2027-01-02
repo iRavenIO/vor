@@ -278,6 +278,28 @@ var kinds = map[string]object{
 		"said":   {form: hashed{}, optional: true},
 		"note":   {form: id("vnt"), optional: true},
 	},
+	// Nothing in the scope of a hold is deleted until its release. state is the digest of the classes and the holds after the
+	// entry. Which of the members a scope needs is for package ingest to ask.
+	KindHold: {
+		"kind":      {form: words{KindHold}},
+		"id":        {form: id("vh")},
+		"scope":     {form: words{"stream", "sender", "person", "tenant"}},
+		"device_id": {form: device{}, optional: true},
+		"stream":    {form: stream{}, optional: true},
+		"ref":       {form: id("vp"), optional: true},
+		"said":      {form: hashed{}},
+		"note":      {form: id("vnt")},
+		"state":     {form: hashed{}},
+		"by":        {form: actor},
+	},
+	KindRelease: {
+		"kind":  {form: words{KindRelease}},
+		"hold":  {form: id("vh")},
+		"said":  {form: hashed{}},
+		"note":  {form: id("vnt")},
+		"state": {form: hashed{}},
+		"by":    {form: actor},
+	},
 	KindSetting: {
 		"kind": {form: words{KindSetting}},
 		"name": {form: words(Settings)},
@@ -291,15 +313,15 @@ var kinds = map[string]object{
 var Settings = []string{"vor.backup.keep_days"}
 
 // reserved are the kinds that have a meaning in the form and that this version does not write yet.
-var reserved = []string{"retention", "hold", "release", "access", "review", "alert",
+var reserved = []string{"retention", "access", "review", "alert",
 	"writer", "copy", "witness", "tree", "renewal", "repaired"}
 
 // numbers has the number of the form of each kind, as forms.txt lists it.
 var numbers = map[string]int{kindEpoch: 1, kindIdle: 1, KindPerson: 1, KindSender: 1, KindSegment: 1, KindSetting: 1, KindClock: 1, KindFork: 1,
-	KindTimestamp: 1, KindExport: 1, KindTombstone: 1}
+	KindTimestamp: 1, KindExport: 1, KindTombstone: 1, KindHold: 1, KindRelease: 1}
 
 // written are the kinds that this version writes.
-var written = []string{kindEpoch, kindIdle, KindPerson, KindSender, KindSegment, KindSetting, KindClock, KindFork, KindTimestamp, KindExport, KindTombstone}
+var written = []string{kindEpoch, kindIdle, KindPerson, KindSender, KindSegment, KindSetting, KindClock, KindFork, KindTimestamp, KindExport, KindTombstone, KindHold, KindRelease}
 
 // Forms gives every kind of entry that this version knows, as the name of its line in forms.txt, with its number. A kind
 // without a number has 0, which no line can say.

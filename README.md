@@ -335,9 +335,28 @@ The owner can turn the setting off and then delete alone. So this guards against
 - A hold over the stream, its sender, the person who enrolled the sender, or everything: `409 held` with `details.hold`.
 - A segment that is younger than its retention class keeps it: `409 retained` with `details.until`.
 
-This version reads the entries `retention`, `hold` and `release` and obeys them. It does not write them yet: a later release does, and both may run at once during an upgrade. The classes and the holds come from the ledger. The tables `vor_class` and `vor_hold` only spare the reading: `ingest` holds them each minute against the digest `state` of the ledger. When they differ, the alert `vor.state.differ` rises, the tables are built again from the whole ledger, and until then a deletion answers `503 state_unknown`. A copy that starts walks back to the newest entry with a `state`. While the ledger has none, that is the whole ledger, and deletions wait for it.
+This version reads the entries `retention`, `hold` and `release` and obeys them. It writes the holds and their releases. It does not write `retention` yet: a later release does, and both may run at once during an upgrade. The classes and the holds come from the ledger. The tables `vor_class` and `vor_hold` only spare the reading: `ingest` holds them each minute against the digest `state` of the ledger. When they differ, the alert `vor.state.differ` rises, the tables are built again from the whole ledger, and until then a deletion answers `503 state_unknown`. A copy that starts walks back to the newest entry with a `state`. While the ledger has none, that is the whole ledger, and deletions wait for it.
 
 **The first records only.** A tombstone can end the records 1 to n of a stream and leave the rest: only the data keys that the segments of these records name are destroyed, and a key is that of one month. No route does this yet: it is for the end by age. Such a stream is read from record n + 1 on, `ended_through` says n, and it cannot be checked in place or taken out (`410 stream_deleted` with `details.through`).
+
+## Holds
+
+When a dispute or an investigation begins, the records in its reach must not end. A hold says so, and its release is as visible as its start. The owner and an admin have `vor.holds.write` for it.
+
+`POST /vor/v1/acts/holds` takes `{"scope","reason"}` and what the scope needs. A member that the scope does not need is refused.
+
+| `scope` | It also takes | What it holds |
+|---|---|---|
+| `stream` | `sender`, `stream` | One stream |
+| `sender` | `sender` | Every stream of a sender |
+| `person` | `ref` | Every stream of the senders that this person enrolled |
+| `tenant` | nothing | Everything, the notes too |
+
+- While a hold stands, a deletion in its scope answers `409 held`. It shortens nothing and lifts no floor.
+- `POST /vor/v1/acts/holds/{id}/release` with `{"reason"}` ends it. Another hold over the same records still stands.
+- The ledger has an entry `hold` and an entry `release`, each with who acted and the hash of the reason. The text lies beside the chain and is read with `GET /vor/v1/notes/{id}`.
+- `GET /vor/v1/holds` lists all of them from the ledger, also those that were released. `?state=stands` leaves those out.
+- The events `odin.vor.hold.set` and `.released` hold the id of the hold and the block only. An event can come more than once, always with the same id.
 
 ## Checking the files without Odin
 
