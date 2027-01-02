@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"slices"
 )
 
 // CheckLedger checks a copy of the ledger: every block, and the chain from the first. blocks gives the objects of the
@@ -13,12 +14,16 @@ func CheckLedger(blocks [][]byte, ids []string, who Who) (Report, error) {
 	if len(blocks) == 0 {
 		return r, formless("there is no block")
 	}
-	read := make([]Block, len(blocks))
+	read, bad := make([]Block, len(blocks)), make([]error, len(blocks))
+	some := false
 	for i, data := range blocks {
-		var err error
-		if read[i], err = ReadBlock(data); err != nil {
-			return r, err
+		if read[i], bad[i] = ReadBlock(data); bad[i] != nil {
+			read[i] = Block{}
 		}
+		some = some || bad[i] == nil
+	}
+	if !some {
+		return r, bad[0]
 	}
 	keys, err := vorKeys(read, ids)
 	if err != nil {
@@ -28,9 +33,31 @@ func CheckLedger(blocks [][]byte, ids []string, who Who) (Report, error) {
 	all.whole = true
 	c := &chain{r: &r, origin: read[0].Origin, tenant: read[0].Tenant, keys: keys, whole: true, unknown: map[string]int{}, acts: all,
 		named: func(Entry) bool { return true }}
-	entries := 0
-	for _, b := range read {
-		if !c.block(b) {
+	entries, count := 0, 0
+	for i := 0; i < len(read); i++ {
+		before := *c
+		if bad[i] != nil {
+			n := int64(1)
+			if c.last != nil {
+				n = c.last.N + 1
+			}
+			r.fail(FaultChain, 0, n, "the object is no block, and no later block says that a restore passed it: %v", bad[i])
+		} else if c.stands(read[i]) && len(read[i].passed()) > 0 {
+			r.fail(FaultChain, 0, read[i].N, "the block names objects that a restore passed, and the copy does not hold them")
+		}
+		if r.Fault != nil {
+			// An object that is no block, or not the next one, is passed on the word of a restore alone.
+			*c = before
+			at, ok := c.past(blocks, read, i)
+			if !ok {
+				return r, nil
+			}
+			r.State, r.Fault, i = "", nil, at
+			c.stands(read[i])
+		}
+		b := read[i]
+		count++
+		if !c.says(b) {
 			return r, nil
 		}
 		if b.N == 1 && (len(b.Entries) == 0 || b.Entries[0].Kind != kindEpoch) {
@@ -40,10 +67,10 @@ func CheckLedger(blocks [][]byte, ids []string, who Who) (Report, error) {
 		entries += len(b.Entries)
 	}
 	r.say("ledger of %s, tenant %s", c.origin, c.tenant)
-	r.say("%d blocks with %d entries, the newest is block %d of %s", len(read), entries, c.last.N, when(c.last.At))
+	r.say("%d blocks with %d entries, the newest is block %d of %s", count, entries, c.last.N, when(c.last.At))
 	c.strangers()
 	c.acts.rests(&r)
-	r.Records = int64(len(read))
+	r.Records = int64(count)
 	if len(ids) == 0 {
 		r.State = FitsTogether
 		r.say("no key of Vör was given: the headers were checked with the keys that the copy brings")
@@ -57,54 +84,32 @@ func CheckLedger(blocks [][]byte, ids []string, who Who) (Report, error) {
 // the ledger was given out in two forms.
 const FaultSplit = "split"
 
-// headerOf reads a signed header from a file: the line itself, its base64, or the JSON of a block as the read routes
-// give it, whose member header holds the base64.
-func headerOf(data []byte) (Header, error) {
-	data = bytes.TrimSpace(data)
-	var shown struct {
-		Header string `json:"header"`
-		Head   string `json:"head"`
-	}
-	if json.Unmarshal(data, &shown) == nil && shown.Header+shown.Head != "" {
-		data = []byte(shown.Header + shown.Head)
-	}
-	if signed, err := base64.StdEncoding.DecodeString(string(data)); err == nil {
-		data = signed
-	}
-	return ReadHeader(data)
-}
-
-// headersOf reads the headers between two: a list of blocks as the read routes give them, or one header to a line.
-func headersOf(data []byte) ([]Header, error) {
+// shownBlocks reads the headers between two: a list of blocks as the read routes give them, or one header to a line.
+func shownBlocks(data []byte) ([]Block, error) {
 	var page struct {
-		Blocks []struct {
-			Header string `json:"header"`
-		} `json:"blocks"`
+		Blocks []json.RawMessage `json:"blocks"`
 	}
-	var out []Header
+	var all [][]byte
 	if json.Unmarshal(bytes.TrimSpace(data), &page) == nil && len(page.Blocks) > 0 {
 		for _, b := range page.Blocks {
-			h, err := headerOf([]byte(b.Header))
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, h)
+			all = append(all, b)
 		}
-		return out, nil
+	} else {
+		var err error
+		if all, err = lines(data); err != nil {
+			return nil, err
+		}
 	}
-	all, err := lines(data)
-	if err != nil {
-		return nil, err
-	}
+	var out []Block
 	for _, line := range all {
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
-		h, err := headerOf(line)
+		b, err := shownBlock(line)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, h)
+		out = append(out, b)
 	}
 	return out, nil
 }
@@ -120,75 +125,71 @@ func CheckHeads(a, b, between []byte) (Report, error) {
 			return r, err
 		}
 	}
-	first, err := headerOf(a)
+	one, err := shownBlock(a)
 	if err != nil {
 		return r, err
 	}
-	second, err := headerOf(b)
+	two, err := shownBlock(b)
 	if err != nil {
 		return r, err
 	}
-	if first.N > second.N {
+	first, second := one.Header, two.Header
+	if first.N > second.N || (first.N == second.N && first.Epoch > second.Epoch) {
 		first, second = second, first
 	}
 	r.say("block %d of %s, epoch %d, %s", first.N, when(first.At), first.Epoch, first.Hash)
 	r.say("block %d of %s, epoch %d, %s", second.N, when(second.At), second.Epoch, second.Hash)
 	r.say("the signatures were not checked: a header brings no key. Check a copy of the ledger with its keys to know who signed")
 	if first.Origin != second.Origin || first.Tenant != second.Tenant {
-		r.fail(FaultReceipt, 0, second.N, "the two headers are of two installations or tenants")
+		r.fail(FaultReceipt, 0, 0, "the two headers are of two installations or tenants")
 		return r, nil
 	}
-	split := func(x, y Header) {
-		r.fail(FaultSplit, 0, x.N, "two headers of epoch %d and block %d have two hashes", x.Epoch, x.N)
-		r.say("%s", base64.StdEncoding.EncodeToString(x.Signed))
-		r.say("%s", base64.StdEncoding.EncodeToString(y.Signed))
-	}
-	if first.N == second.N {
-		if first.Epoch == second.Epoch && first.Hash != second.Hash {
-			split(first, second)
-			return r, nil
-		}
+	if first.Hash == second.Hash {
 		r.State = Connected
 		r.say("the two headers are the same block")
 		return r, nil
 	}
-	var given []Header
-	if len(between) > 0 {
-		if given, err = headersOf(between); err != nil {
-			return r, err
-		}
+	given, err := shownBlocks(between)
+	if err != nil {
+		return r, err
 	}
-	// The chain from the first to the second: each header must name the one before it.
-	at := first
-	for n := first.N + 1; n <= second.N; n++ {
-		var next *Header
-		if n == second.N {
-			next = &second
-		}
-		for i := range given {
-			if given[i].N != n {
-				continue
-			}
-			// A header between that is the same block as an end, with another hash, is a split too.
-			if next != nil && given[i].Epoch == next.Epoch && given[i].Hash != next.Hash {
-				split(given[i], *next)
+	// Numbers are used again after a restore, so a block is named by its epoch and its number together. One that is
+	// the same block as an end, with another hash, is a split.
+	for _, x := range append([]Block{{Header: first}}, given...) {
+		for _, end := range []Header{first, second} {
+			if x.N == end.N && x.Epoch == end.Epoch && x.Hash != end.Hash {
+				r.fail(FaultSplit, 0, x.N, "two headers of epoch %d and block %d have two hashes", x.Epoch, x.N)
+				r.say("%s", base64.StdEncoding.EncodeToString(x.Signed))
+				r.say("%s", base64.StdEncoding.EncodeToString(end.Signed))
 				return r, nil
 			}
-			if next == nil {
-				next = &given[i]
-			}
 		}
-		if next == nil {
-			r.fail(FaultChain, 0, n, "the header of block %d is missing: give the headers between with --headers", n)
-			return r, nil
-		}
-		if next.Prev != at.Hash || next.At < at.At || next.Origin != at.Origin || next.Tenant != at.Tenant {
-			r.fail(FaultChain, 0, n, "block %d does not follow block %d", n, at.N)
-			return r, nil
-		}
-		at = *next
 	}
-	r.State = Connected
-	r.say("the chain connects block %d to block %d", first.N, second.N)
+	given = append(given, one, two)
+	at, joined := joins(first, second, given)
+	if joined {
+		r.State = Connected
+		r.say("the chain connects block %d to block %d", first.N, second.N)
+		return r, nil
+	}
+	if first.Epoch != second.Epoch {
+		old, newer := first, second
+		if old.Epoch > newer.Epoch {
+			old, newer = newer, old
+		}
+		if by, ok := gaveUp(old, newer, given); ok {
+			r.State = Lost
+			r.sayRestore(by)
+			r.say("block %d of epoch %d was lost in the restore that block %d accepted", old.N, old.Epoch, by.N)
+			return r, nil
+		}
+		r.say("the headers are of two epochs: when a restore lies between them, give the block that began the later epoch, with its entries, " +
+			"and the headers after it with --headers")
+	}
+	if slices.ContainsFunc(given, func(b Block) bool { return b.N == at.N+1 }) {
+		r.fail(FaultChain, 0, at.N+1, "block %d does not follow block %d", at.N+1, at.N)
+	} else {
+		r.fail(FaultChain, 0, at.N+1, "the header of block %d is missing: give the headers between with --headers", at.N+1)
+	}
 	return r, nil
 }

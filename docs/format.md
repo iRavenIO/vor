@@ -29,7 +29,7 @@ The header is canonical JSON with exactly these members:
 | `clock` | text | Only when it has a value: the state of that clock |
 | `count` | whole number | How many entries the block has |
 | `entries` | hash | The hash (zero byte first) over the raw 48 bytes of the hash of each entry, joined in order |
-| `epoch` | whole number | The epoch of the keys that signed it. This version writes 1 |
+| `epoch` | whole number | Begins at 1, and is one more, or several more, after each accepted restore. The first entry of the first block of an epoch is `epoch` |
 | `n` | whole number | The number of the block, from 1 |
 | `origin` | text | The base address of the installation |
 | `prev` | hash | The hash of the header of block n-1, over its line **without the member `signatures`**. In block 1 it is 96 zeros |
@@ -48,7 +48,7 @@ An entry is canonical JSON of an object with a member `kind`. A reader that does
 
 | Kind | Members |
 |---|---|
-| `epoch` | `reason` (`first`), `from` (whole number: the first block of the epoch), `previous` (list of hashes), `keys` (list of keys in full: the receipt keys that sign the blocks). Block 1 begins with it |
+| `epoch` | `reason` (`first`, `restored`), `from` (whole number: the first block of the epoch), `previous` (list of hashes: the ids of the keys of the epoch before), `keys` (list of keys in full: the receipt keys that sign the blocks). Block 1 begins with it. For `restored` also `by` (the owner who accepted it), `behind` (list of `epoch`, `n` and `hash`: the later blocks that were known) and `skipped` (list of `n` and `digest`: see below) |
 | `idle` | none. It keeps the chain moving when nothing happens |
 | `person` | `ref` (reference), `commit` (hash of the opening, see below) |
 | `sender` | `act` (`enrolled`, `approved`, `retired`, `linked`, `forked`), `id` (`snd_` and 26 characters), `device_id` (UUID in lower case), `by` (actor); where the act has them: `owner` (reference), `sort` (`device`, `core`, `service`, `collector`), `keys` (list of keys in full), `statement` (base64 of a signed key statement, `aviary-key-change/v1`), `class`, `previous` (id of a sender), `said` (hash), `note` (`vnt_` and 26 characters) |
@@ -60,6 +60,10 @@ An entry is canonical JSON of an object with a member `kind`. A reader that does
 | `setting` | `name`, `old`, `new`, `by` |
 | `tombstone` | For records: `device_id`, `stream`, `first`, `last` (the records that ended), `head` (hash of record `last`), `cause` (`request`, `retention`, `erasure`), `by`, `said` (hash of the reason), `note` (`vnt_` and 26 characters: the text beside the chain). The data keys of those records are destroyed, so their segments stay and open no more |
 | `tombstone` | For a note: `note` (the note that ended), `cause` (`request`, `retention`), `by`. It has no `device_id`, no `stream` and no `ref`: in a tombstone that has one of them, `note` is the reason. The object of the note is removed |
+
+**After a restore.** When an older copy of the object store was put back, an owner can accept the loss. The next block then begins a new epoch with the entry `epoch` and the reason `restored`. Numbers above the last block that is left are used again, so a block is named by its epoch and its number together.
+
+An object that stands right before that block and is no block, or not the next one, stays where it is. `skipped` names each of them in the order of the numbers, with `digest`: SHA-384 of the bytes of the object, written as a hash. The block names as `prev` the last block before these objects, or the zeros where there is none. A reader passes such an object only when the next block names it so. A number that is missing, or an object that is no block and that nothing names, is a fault.
 
 Entries that `vor-verify` reads and that a later version writes:
 

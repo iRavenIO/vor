@@ -3,6 +3,7 @@ package ledger
 import (
 	"bufio"
 	"context"
+	"crypto/sha512"
 	"errors"
 	"fmt"
 	"io"
@@ -111,25 +112,115 @@ func (r Reader) open(ctx context.Context, n int64, data []byte) (*Block, error) 
 	return b, nil
 }
 
-// Blocks calls each with every block after n, in order and checked against the one before it.
-func (r Reader) Blocks(ctx context.Context, n int64, each func(b *Block) error) error {
-	var last *Block
-	return r.after(ctx, n, func(found int64) error {
-		if found != n+1 {
-			return &damaged{n + 1, errMissing}
+// maxSkipped is how many objects in a row that are no blocks a restore can pass.
+const maxSkipped = 1000
+
+// walk goes over the objects of the ledger in the order of their numbers. An object that is no block, or not the next one,
+// is passed only when the next block says that a restore did so.
+type walk struct {
+	r Reader
+	// n is the number of the last object. before is the last block, or nil where that is not known.
+	n      int64
+	before *Header
+	hash   record.Hash
+	// held are the objects that are in doubt, and why says what is wrong with the first.
+	held []int64
+	why  error
+	// over is set when nothing after the first object in doubt is read any more, because too many are, or because an earlier
+	// walk was stuck at the object stuck. Then only the last number is looked for.
+	over  bool
+	stuck int64
+}
+
+// step reads the object of the next number. It gives no block while an object is in doubt.
+func (w *walk) step(ctx context.Context, found int64) (*Block, error) {
+	if found != w.n+1 && w.why == nil {
+		return nil, &damaged{w.n + 1, errMissing}
+	}
+	if w.over = w.over || found != w.n+1; w.over {
+		w.n = found
+		return nil, nil
+	}
+	b, err := w.r.Block(ctx, found)
+	if err == nil {
+		err = w.fits(ctx, b)
+	}
+	if err == nil {
+		w.n, w.before, w.hash, w.held, w.why = found, &b.Header, b.Hash, nil, nil
+		return b, nil
+	}
+	if !errors.Is(err, ErrBehind) && !errors.Is(err, ErrNewer) {
+		return nil, err
+	}
+	if w.why == nil {
+		w.why = err
+	}
+	w.n, w.held = found, append(w.held, found)
+	w.over = len(w.held) > maxSkipped || w.held[0] == w.stuck
+	return nil, nil
+}
+
+// end tells what is wrong when no block came that settles the doubt.
+func (w *walk) end() error { return w.why }
+
+// fits checks the place of a block, and that the objects in doubt are those that it names.
+func (w *walk) fits(ctx context.Context, b *Block) error {
+	skipped := b.Skipped()
+	switch {
+	case w.before != nil:
+		if err := b.Follows(*w.before, w.hash); err != nil {
+			return &damaged{b.N, err}
 		}
-		b, err := r.Block(ctx, found)
+	case len(w.held) > 0 && w.held[0] == 1 && b.Prev != record.Hash{}:
+		return &damaged{b.N, errors.New("it names a block before the first one")}
+	}
+	// Where the reading began between the objects that were passed, only the later ones were seen.
+	if len(w.held) > len(skipped) || (w.before != nil && len(w.held) != len(skipped)) {
+		return &damaged{b.N, errors.New("it does not name the objects before it")}
+	}
+	for i, s := range skipped[len(skipped)-len(w.held):] {
+		if s.N != w.held[i] {
+			return &damaged{b.N, errors.New("it does not name the objects before it")}
+		}
+		digest, err := w.r.digest(ctx, s.N)
 		if err != nil {
 			return err
 		}
-		if last != nil {
-			if err := b.Follows(last.Header, last.Hash); err != nil {
-				return &damaged{found, err}
-			}
+		if digest != s.Digest {
+			return &damaged{s.N, errors.New("it is not the object that a restore passed")}
 		}
-		n, last = found, b
+	}
+	return nil
+}
+
+// digest gives the SHA-384 hash of the bytes of an object.
+func (r Reader) digest(ctx context.Context, n int64) (string, error) {
+	body, err := r.Objects.Get(ctx, Key(n))
+	if err != nil {
+		return "", unavailable(err)
+	}
+	defer func() { _ = body.Close() }()
+	sum := sha512.New384()
+	if _, err := io.Copy(sum, body); err != nil {
+		return "", unavailable(err)
+	}
+	return record.Hash(sum.Sum(nil)).String(), nil
+}
+
+// Blocks calls each with every block after n, in order and checked against the one before it.
+func (r Reader) Blocks(ctx context.Context, n int64, each func(b *Block) error) error {
+	w := walk{r: r, n: n}
+	err := r.after(ctx, n, func(found int64) error {
+		b, err := w.step(ctx, found)
+		if err != nil || b == nil {
+			return err
+		}
 		return each(b)
 	})
+	if err != nil {
+		return err
+	}
+	return w.end()
 }
 
 // hash reads the header of a block alone and gives its hash.

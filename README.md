@@ -327,6 +327,7 @@ The last line of the answer is the verdict.
 | `proven up to record n, not ended` | 0 | The same, for a run that has no end yet. n is the newest sealed record that the ledger covers |
 | `fits together, keys not compared` | 1 | The files agree with each other. Without the ids of the sender's keys and of Vör's keys this proves nothing about who made them |
 | `fault: <kind>, record n, block m` | 1 | Something does not hold |
+| `lost in a restore that the ledger names, signatures not checked` | 3 | Only from `heads`: a restore gave up the older block, and the newer one rests on the block that says so. Give that block with its entries, and the headers after it, with `--headers` |
 | `one chain, signatures not checked` | 0 | Only from `heads`: the two headers are one block, or the headers between join them |
 | (no verdict) | 2 | A file cannot be read. A line longer than 16 MiB is refused before it is parsed |
 
