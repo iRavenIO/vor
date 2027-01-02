@@ -35,6 +35,7 @@ import (
 	root "github.com/iRavenIO/vor"
 	"github.com/iRavenIO/vor/internal/index"
 	ingestion "github.com/iRavenIO/vor/internal/ingest"
+	querying "github.com/iRavenIO/vor/internal/query"
 	"github.com/iRavenIO/vor/internal/store"
 )
 
@@ -140,6 +141,8 @@ type program struct {
 	// senders does the acts on senders, in the ingest service, once the ledger is followed.
 	senders atomic.Pointer[ingestion.Service]
 	indexer atomic.Pointer[index.Indexer]
+	// reads answers the read routes, in the query service, once the settings are there.
+	reads atomic.Pointer[querying.Service]
 	// written takes the number of each new block that this copy sees, for the indexer.
 	written chan int64
 }
@@ -263,6 +266,7 @@ func (p *program) router() *authz.Router {
 	})
 	if p.service == query {
 		rt.Handle("GET /vor/v1/keys", p.listKeys, authz.Rule{AllowAnonymous: true})
+		querying.Register(rt, p.reads.Load)
 	}
 	if p.service == ingest {
 		ingestion.Register(rt, p.senders.Load)
@@ -342,6 +346,9 @@ func (p *program) serve(ctx context.Context) error {
 				failed <- err
 			}
 		})
+	}
+	if p.service == query {
+		work.Go(func() { p.keepReads(background) })
 	}
 	var servers []*http.Server
 	defer func() {
