@@ -67,6 +67,18 @@ Entries that `vor-verify` reads and that a later version writes:
 | `tombstone` | For a person: `ref`, `by` |
 | `retention` | `class` (name), `min_days`, `max_days` (optional), `ground` (`law`, `claims`, `policy`), `from` (time from which it counts; absent: the time of its block), `state`, `by` |
 
+| `hold` | `id`, `scope` (`stream`, `sender`, `person`, `tenant`), `device_id`, `stream`, `ref` (as the scope needs them), `said`, `note`, `state`, `by` |
+| `release` | `hold` (the id), `said`, `note`, `state`, `by` |
+
+`state` is what a deletion is judged by, after the entry. It is `sha384:` and the plain SHA-384 over the canonical JSON `{"classes":[...],"holds":[...]}`:
+
+- `classes`: one object `{"class","changes"}` for each class that a `retention` entry named, in the order of the names. `changes` has one object for each such entry, in the order of the ledger, with its `ground`, `min_days`, and `max_days` and `from` where the entry has them. A change that does not count yet is in it too.
+- `holds`: one object for each hold that was not released, in the order of the ids, with its `id`, `scope`, and `device_id`, `stream` and `ref` where the entry has them.
+
+A member that would say nothing (an empty text, or 0 for `max_days` or `from`) is left out of the entry.
+
+A tombstone may end only the first records of a stream: `first` is 1, and `last` is the last record of a segment. The rest stays readable.
+
 The segments of one stream cover its records from 1 without a gap or an overlap, in the order of the ledger.
 
 ## Objects beside the ledger

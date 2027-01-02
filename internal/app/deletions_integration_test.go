@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iRavenIO/aviary/go/record"
 	"github.com/iRavenIO/odin/pkg/clock"
 	"github.com/iRavenIO/odin/pkg/rq"
 	"github.com/iRavenIO/vor/internal/export"
@@ -47,6 +48,7 @@ func TestDeletion_ARunEndsAndItsKeysAreDestroyed(t *testing.T) {
 		Clock: clock.System{}, Tenant: c.stack.Tenant, Origin: s.issuer.Base, KeepHours: func() int64 { return 24 }}
 	ctx := t.Context()
 	told := s.eventsOf(t, "odin.vor.stream.>")
+	text := func(name, value string) record.Member { return record.Field(name, record.TextValue(value)) }
 
 	send := func(n int) (string, int64) {
 		t.Helper()
@@ -181,6 +183,28 @@ func TestDeletion_ARunEndsAndItsKeysAreDestroyed(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 0, report.Exit(), report.Verdict())
 	require.Contains(t, strings.Join(report.Said, "\n"), "a tombstone ends the records 1 to "+strconv.FormatInt(last, 10)+" of the stream "+run)
+
+	// A hold in the ledger refuses a deletion, for the owner too, also after its row was removed by hand.
+	hold := func(state string) record.Value {
+		members := []record.Member{text("kind", "hold"), text("id", "vh_one"), text("scope", "stream"), text("device_id", deviceOne), text("stream", other)}
+		return record.ObjectValue(append(members, text("state", state))...)
+	}
+	line, err := record.ObjectValue(record.Field("classes", record.ArrayValue()), record.Field("holds", record.ArrayValue(record.ObjectValue(
+		text("id", "vh_one"), text("scope", "stream"), text("device_id", deviceOne), text("stream", other))))).Canonical()
+	require.NoError(t, err)
+	_, err = c.ledger.Append(ctx, hold("sha384:"+record.DigestOf(line).SHA384))
+	require.NoError(t, err)
+	held := "/vor/v1/acts/senders/" + id + "/streams/" + other + "/delete"
+	status, answer = c.call(t, "POST", held, owner, map[string]any{"reason": "a reason"})
+	require.Equal(t, [2]any{409, "held"}, [2]any{status, answer["code"]})
+	require.NoError(t, c.service.Rules.Keep(ctx))
+	require.Equal(t, []string{"vh_one"}, s.read(t, "SELECT id FROM vor_hold"))
+	_, err = c.db.Exec(ctx, rq.Stmt{SQL: "DELETE FROM vor_hold"})
+	require.NoError(t, err)
+	require.NoError(t, c.service.Rules.Keep(ctx))
+	require.Equal(t, []string{"vh_one"}, s.read(t, "SELECT id FROM vor_hold"), "built again from the ledger")
+	status, answer = c.call(t, "POST", held, owner, map[string]any{"reason": "a reason"})
+	require.Equal(t, [2]any{409, "held"}, [2]any{status, answer["code"]})
 
 	// The installation log ends in the same way, for good, and a new run of the sender is taken.
 	status, answer, _ = c.post(t, enrols, d.InstallBatch(t, 1, 0))

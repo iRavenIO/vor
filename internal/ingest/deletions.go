@@ -10,6 +10,7 @@ import (
 	"github.com/iRavenIO/aviary/go/record"
 	"github.com/iRavenIO/odin/pkg/clock"
 	"github.com/iRavenIO/odin/pkg/errs"
+	"github.com/iRavenIO/odin/pkg/httpx"
 	"github.com/iRavenIO/odin/pkg/logx"
 	"github.com/iRavenIO/odin/pkg/queue"
 	"github.com/iRavenIO/vor/internal/domain"
@@ -58,13 +59,21 @@ type Remover interface {
 	Delete(ctx context.Context, key string) error
 }
 
+// Range is what a tombstone ends. Whole says that nothing of the stream is left, and else Keys are the data keys of the
+// ended records, as their segment entries name them.
+type Range struct {
+	Stream segment.Stream
+	Whole  bool
+	Keys   []string
+}
+
 // Deleter finishes what a tombstone begins: it keeps a row for each tombstone of the ledger, destroys the data keys, and
 // removes what else holds content of the stream. All its members are needed.
 type Deleter struct {
 	Rows  DeletionRows
 	Chain Chain
-	// Owner gives the reference of the owner of a sender by its device id. The data keys are bound to it.
-	Owner   func(ctx context.Context, device string) (string, error)
+	// Range gives what a tombstone ends. *Service has it.
+	Range   func(ctx context.Context, row domain.Deletion) (Range, error)
 	Keys    Keys
 	Exports TakenOut
 	Files   Remover
@@ -193,15 +202,17 @@ func (d *Deleter) Keep(ctx context.Context) error {
 // remove destroys the data keys of a tombstone and removes what else holds content of its stream. Only when a read finds
 // no key is the row marked, and only then is the event told.
 func (d *Deleter) remove(ctx context.Context, row domain.Deletion) error {
-	owner, err := d.Owner(ctx, row.Device)
+	is, err := d.Range(ctx, row)
 	if err != nil {
 		return err
 	}
-	s := segment.Stream{Owner: owner, Device: row.Device, ID: row.Stream}
+	s, names := is.Stream, is.Keys
 	d.Keys.Drop(s)
-	names, err := d.Keys.Keys(ctx, s)
-	if err != nil {
-		return err
+	if is.Whole {
+		// Every key of the stream goes, also one that no entry names.
+		if names, err = d.Keys.Keys(ctx, s); err != nil {
+			return err
+		}
 	}
 	gone, err := d.Keys.RemoveKeys(ctx, s, names)
 	if err != nil {
@@ -210,14 +221,16 @@ func (d *Deleter) remove(ctx context.Context, row domain.Deletion) error {
 	if !gone {
 		return nil
 	}
-	// A batch that was on its way when the tombstone came may have left a key that no entry names.
-	if names, err = d.Keys.Keys(ctx, s); err != nil || len(names) > 0 {
-		return err
+	if is.Whole {
+		// A batch that was on its way when the tombstone came may have left a key that no entry names.
+		if names, err = d.Keys.Keys(ctx, s); err != nil || len(names) > 0 {
+			return err
+		}
+		if err := d.Keys.RemoveStream(ctx, s); err != nil {
+			return err
+		}
 	}
-	// With the keys gone nothing new can be made of the stream, so what is removed now is all there is.
-	if err := d.Keys.RemoveStream(ctx, s); err != nil {
-		return err
-	}
+	// An export has the ended records too, also when only the first ones ended.
 	taken, err := d.Exports.OfStream(ctx, row.Device, row.Stream)
 	if err != nil {
 		return unavailable(err)
@@ -234,7 +247,7 @@ func (d *Deleter) remove(ctx context.Context, row domain.Deletion) error {
 	}
 	// The id of the event is that of the deletion, so a copy that tells it again tells the same one.
 	if err := d.Events.PublishAs(ctx, deletedEvent, "evt_"+strings.TrimPrefix(row.ID, "vdl_"), queue.Actor{}, map[string]any{"deletion_id": row.ID, "device_id": row.Device,
-		"stream": row.Stream, "block": row.Block}); err != nil {
+		"stream": row.Stream, "first": row.First, "last": row.Last, "block": row.Block}); err != nil {
 		return unavailable(err)
 	}
 	if err := d.Rows.Removed(ctx, row.ID, d.Clock.Now()); err != nil {
@@ -274,11 +287,27 @@ func (d *Deleter) shown(ctx context.Context, is domain.Sender, stream string) (D
 }
 
 // Delete ends a stream: the ledger gets a tombstone over all its records, and then the data keys are destroyed. The
-// segments stay as bytes that nobody can read. A second deletion of the same stream is the first one again.
+// segments stay as bytes that nobody can read. A second deletion of the same stream is the first one again. A hold and
+// the floor of a class refuse it, whoever asks.
 func (s *Service) Delete(ctx context.Context, by caller, id, stream, reason string) (Deleted, error) {
+	return s.end(ctx, by, id, stream, 0, reason)
+}
+
+// EndFirst ends the records 1 to through of a stream and leaves the rest readable. through is the last record of a
+// segment, and no later segment has a data key of an earlier one: a key is that of a month. No route calls it: it is for
+// the end by age.
+func (s *Service) EndFirst(ctx context.Context, by caller, id, stream string, through int64, reason string) (Deleted, error) {
+	if through < 1 {
+		return Deleted{}, httpx.Invalid("through")
+	}
+	return s.end(ctx, by, id, stream, through, reason)
+}
+
+// end keeps the reason beside the chain and writes the tombstone. through 0 means the whole stream.
+func (s *Service) end(ctx context.Context, by caller, id, stream string, through int64, reason string) (Deleted, error) {
 	var kept note.Note
 	named := false
-	out, err := s.delete(ctx, by, id, stream, func(refs []string) (note.Note, error) {
+	out, err := s.tombstone(ctx, by, id, stream, through, func(refs []string) (note.Note, error) {
 		if kept.ID == "" {
 			var err error
 			// The author is who acts.
@@ -298,61 +327,155 @@ func (s *Service) Delete(ctx context.Context, by caller, id, stream, reason stri
 	return out, err
 }
 
-func (s *Service) delete(ctx context.Context, by caller, id, stream string, why func(refs []string) (note.Note, error), dropped func()) (Deleted, error) {
+func (s *Service) tombstone(ctx context.Context, by caller, id, stream string, through int64, why func(refs []string) (note.Note, error),
+	dropped func()) (Deleted, error) {
 	if stream != segment.Installation && !record.IsRunID(stream) {
 		return Deleted{}, errs.New("stream_not_found")
 	}
-	// ended answers for a stream whose tombstone is in the ledger. Its row may be a moment behind, and its keys are
-	// destroyed now, without a wait for the next minute.
-	ended := func(is domain.Sender) (Deleted, error) {
-		if err := s.Deletions.Keep(ctx); err != nil {
-			logx.Event(ctx, "deletions.not_kept")
-		}
-		out, found, err := s.Deletions.shown(ctx, is, stream)
-		if err != nil || found {
-			return out, err
-		}
-		return Deleted{}, errNotReady
-	}
-	for range tries {
-		now, err := s.current(ctx)
-		if err != nil {
-			return Deleted{}, err
-		}
-		is, ok := now.senders[id]
-		if !ok {
-			return Deleted{}, errs.New("sender_not_found")
-		}
-		at, err := s.head(ctx, is, stream)
-		// A stream that forked is deleted like any other: what is held of it ends.
-		if errs.Is(err, "stream_deleted") {
-			return ended(is)
-		}
-		if err != nil && !errs.Is(err, "stream_fork") {
-			return Deleted{}, err
-		}
-		if at.seq == 0 {
-			return Deleted{}, errs.New("stream_not_found")
-		}
-		err = s.append(ctx, by, func(refs []string) ([]record.Value, error) {
-			kept, err := why(refs)
+	written := false
+	for range tries + 1 {
+		is, done, err := s.round(ctx, by, id, stream, through, why)
+		if err == nil && !done {
+			// Records may have come in between the reading and the tombstone. Then the next round ends them too.
+			written = true
+			h, err := s.history(ctx, is, stream)
 			if err != nil {
-				return nil, err
+				return Deleted{}, err
 			}
-			return []record.Value{record.ObjectValue(text("kind", ledger.KindTombstone), text("device_id", is.DeviceID), text("stream", stream),
-				record.Field("first", record.WholeValue(1)), record.Field("last", record.WholeValue(at.seq)), text("head", at.hash.String()),
-				text("cause", domain.CauseRequest), record.Field("by", by.by(refs)), text("said", kept.Said), text("note", kept.ID))}, nil
-		})
-		if err == nil {
-			return ended(is)
+			done = through > 0 || h.ended >= h.last()
 		}
-		if errors.Is(err, ledger.ErrDropped) {
+		if done {
+			return s.ended(ctx, is, stream)
+		}
+		// The note stays when an earlier round wrote an entry that names it.
+		if errors.Is(err, ledger.ErrDropped) && !written {
 			dropped()
 		}
 		// Another batch or another deletion came in between, and the next round looks at what it left.
-		if !errors.Is(err, errMoved) {
+		if err != nil && !errors.Is(err, errMoved) {
 			return Deleted{}, err
 		}
 	}
 	return Deleted{}, errs.New("version_conflict")
+}
+
+// round reads the stream from the ledger and writes one tombstone. done says that there was nothing left to end.
+func (s *Service) round(ctx context.Context, by caller, id, stream string, through int64,
+	why func(refs []string) (note.Note, error)) (is domain.Sender, done bool, err error) {
+	now, err := s.current(ctx)
+	if err != nil {
+		return is, false, err
+	}
+	is, ok := now.senders[id]
+	if !ok {
+		return is, false, errs.New("sender_not_found")
+	}
+	if err := s.Rules.ready(ctx); err != nil {
+		return is, false, err
+	}
+	s.Rules.watch(streamID{is.DeviceID, stream})
+	defer s.Rules.forget(streamID{is.DeviceID, stream})
+	h, err := s.history(ctx, is, stream)
+	if err != nil {
+		return is, false, err
+	}
+	if h.last() == 0 {
+		return is, false, errs.New("stream_not_found")
+	}
+	if h.ended >= h.last() || (through > 0 && h.ended >= through) {
+		return is, true, nil
+	}
+	last := through
+	if last == 0 {
+		last = h.last()
+	}
+	head, fits := h.ends(last)
+	if !fits {
+		return is, false, httpx.Invalid("through")
+	}
+	s.Rules.propose(h)
+	return is, false, s.append(ctx, by, func(refs []string) ([]record.Value, error) {
+		kept, err := why(refs)
+		if err != nil {
+			return nil, err
+		}
+		return []record.Value{record.ObjectValue(text("kind", ledger.KindTombstone), text("device_id", is.DeviceID), text("stream", stream),
+			record.Field("first", record.WholeValue(1)), record.Field("last", record.WholeValue(last)), text("head", head.String()),
+			text("cause", domain.CauseRequest), record.Field("by", by.by(refs)), text("said", kept.Said), text("note", kept.ID))}, nil
+	})
+}
+
+// ended answers for a tombstone that is in the ledger. Its row may be a moment behind, and the keys are destroyed now,
+// without a wait for the next minute.
+func (s *Service) ended(ctx context.Context, is domain.Sender, stream string) (Deleted, error) {
+	if err := s.Deletions.Keep(ctx); err != nil {
+		logx.Event(ctx, "deletions.not_kept")
+	}
+	out, found, err := s.Deletions.shown(ctx, is, stream)
+	if err != nil || found {
+		return out, err
+	}
+	return Deleted{}, errNotReady
+}
+
+// Range gives what a tombstone ends, from the ledger.
+func (s *Service) Range(ctx context.Context, row domain.Deletion) (Range, error) {
+	now, err := s.current(ctx)
+	if err != nil {
+		return Range{}, err
+	}
+	is, ok := now.device(row.Device)
+	if !ok {
+		return Range{}, errs.New("sender_not_found")
+	}
+	h, err := s.history(ctx, is, row.Stream)
+	if err != nil {
+		return Range{}, err
+	}
+	out := Range{Stream: segment.Stream{Owner: is.Owner, Device: row.Device, ID: row.Stream}, Whole: h.ended >= h.last()}
+	if !out.Whole {
+		out.Keys = h.keys(row.Last)
+	}
+	return out, nil
+}
+
+// About gives the blocks that may hold an entry of a stream. An Index can have it: it only spares reading the ledger.
+type About interface {
+	About(ctx context.Context, device, stream string) ([]int64, error)
+}
+
+// history reads every segment and every tombstone of a stream from the ledger. The index says where to look, and counts
+// only when the segments found there join from record 1 to the head that the ledger names. Else the whole ledger from the
+// enrolment on is read.
+func (s *Service) history(ctx context.Context, is domain.Sender, stream string) (history, error) {
+	begin := history{device: is.DeviceID, stream: stream, owner: is.Owner}
+	if index, ok := s.Index.(About); ok {
+		at, err := s.head(ctx, is, stream)
+		if closed := errs.Is(err, "stream_deleted"); (err == nil || closed) && at.seq > 0 {
+			if numbers, err := index.About(ctx, is.DeviceID, stream); err == nil {
+				h := begin
+				for _, n := range numbers {
+					b, err := s.Registry.heads.chain.Block(ctx, n)
+					if err != nil {
+						h = begin
+						break
+					}
+					h = h.take(b)
+				}
+				// The tombstone may be in a block that the index has not reached.
+				if closed {
+					h.ended = max(h.ended, at.seq)
+				}
+				if head, ok := h.ends(at.seq); ok && head == at.hash && h.last() == at.seq {
+					return h, nil
+				}
+			}
+		}
+	}
+	h := begin
+	err := s.Registry.heads.chain.Blocks(ctx, max(is.Block-1, 0), func(b *ledger.Block) error {
+		h = h.take(b)
+		return nil
+	})
+	return h, err
 }

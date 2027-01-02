@@ -477,6 +477,16 @@ func TestStreams(t *testing.T) {
 	require.Equal(t, [2]any{410, "stream_deleted"}, [2]any{status, code})
 	status, _, _ = w.get(w.admin, "/vor/v1/senders/"+w.anna.ID+"/streams/install")
 	require.Equal(t, 200, status, "another stream of the sender")
+	// Only the first records ended: the rest is given out, and a check of the whole run is not.
+	w.h.ended[deviceOne+"/"+run][0].Last = 3
+	status, answer, _ = w.get(w.admin, "/vor/v1/senders/"+w.anna.ID+"/streams/"+run)
+	require.Equal(t, [2]any{200, 3.0}, [2]any{status, answer["ended_through"]})
+	status, answer, _ = w.get(w.admin, "/vor/v1/senders/"+w.anna.ID+"/streams/"+run+"/records")
+	require.Equal(t, 200, status)
+	require.Len(t, answer["records"], 2)
+	require.Equal(t, 4.0, answer["records"].([]any)[0].(map[string]any)["seq"])
+	status, _, code = w.call("POST", w.admin, "/vor/v1/senders/"+w.anna.ID+"/streams/"+run+"/verify")
+	require.Equal(t, [2]any{410, "stream_deleted"}, [2]any{status, code})
 	// The index may know before the table does.
 	w.h.ended = nil
 	for i := range w.h.streams {

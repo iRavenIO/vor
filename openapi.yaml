@@ -245,8 +245,10 @@ paths:
         complete_on is removed_at and vor.backup.keep_days. remains names what the ledger holds of the stream for ever,
         because nothing can be taken out of a chain.
         A second call for the same stream answers with the first deletion. Errors: 400 invalid_request, 404
-        sender_not_found, 404 stream_not_found (also a stream without a held record), 409 version_conflict when the
-        stream moved five times in a row, 503 store_unavailable.
+        sender_not_found, 404 stream_not_found (also a stream without a held record), 409 held with details.hold
+        while a hold stands over the stream, 409 retained with details.until while its retention class keeps a record of
+        it, 409 version_conflict when the stream moved again and again, 503 state_unknown while the classes and the
+        holds are read again from the ledger, 503 store_unavailable.
       parameters:
         - { name: id, in: path, required: true, schema: { $ref: "#/components/schemas/SenderID" } }
         - { name: stream, in: path, required: true, schema: { type: string }, description: "the id of a run, or install" }
@@ -379,6 +381,7 @@ paths:
                           seq: { type: integer }
                           hash: { type: string, description: "of the record seq" }
                           block: { type: integer, description: "the newest block with a segment of the stream" }
+                      ended_through: { type: integer, description: "the last of the first records that a tombstone ended; absent when none ended" }
                       seals:
                         type: object
                         required: [held, newest_seq]
@@ -440,7 +443,7 @@ paths:
         it. Then it checks that the segment entries of the ledger cover record 1 to the last without a gap or an overlap,
         and that each entry names the hash of its last record. The answer is 200 with a verdict, also when the verdict is
         a fault. The request has no body. Errors: 400 invalid_request (the installation log is no run), 404
-        sender_not_found, 404 stream_not_found, 410 stream_deleted, 413 verify_too_large above 200,000 records, 503 store_unavailable with
+        sender_not_found, 404 stream_not_found, 410 stream_deleted (with details.through when only the first records ended), 413 verify_too_large above 200,000 records, 503 store_unavailable with
         details.store index, objects or database, 503 key_service_unavailable.
       parameters:
         - { name: id, in: path, required: true, schema: { $ref: "#/components/schemas/SenderID" } }

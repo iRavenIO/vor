@@ -80,6 +80,9 @@ type Options struct {
 	Seen func(ctx context.Context, b *Block) error
 	// Senders is the digest of all senders after the newest block and these entries.
 	Senders func(entries []Entry) (record.Hash, error)
+	// Newer are reserved kinds that this ledger writes all the same. Only a test sets it, to play a newer version that
+	// writes to the same store.
+	Newer []string
 }
 
 // noSenders is the digest of an empty list.
@@ -142,10 +145,11 @@ func (l *Ledger) Append(ctx context.Context, entries ...record.Value) (*Receipt,
 		if e.Kind == kindEpoch || e.Kind == kindIdle {
 			return nil, fmt.Errorf("%w: only the ledger writes the kind %s", ErrRefused, e.Kind)
 		}
-		if slices.Contains(reserved, e.Kind) {
+		newer := slices.Contains(l.o.Newer, e.Kind)
+		if slices.Contains(reserved, e.Kind) && !newer {
 			return nil, fmt.Errorf("%w: the kind %s is reserved", ErrRefused, e.Kind)
 		}
-		if !e.Known() {
+		if !e.Known() && !newer {
 			return nil, fmt.Errorf("%w: an entry has not the form of its kind", ErrRefused)
 		}
 		c.entries, c.size = append(c.entries, e), c.size+len(e.Line)+1

@@ -24,7 +24,9 @@ func CheckLedger(blocks [][]byte, ids []string, who Who) (Report, error) {
 	if err != nil {
 		return r, err
 	}
-	c := &chain{r: &r, origin: read[0].Origin, tenant: read[0].Tenant, keys: keys, whole: true, unknown: map[string]int{}, acts: newActs(who),
+	all := newActs(who)
+	all.whole = true
+	c := &chain{r: &r, origin: read[0].Origin, tenant: read[0].Tenant, keys: keys, whole: true, unknown: map[string]int{}, acts: all,
 		named: func(Entry) bool { return true }}
 	entries := 0
 	for _, b := range read {

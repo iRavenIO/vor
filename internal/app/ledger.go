@@ -401,25 +401,28 @@ func (p *program) senderRows() *store.Senders {
 }
 
 // newLedger makes the ledger of the ingest service. Its receipt keys are open.
-// judgeBoth asks the senders and the settings about each call. A call fits when both say so.
-func judgeBoth(senders *ingestion.Registry, settings *entered) func(calls [][]ledger.Entry) []error {
+// judgeAll asks the senders, the settings and the rules about each call. A call fits when all say so.
+func judgeAll(senders *ingestion.Registry, settings *entered, rules *ingestion.Rules) func(calls [][]ledger.Entry) []error {
 	return func(calls [][]ledger.Entry) []error {
 		out := senders.Judge(calls)
-		for i, err := range settings.Judge(calls) {
-			if out[i] == nil {
-				out[i] = err
+		for _, judge := range []func([][]ledger.Entry) []error{settings.Judge, rules.Judge} {
+			for i, err := range judge(calls) {
+				if out[i] == nil {
+					out[i] = err
+				}
 			}
 		}
 		return out
 	}
 }
 
-// seeAll gives each block to the senders, to the settings and to the deletions.
-func seeAll(senders *ingestion.Registry, settings *entered, deletions *ingestion.Deleter) func(ctx context.Context, b *ledger.Block) error {
+// seeAll gives each block to the senders, to the rules, to the deletions and to the settings.
+func seeAll(senders *ingestion.Registry, settings *entered, rules *ingestion.Rules, deletions *ingestion.Deleter) func(ctx context.Context, b *ledger.Block) error {
 	return func(ctx context.Context, b *ledger.Block) error {
 		if err := senders.Seen(ctx, b); err != nil {
 			return err
 		}
+		rules.Seen(b)
 		deletions.Seen(b)
 		return settings.Seen(ctx, b)
 	}
@@ -428,9 +431,15 @@ func seeAll(senders *ingestion.Registry, settings *entered, deletions *ingestion
 // newDeleter makes what finishes the deletions, over the segments of ingest.
 func (p *program) newDeleter(o *areas, segments *segment.Store) *ingestion.Deleter {
 	return &ingestion.Deleter{Rows: &store.Deletions{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
-		Chain: ledger.Reader{Objects: o.of(sealed), Keys: p.epochKeys}, Owner: (&owners{rows: p.senderRows()}).Owner, Keys: segments,
+		Chain: ledger.Reader{Objects: o.of(sealed), Keys: p.epochKeys}, Keys: segments,
 		Exports: p.exportRows(), Files: o.of(working), Events: p.queue, Clock: clock.System{},
 		KeepDays: func() int64 { return p.settings.Int("vor.backup.keep_days") }}
+}
+
+// newRules makes what knows the classes and the holds.
+func (p *program) newRules(o *objects) *ingestion.Rules {
+	return ingestion.NewRules(ingestion.RulesOptions{Rows: &store.Rules{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
+		Chain: ledger.Reader{Objects: o, Keys: p.epochKeys}, Alerts: Alerts{Queue: p.queue}, Clock: clock.System{}})
 }
 
 // newEntered makes what knows the settings that the ledger has.
@@ -441,7 +450,8 @@ func (p *program) newEntered() *entered {
 	})
 }
 
-func (p *program) newLedger(o *objects, senders *ingestion.Registry, settings *entered, deletions *ingestion.Deleter) (*ledger.Ledger, error) {
+func (p *program) newLedger(o *objects, senders *ingestion.Registry, settings *entered, rules *ingestion.Rules,
+	deletions *ingestion.Deleter) (*ledger.Ledger, error) {
 	pair := p.signers.Load()
 	if pair == nil {
 		return nil, errors.New("the receipt keys are not open")
@@ -452,7 +462,7 @@ func (p *program) newLedger(o *objects, senders *ingestion.Registry, settings *e
 		Alerts: Alerts{Queue: p.queue}, Queue: p.queue, Clock: clock.System{},
 		Epoch: pair.epoch, Signers: pair.signers, Tenant: p.tenant, Origin: p.baseURL,
 		Gather: func() time.Duration { return time.Duration(p.settings.Int("vor.ledger.block_ms")) * time.Millisecond },
-		Judge:  judgeBoth(senders, settings), Seen: announcing(seeAll(senders, settings, deletions), p.written), Senders: senders.Senders,
+		Judge:  judgeAll(senders, settings, rules), Seen: announcing(seeAll(senders, settings, rules, deletions), p.written), Senders: senders.Senders,
 	}), nil
 }
 
@@ -544,7 +554,8 @@ func (p *program) keepLedger(ctx context.Context) error {
 	p.written = make(chan int64, 16)
 	segments := segment.New(segment.Options{Sealed: o.of(sealed), Working: o.of(working), Sealer: p.sealer, Clock: clock.System{}, Tenant: p.tenant})
 	deletions := p.newDeleter(o, segments)
-	l, err := p.newLedger(o.of(sealed), senders, settings, deletions)
+	rules := p.newRules(o.of(sealed))
+	l, err := p.newLedger(o.of(sealed), senders, settings, rules, deletions)
 	if err != nil {
 		return err
 	}
@@ -596,12 +607,12 @@ func (p *program) keepLedger(ctx context.Context) error {
 	sweeps.Go(func() { who.Run(ctx) })
 	sweeps.Go(func() { senders.Run(ctx) })
 	sweeps.Go(func() { senders.ReadBack(ctx) })
-	sweeps.Go(func() { deletions.Run(ctx) })
+	sweeps.Go(func() { rules.Run(ctx) })
 	service := &ingestion.Service{Registry: senders, Ledger: l, People: who, Labels: p.senderRows(),
 		Notes: &note.Notes{Objects: o.of(working), Sealer: p.sealer, Clock: clock.System{}, Tenant: p.tenant}, Cache: p.cache, Clock: clock.System{},
 		Hints:  &ingestion.Hints{Cache: p.cache, Sealer: p.sealer, Clock: clock.System{}, Tenant: p.tenant},
 		Origin: p.baseURL, AutoApprove: func() bool { return p.settings.Bool("vor.senders.auto_approve") },
-		Segments: segments, Deletions: deletions,
+		Segments: segments, Deletions: deletions, Rules: rules,
 		Chain: l, Alerts: Alerts{Queue: p.queue},
 		MaxBatch:         func() int64 { return p.settings.Int("vor.ingest.max_batch_mb") << 20 },
 		MaxWaiting:       func() int64 { return p.settings.Int("vor.ingest.max_waiting_mb") << 20 },
@@ -611,6 +622,8 @@ func (p *program) keepLedger(ctx context.Context) error {
 	defer traced.close()
 	rows := p.indexRows(traced)
 	service.Index = rows
+	deletions.Range = service.Range
+	sweeps.Go(func() { deletions.Run(ctx) })
 	indexer, blocks := p.newIndexer(o, rows), make(chan struct{}, 1)
 	p.indexer.Store(indexer)
 	// The owner may name the trace store after the installation: the tables of the index are made then.

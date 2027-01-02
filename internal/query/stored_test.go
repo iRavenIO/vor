@@ -154,6 +154,16 @@ func TestVerify_Faults(t *testing.T) {
 	require.Contains(t, faultOf()["kind"], "seal")
 }
 
+// The data key of a deleted installation log is gone. The run is then checked as one of a device that never sent its log.
+func TestVerify_AfterTheInstallationLogWasDeleted(t *testing.T) {
+	s := send(t, true)
+	log := s.w.h.stretches[s.d.Device+" "+record.StreamInstall][0]
+	s.w.h.keyGone = log.Object
+	s.w.h.ended = map[string][]domain.Deletion{s.d.Device + "/" + record.StreamInstall: {{ID: "vdl_1", Device: s.d.Device,
+		Stream: record.StreamInstall, First: 1, Last: log.Last}}}
+	require.Equal(t, map[string]any{"verdict": "proven", "records": float64(s.last), "sealed_through": float64(s.last)}, s.verify())
+}
+
 func TestVerify_WhatIsNoCheck(t *testing.T) {
 	s := send(t, true)
 	post := func(token, path string) (int, map[string]any, string) { return s.w.call(http.MethodPost, token, path) }

@@ -282,13 +282,20 @@ A copy of the ledger is one file `ledger.tar`: every block up to the newest unde
 - **The ledger first.** `ingest` writes one entry `tombstone` over every record of the stream: the first and the last record, the hash of the last, the cause `request`, who acted as a reference, and the hash of the reason. The text of the reason lies beside the chain, as for a retirement. A block is never changed, so the chain stays whole and `vor-verify` still checks it.
 - **Then the keys.** Vör destroys the data keys of the stream. The segments stay in the store as bytes that nobody can open. A key in the memory of a copy is forgotten at once there, and within a minute in every other copy.
 - **Then the rest.** With the keys go the export files of the stream, the segments of it that wait for a seal, and what the index took from its records (times, kinds, origins, outcomes). The index keeps the stream with the state `deleted` and its count.
-- **Only a read says that a key is gone.** A removal that was answered can have been lost, so `ingest` lists the keys again. Until none is left the state is `begun`, and `ingest` tries again each minute. Then the state is `removed`, and the event `odin.vor.stream.deleted` goes out, with ids only. Its id is that of the deletion, so a copy that tells it a second time (after a lost table) tells the same event.
+- **Only a read says that a key is gone.** A removal that was answered can have been lost, so `ingest` lists the keys again. Until none is left the state is `begun`, and `ingest` tries again each minute. Then the state is `removed`, and the event `odin.vor.stream.deleted` goes out, with ids and the numbers of the records only. Its id is that of the deletion, so a copy that tells it a second time (after a lost table) tells the same event.
 - **The copies.** A copy of the store can hold a destroyed key for `vor.backup.keep_days` more days. The answer names that day as `complete_on`, and the state is `complete` after it. Vör cannot reach into a copy: whoever restores one before that day brings the key back, and the tombstone says that it must go again.
 - **What remains.** The ledger holds for ever that the stream was there: the id of the device, the id of the stream, the numbers of its records, their hashes and the times of its blocks. The answer lists this as `remains`.
 - **Afterwards.** The stream takes nothing more and gives nothing out: every route for it answers `410 stream_deleted`, and the heads of the sender show it with `deleted`. The other streams of the sender go on. A second deletion answers with the first.
 - The table `vor_deletion` is a copy of the tombstones. A lost row comes back from the ledger with the same id.
 
-What it does not do yet: a deletion while a retention class or a hold forbids it is not refused, because this version writes no `retention` and no `hold` entry. A deletion of only the first records of a stream comes with them.
+**What refuses a deletion.** Nobody may pass these, the owner included:
+
+- A hold over the stream, its sender, the person who enrolled the sender, or everything: `409 held` with `details.hold`.
+- A segment that is younger than its retention class keeps it: `409 retained` with `details.until`.
+
+This version reads the entries `retention`, `hold` and `release` and obeys them. It does not write them yet: a later release does, and both may run at once during an upgrade. The classes and the holds come from the ledger. The tables `vor_class` and `vor_hold` only spare the reading: `ingest` holds them each minute against the digest `state` of the ledger. When they differ, the alert `vor.state.differ` rises, the tables are built again from the whole ledger, and until then a deletion answers `503 state_unknown`. A copy that starts walks back to the newest entry with a `state`. While the ledger has none, that is the whole ledger, and deletions wait for it.
+
+**The first records only.** A tombstone can end the records 1 to n of a stream and leave the rest: only the data keys that the segments of these records name are destroyed, and a key is that of one month. No route does this yet: it is for the end by age. Such a stream is read from record n + 1 on, `ended_through` says n, and it cannot be checked in place or taken out (`410 stream_deleted` with `details.through`).
 
 ## Checking the files without Odin
 

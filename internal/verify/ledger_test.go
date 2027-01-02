@@ -300,3 +300,32 @@ func TestHeads(t *testing.T) {
 		require.ErrorIs(t, err, verify.ErrForm)
 	})
 }
+
+// Every state is computed again from the entries before it: an entry with another one is a fault.
+func TestLedger_TheState(t *testing.T) {
+	const device = "0192f0c4-0000-7000-8000-000000000001"
+	digest := func(text string) string { return "sha384:" + record.DigestOf([]byte(text)).SHA384 }
+	hold := `{"device_id":"` + device + `","id":"vh_one","scope":"sender"}`
+	class := `{"changes":[{"ground":"law","min_days":180}],"class":"long"}`
+	with := digest(`{"classes":[` + class + `],"holds":[` + hold + `]}`)
+	for name, c := range map[string]struct {
+		states [3]string
+		fault  string
+	}{
+		"as they are":                     {[3]string{digest(`{"classes":[` + class + `],"holds":[]}`), with, digest(`{"classes":[` + class + `],"holds":[]}`)}, ""},
+		"of a hold that the ledger lacks": {[3]string{with, with, with}, verify.FaultState},
+		"one that did not change":         {[3]string{digest(`{"classes":[` + class + `],"holds":[]}`), with, with}, verify.FaultState},
+	} {
+		b := newBook(t, 1)
+		b.add(entry(text("kind", "retention"), text("class", "long"), whole("min_days", 180), text("ground", "law"), text("state", c.states[0])))
+		b.add(entry(text("kind", "hold"), text("id", "vh_one"), text("scope", "sender"), text("device_id", device), text("state", c.states[1])))
+		b.add(entry(text("kind", "release"), text("hold", "vh_one"), text("state", c.states[2])))
+		r, err := verify.CheckLedger(b.files(), idsOf(b.sign), nil)
+		require.NoError(t, err)
+		got := ""
+		if r.Fault != nil {
+			got = r.Fault.Kind
+		}
+		require.Equal(t, c.fault, got, name)
+	}
+}
