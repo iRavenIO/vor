@@ -229,6 +229,25 @@ err = s.Append(send.Event{Action: "invoice.sent", Targets: []record.Target{{Type
 
 `Append` returns when the record is on the disk. `Run` seals, sends and keeps the receipts until `ctx` ends. Records stay in the folder for 30 days after Vör holds them, so that they can be sent again if Vör loses its newest part.
 
+### A service of Odin
+
+A service of Odin tells of its acts with the package `tell`. It asks the installation whether it has Vör. Without Vör nothing is written and no folder is made.
+
+```go
+t, err := tell.New(tell.Options{Service: "billing", Dir: dir, Address: base, Credential: send.TokenFile(file), Install: installed})
+go t.Run(ctx)
+err = t.Around(ctx, send.Event{Action: "invoice.sent"}, func(end *send.Event) error { return store.Save(ctx, invoice) })
+t.After(ctx, send.Event{Action: "invoice.read"})
+```
+
+- `Around` is for an act that must be recorded. A record with the outcome `running` is on the disk before the act, and one with the same `source_id` and the outcome `ok` or `error` comes after it. A `running` without an end is of a program that was killed in the act, or of an act that ended with an error that `Unsure` marked, such as an answer of the store that was lost: the ledger does not say whether the act was done.
+- When the first record cannot be written, the act is not done. The error is `503 act_not_recorded`, and its detail `cause` is `installation_unknown` (the record of the installation cannot be read), `too_many_waiting` or `not_written`.
+- `After` is for any other act. A failure changes nothing of the act and is in the log.
+- While Vör is away, or nobody has approved the sender yet, the records wait in the folder. `Most` says how many may wait, 100,000 without it. A record counts as held only when Vör gave a receipt.
+- Each copy of a service has a folder of its own, which must outlive the program: its keys lie in it.
+
+The package `send/sendtest` has a small Vör for the tests of a program that sends.
+
 ## The batches
 
 `POST /vor/v1/ingest/batches` takes one stretch of one run, of the log of a service, or of the installation log of a device, and answers with a receipt for the records that a seal covers. A record counts as held only when a receipt names it. After any other answer the sender keeps the record and sends it again.
