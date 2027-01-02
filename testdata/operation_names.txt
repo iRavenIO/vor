@@ -10,6 +10,7 @@ GET /vor/v1/senders/{id}/streams/{stream}/records listRecords
 GET /vor/v1/streams listStreams
 POST /vor/v1/acts/senders/{id}/approve approveSender
 POST /vor/v1/acts/senders/{id}/retire retireSender
+POST /vor/v1/acts/senders/{id}/streams/{stream}/delete deleteStream
 POST /vor/v1/exports createExport
 POST /vor/v1/ingest/batches sendBatch
 POST /vor/v1/ingest/challenges createChallenge

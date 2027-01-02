@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -46,6 +47,8 @@ func Register(rt *authz.Router, service func() *Service) {
 	rt.Handle("POST /vor/v1/ingest/batches", with(takeBatch), send)
 	rt.Handle("POST /vor/v1/acts/senders/{id}/approve", with(approve), act, httpx.Idempotent())
 	rt.Handle("POST /vor/v1/acts/senders/{id}/retire", with(retire), act, httpx.Idempotent())
+	rt.Handle("POST /vor/v1/acts/senders/{id}/streams/{stream}/delete", with(deleteStream), authz.Rule{Permission: "vor.records.delete"},
+		httpx.Idempotent())
 }
 
 func answer(w http.ResponseWriter, status int, is domain.Sender) error {
@@ -163,6 +166,9 @@ func showHeads(s *Service, w http.ResponseWriter, r *http.Request) error {
 		if h.Forked {
 			one["forked"] = true
 		}
+		if h.Deleted {
+			one["deleted"] = true
+		}
 		out = append(out, one)
 	}
 	return httpx.JSON(w, http.StatusOK, map[string]any{"streams": out, "ledger": map[string]any{"n": n, "hash": hash.String()}})
@@ -207,4 +213,26 @@ func retire(s *Service, w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	return answer(w, http.StatusOK, is)
+}
+
+func deleteStream(s *Service, w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Reason string `json:"reason"`
+	}
+	if err := httpx.Decode(r, &in, 0); err != nil {
+		return err
+	}
+	if note.Check(in.Reason) != nil {
+		return httpx.Invalid("reason")
+	}
+	is, err := s.Delete(r.Context(), by(r), r.PathValue("id"), r.PathValue("stream"), in.Reason)
+	if err != nil {
+		return err
+	}
+	out := map[string]any{"id": is.ID, "sender": is.Sender, "device_id": is.Device, "stream": is.Stream, "first": is.First, "last": is.Last,
+		"cause": is.Cause, "block": is.Block, "at": is.At.UTC().Format(time.RFC3339Nano), "state": is.State, "remains": Remains}
+	if !is.CompleteOn.IsZero() {
+		out["removed_at"], out["complete_on"] = is.Removed.UTC().Format(time.RFC3339Nano), is.CompleteOn.UTC().Format(time.RFC3339Nano)
+	}
+	return httpx.JSON(w, http.StatusOK, out)
 }

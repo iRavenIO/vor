@@ -41,7 +41,17 @@ type IndexedBlock struct {
 	Records  []IndexedRecord
 	Segments []IndexedSegment
 	Entries  []IndexedEntry
+	// Ended are the streams that a tombstone of the block ends.
+	Ended []IndexedEnd
+}
+
+// IndexedEnd names a stream that a tombstone ends. The index then holds nothing that came out of its records.
+type IndexedEnd struct {
+	Sender, Stream string
 }
 
 // StreamOpen is the state of a stream that can still take records.
 const StreamOpen = "open"
+
+// StreamDeleted is the state of a stream that a tombstone ended.
+const StreamDeleted = "deleted"

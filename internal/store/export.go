@@ -114,3 +114,23 @@ func (s *Exports) Before(ctx context.Context, asked int64, limit int, state, or 
 	}
 	return out, nil
 }
+
+// OfStream gives the exports of one stream whose files are there or are being made, the oldest first.
+func (s *Exports) OfStream(ctx context.Context, device, stream string) ([]domain.Export, error) {
+	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT " + exportColumns + " FROM vor_export WHERE tenant_id = ? AND state IN (?, ?)" +
+		" ORDER BY created_at, id", Args: []any{s.Tenant, domain.ExportReady, domain.ExportMade}})
+	if err != nil {
+		return nil, err
+	}
+	var out []domain.Export
+	for rows.Next() {
+		e, err := exportOf(rows)
+		if err != nil {
+			return nil, err
+		}
+		if e.Device == device && e.Stream == stream {
+			out = append(out, e)
+		}
+	}
+	return out, nil
+}

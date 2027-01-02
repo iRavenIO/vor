@@ -109,19 +109,9 @@ func (s *Service) Stored(ctx context.Context, id, stream string, most int64) (St
 	if !record.IsRunID(stream) {
 		return out, httpx.Invalid("stream")
 	}
-	is, found, err := s.Senders.One(ctx, id)
+	is, head, err := s.stream(ctx, id, stream)
 	if err != nil {
-		return out, away(ctx, "database", err)
-	}
-	if !found {
-		return out, errs.New("sender_not_found")
-	}
-	head, found, err := s.Index.Stream(ctx, is.DeviceID, stream)
-	if err != nil {
-		return out, away(ctx, "index", err)
-	}
-	if !found {
-		return out, errs.New("stream_not_found")
+		return out, err
 	}
 	if head.Seq > most {
 		return out, errs.New("verify_too_large", map[string]any{"records": head.Seq, "most": most})

@@ -598,3 +598,44 @@ func TestErrors_HoldNoKeyAndNoRecord(t *testing.T) {
 func TestForm_Number(t *testing.T) {
 	require.Equal(t, family+strconv.Itoa(Form), schema)
 }
+
+func TestRemoveKeys_DestroysTheKeysOfOneStream(t *testing.T) {
+	w := newWorld()
+	s := w.store()
+	first, err := s.Write(t.Context(), Held, one, start, content(1, "a"))
+	require.NoError(t, err)
+	second, err := s.Write(t.Context(), Held, one, start.AddDate(0, 1, 0), content(2, "b"))
+	require.NoError(t, err)
+	other := Stream{Owner: one.Owner, Device: one.Device, ID: Installation}
+	kept, err := s.Write(t.Context(), Held, other, start, content(1, "c"))
+	require.NoError(t, err)
+
+	keys, err := s.Keys(t.Context(), one)
+	require.NoError(t, err)
+	require.Equal(t, []string{first.Key, second.Key}, keys)
+
+	// Only the key of the first month goes. Its segment stays as bytes that nobody can read.
+	gone, err := s.RemoveKeys(t.Context(), one, keys[:1])
+	require.NoError(t, err)
+	require.True(t, gone)
+	_, err = s.Read(t.Context(), one, first.Object, first.Key)
+	require.ErrorIs(t, err, ErrKeyGone)
+	require.Contains(t, w.objects.names("seg/"), first.Object)
+	_, err = s.Read(t.Context(), one, second.Object, second.Key)
+	require.NoError(t, err)
+	_, err = s.Read(t.Context(), other, kept.Object, kept.Key)
+	require.NoError(t, err)
+	// Again is the same.
+	gone, err = s.RemoveKeys(t.Context(), one, keys[:1])
+	require.NoError(t, err)
+	require.True(t, gone)
+
+	// A key of another stream is not taken.
+	_, err = s.RemoveKeys(t.Context(), one, []string{kept.Key})
+	require.ErrorIs(t, err, ErrRefused)
+	// While the store is away nothing is said to be gone.
+	w.objects.down = true
+	gone, err = s.RemoveKeys(t.Context(), one, keys[1:])
+	require.ErrorIs(t, err, ErrUnavailable)
+	require.False(t, gone)
+}

@@ -58,6 +58,9 @@ type held struct {
 	badBlock int64
 	damaged  string
 	keyGone  string
+	// ended are the tombstones, by the device and the stream.
+	ended    map[string][]domain.Deletion
+	endedErr error
 }
 
 func (h *held) List(_ context.Context, state, owner, after string, limit int) (out []domain.Listed, err error) {
@@ -70,6 +73,11 @@ func (h *held) List(_ context.Context, state, owner, after string, limit int) (o
 		}
 	}
 	return out, nil
+}
+
+// Of gives the tombstones of a stream that a test put there.
+func (h *held) Of(_ context.Context, device, stream string) ([]domain.Deletion, error) {
+	return h.ended[device+"/"+stream], h.endedErr
 }
 
 func (h *held) One(_ context.Context, id string) (domain.Listed, bool, error) {
@@ -222,7 +230,7 @@ func newWorld(t *testing.T) *world {
 	cache := testkit.Cache(clock)
 	issuer := testkit.NewIssuer(t, cache, clock)
 	w := &world{t: t, h: &held{records: map[string][]domain.Held{}, stretches: map[string][]domain.Stretch{}, segments: map[string]segment.Content{}}}
-	service := &Service{Senders: w.h, Index: w.h, Segments: w.h, Chain: w.h, Marks: w.h}
+	service := &Service{Senders: w.h, Index: w.h, Segments: w.h, Chain: w.h, Marks: w.h, Deletions: w.h}
 	w.service = service
 	rt := authz.NewRouter(authz.Deps{Limits: httpx.Limits{Product: "vor", Cache: cache, Clock: clock, Proxies: 1}, BaseURL: issuer.Base,
 		InstallState: func(context.Context) (string, error) { return "installed", nil }, Verifier: issuer.Verifier()})
@@ -459,6 +467,29 @@ func TestStreams(t *testing.T) {
 		status, _, code := w.get(token, path)
 		require.Equal(t, [2]any{404, want}, [2]any{status, code}, path)
 	}
+	// A stream that a tombstone ended: nothing of it is given out, whoever asks.
+	w.h.ended = map[string][]domain.Deletion{deviceOne + "/" + run: {{ID: "vdl_1", Device: deviceOne, Stream: run, First: 1, Last: 5}}}
+	for _, path := range []string{"", "/records", "/records?content=true"} {
+		status, _, code = w.get(w.admin, "/vor/v1/senders/"+w.anna.ID+"/streams/"+run+path)
+		require.Equal(t, [2]any{410, "stream_deleted"}, [2]any{status, code}, path)
+	}
+	status, _, code = w.call("POST", w.admin, "/vor/v1/senders/"+w.anna.ID+"/streams/"+run+"/verify")
+	require.Equal(t, [2]any{410, "stream_deleted"}, [2]any{status, code})
+	status, _, _ = w.get(w.admin, "/vor/v1/senders/"+w.anna.ID+"/streams/install")
+	require.Equal(t, 200, status, "another stream of the sender")
+	// The index may know before the table does.
+	w.h.ended = nil
+	for i := range w.h.streams {
+		if w.h.streams[i].ID == run {
+			w.h.streams[i].State = domain.StreamDeleted
+		}
+	}
+	status, _, code = w.get(w.admin, "/vor/v1/senders/"+w.anna.ID+"/streams/"+run)
+	require.Equal(t, [2]any{410, "stream_deleted"}, [2]any{status, code})
+	// While the table does not answer nothing is given out.
+	w.h.endedErr = errors.New("away")
+	status, _, code = w.get(w.admin, "/vor/v1/senders/"+w.anna.ID+"/streams/install")
+	require.Equal(t, [2]any{503, "store_unavailable"}, [2]any{status, code})
 }
 
 func TestRecords(t *testing.T) {

@@ -8,3 +8,4 @@ entry.segment
 entry.sender
 entry.setting
 entry.timestamp
+entry.tombstone
