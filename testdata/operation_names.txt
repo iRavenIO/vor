@@ -1,3 +1,4 @@
+GET /vor/v1/access listAccesses
 GET /vor/v1/exports/{id} getExport
 GET /vor/v1/holds listHolds
 GET /vor/v1/ingest/senders/{device_id} getSender

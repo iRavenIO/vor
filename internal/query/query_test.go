@@ -20,6 +20,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/authz"
 	"github.com/iRavenIO/odin/pkg/httpx"
 	"github.com/iRavenIO/odin/pkg/ids"
+	"github.com/iRavenIO/odin/pkg/queue"
 	"github.com/iRavenIO/odin/pkg/testkit"
 	"github.com/iRavenIO/vor/internal/domain"
 	_ "github.com/iRavenIO/vor/internal/ingest" // the codes of the write side, which the read side answers too
@@ -63,6 +64,40 @@ type held struct {
 	endedErr error
 	holds    []domain.Hold
 	classes  []domain.ClassChange
+	// notes are the commands that somebody is about to read. deaf: nobody takes them. noQueue: they cannot be sent.
+	notes         []domain.AccessNote
+	deaf, noQueue bool
+	accesses      []domain.AccessAt
+	asked         domain.AccessAsked
+}
+
+// PublishAs takes the command of a read and writes its entry, as the program that writes the ledger does.
+func (h *held) PublishAs(_ context.Context, subject, id string, _ queue.Actor, data any) error {
+	note := data.(domain.AccessNote)
+	if h.noQueue || subject != domain.NoteCommand || id != "vor-note-"+note.ID {
+		return errAway
+	}
+	h.notes = append(h.notes, note)
+	if !h.deaf {
+		h.write(note.ID, record.Field("what", record.TextValue(note.What)))
+	}
+	return nil
+}
+
+// write adds a block with an entry access.
+func (h *held) write(id string, more ...record.Member) domain.AccessAt {
+	n := int64(len(h.blocks) + 1)
+	value := record.ObjectValue(append([]record.Member{record.Field("id", record.TextValue(id))}, more...)...)
+	h.blocks = append(h.blocks, &ledger.Block{Header: ledger.Header{N: n, At: at}, Entries: []ledger.Entry{{Kind: "idle"}, {Kind: ledger.KindAccess, Value: value}}})
+	return domain.AccessAt{ID: id, Block: n, Place: 1}
+}
+
+func (h *held) Accesses(_ context.Context, asked domain.AccessAsked) ([]domain.AccessAt, error) {
+	h.asked = asked
+	if h.noIndex {
+		return nil, errAway
+	}
+	return h.accesses[:min(len(h.accesses), asked.Limit)], nil
 }
 
 func (h *held) List(_ context.Context, state, owner, after string, limit int) (out []domain.Listed, err error) {
@@ -251,7 +286,8 @@ func newWorld(t *testing.T) *world {
 	cache := testkit.Cache(clock)
 	issuer := testkit.NewIssuer(t, cache, clock)
 	w := &world{t: t, h: &held{records: map[string][]domain.Held{}, stretches: map[string][]domain.Stretch{}, segments: map[string]segment.Content{}}}
-	service := &Service{Senders: w.h, Index: w.h, Segments: w.h, Chain: w.h, Marks: w.h, Deletions: w.h, Holds: w.h, Classes: w.h, Clock: clock}
+	service := &Service{Senders: w.h, Index: w.h, Segments: w.h, Chain: w.h, Marks: w.h, Deletions: w.h, Holds: w.h, Classes: w.h, Clock: clock,
+		Accesses: w.h, Commands: w.h, TraceWithin: 100 * time.Millisecond}
 	w.service = service
 	rt := authz.NewRouter(authz.Deps{Limits: httpx.Limits{Product: "vor", Cache: cache, Clock: clock, Proxies: 1}, BaseURL: issuer.Base,
 		InstallState: func(context.Context) (string, error) { return "installed", nil }, Verifier: issuer.Verifier()})

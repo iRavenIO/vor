@@ -127,6 +127,10 @@ func (x *Indexer) read(ctx context.Context, b *ledger.Block) (domain.IndexedBloc
 			continue
 		}
 		switch e.Kind {
+		case ledger.KindAccess:
+			by := e.Value.Get("by")
+			out.Accesses = append(out.Accesses, domain.IndexedAccess{I: i, ID: text(e.Value, "id"), What: text(e.Value, "what"), Sender: device,
+				Stream: stream, Ref: text(by, "ref"), For: text(by, "for")})
 		case ledger.KindSender:
 			if owner := text(e.Value, "owner"); owner != "" {
 				x.owners[device] = owner

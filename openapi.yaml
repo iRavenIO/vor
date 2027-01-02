@@ -757,7 +757,8 @@ paths:
         Without content the answer comes from the index alone. With content each record has its stored bytes, read from
         its segment: byte for byte what the sender sent, or for an entry of the installation log its body. Errors: 400
         invalid_request, 403 forbidden for content without vor.content.read, 404 sender_not_found, 404 stream_not_found,
-        410 stream_deleted, 503 store_unavailable with details.store index or objects, 503 key_service_unavailable.
+        410 stream_deleted, 503 store_unavailable with details.store index or objects, 503 key_service_unavailable, 503 trace_unavailable when the ledger
+        did not note the read of content within 5 seconds.
       parameters:
         - { name: id, in: path, required: true, schema: { $ref: "#/components/schemas/SenderID" } }
         - { name: stream, in: path, required: true, schema: { type: string } }
@@ -803,7 +804,8 @@ paths:
         and that each entry names the hash of its last record. The answer is 200 with a verdict, also when the verdict is
         a fault. The request has no body. Errors: 400 invalid_request (the installation log is no run), 404
         sender_not_found, 404 stream_not_found, 410 stream_deleted (with details.through when only the first records ended), 413 verify_too_large above 200,000 records, 503 store_unavailable with
-        details.store index, objects or database, 503 key_service_unavailable.
+        details.store index, objects or database, 503 key_service_unavailable, 503 trace_unavailable when the ledger did
+        not note the check within 5 seconds.
       parameters:
         - { name: id, in: path, required: true, schema: { $ref: "#/components/schemas/SenderID" } }
         - { name: stream, in: path, required: true, schema: { type: string }, description: "the id of a run" }
@@ -935,6 +937,50 @@ paths:
                 required: [classes]
                 properties:
                   classes: { type: array, items: { $ref: "#/components/schemas/RetentionClass" } }
+        "default": { $ref: "#/components/responses/Error" }
+  /vor/v1/access:
+    get:
+      operationId: listAccesses
+      summary: Who read what, as the ledger says it (vor.ledger.read).
+      description: |
+        Oldest first. What is shown comes from the signed blocks. The list follows the index, so an entry can come a moment
+        after its read. Errors: 400 invalid_request, 404 sender_not_found, 503 ledger_behind, 503 store_unavailable.
+      parameters:
+        - { name: sender, in: query, schema: { $ref: "#/components/schemas/SenderID" } }
+        - { name: stream, in: query, schema: { type: string } }
+        - { name: by, in: query, schema: { type: string }, description: "the reference of a person or a key (vp_...): what it read, and what a key read for it" }
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+        - { $ref: "#/components/parameters/Cursor" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: a page of reads
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accesses]
+                properties:
+                  next_cursor: { type: string }
+                  accesses:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, what, by, as, block, at]
+                      properties:
+                        id: { type: string }
+                        what: { type: string, enum: [content, export, identity, copy, verify, session] }
+                        sender: { $ref: "#/components/schemas/SenderID" }
+                        device_id: { type: string }
+                        stream: { type: string }
+                        from: { type: integer, description: "the first record that was asked for" }
+                        to: { type: integer, description: "the last record that was handed out" }
+                        by: { type: string, description: "the reference of who read" }
+                        for: { type: string, description: "the reference of the user for whom a key read" }
+                        as: { type: string, enum: [member, auditor] }
+                        block: { type: integer }
+                        at: { type: string, format: date-time }
         "default": { $ref: "#/components/responses/Error" }
   /vor/v1/holds:
     get:

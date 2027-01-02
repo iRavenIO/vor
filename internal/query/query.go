@@ -85,7 +85,13 @@ type Service struct {
 	Holds Holds
 	// Classes says where the entries of the retention classes lie.
 	Classes Classes
-	Clock   clock.Clock
+	// Accesses says where the entries of the reads lie.
+	Accesses Accesses
+	// Commands has the ledger note a read before anything is handed out. Without it nothing of a record is.
+	Commands Commands
+	// TraceWithin is how long a read waits for its entry, and 0 for the time that the README names.
+	TraceWithin time.Duration
+	Clock       clock.Clock
 }
 
 // Notes are the rows of the notes. *store.Notes is one.

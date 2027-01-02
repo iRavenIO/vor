@@ -193,14 +193,14 @@ func (x *Index) Stretches(ctx context.Context, device, stream string, first, las
 }
 
 // About gives the blocks that hold an entry about a sender and no stream, about one of its streams or about its
-// installation log, and the blocks that begin an epoch, in order.
+// installation log, and the blocks that begin an epoch, in order. Who read the stream is no part of it.
 func (x *Index) About(ctx context.Context, device, stream string) ([]int64, error) {
 	conn, err := x.Conn(ctx)
 	if err != nil {
 		return nil, err
 	}
 	rows, err := conn.Query(ctx, x.sql("SELECT DISTINCT n FROM {vor}.ledger FINAL WHERE tenant = ? AND (kind = 'epoch' OR (sender = ?"+
-		" AND (stream = '' OR stream = ? OR stream = ?))) ORDER BY n"), x.Tenant, device, stream, record.StreamInstall)
+		" AND (stream = '' OR stream = ? OR stream = ?) AND kind != 'access')) ORDER BY n"), x.Tenant, device, stream, record.StreamInstall)
 	if err != nil {
 		return nil, err
 	}
@@ -237,6 +237,35 @@ func (x *Index) Stamps(ctx context.Context, first, last int64, most int) ([]int6
 			return nil, err
 		}
 		out = append(out, int64(n))
+	}
+	return out, rows.Err()
+}
+
+// Accesses gives the places of the entries access that were asked for, in the order of the ledger.
+func (x *Index) Accesses(ctx context.Context, asked domain.AccessAsked) ([]domain.AccessAt, error) {
+	conn, err := x.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := conn.Query(ctx, x.sql("SELECT id, n, i FROM {vor}.access FINAL WHERE tenant = ? AND (? = '' OR sender = ?) AND (? = '' OR stream = ?)"+
+		" AND (? = '' OR ref = ? OR for_ref = ?) AND (? = 0 OR toUnixTimestamp64Micro(at) >= ?) AND (? = 0 OR toUnixTimestamp64Micro(at) <= ?)"+
+		" AND (n > ? OR (n = ? AND i > ?)) ORDER BY n, i LIMIT ?"), x.Tenant, asked.Device, asked.Device, asked.Stream, asked.Stream,
+		asked.Ref, asked.Ref, asked.Ref, asked.From, asked.From, asked.To, asked.To,
+		uint64(max(asked.After.Block, 0)), uint64(max(asked.After.Block, 0)), asked.After.Place, asked.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []domain.AccessAt
+	for rows.Next() {
+		var is domain.AccessAt
+		var n uint64
+		var i uint32
+		if err := rows.Scan(&is.ID, &n, &i); err != nil {
+			return nil, err
+		}
+		is.Block, is.Place = int64(n), int(i)
+		out = append(out, is)
 	}
 	return out, rows.Err()
 }

@@ -60,11 +60,12 @@ type About struct {
 	Around map[int64]bool
 }
 
-// Concerns tells whether an entry is about a sender or about one of its streams: the run, or the installation log.
+// Concerns tells whether an entry is about a sender or about one of its streams: the run, or the installation log. Who
+// read a stream is no part of what is said of it.
 func Concerns(e ledger.Entry, device, stream string) bool {
 	text := func(name string) string { t, _ := e.Value.Get(name).Text(); return t }
 	of := text("stream")
-	return text("device_id") == device && (of == "" || of == stream || of == record.StreamInstall)
+	return e.Kind != ledger.KindAccess && text("device_id") == device && (of == "" || of == stream || of == record.StreamInstall)
 }
 
 // Evidence writes the evidence file of a run: what the ledger says of it, in the blocks as they were signed. blocks are

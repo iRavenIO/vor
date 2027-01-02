@@ -241,7 +241,7 @@ Beside its runs a device has one more chain: its installation log, with its keys
 
 Lists and searches need an index. The truth stays in the object store: the index is built from the ledger and the segments, and it can be thrown away and built again. Nothing decides from the index whether an object may be removed.
 
-The index lives in the trace store of the installation (ClickHouse), in the database of Vör. Without a trace store there is no index, and Vör takes batches all the same. It has four tables, and each replaces a row with the same key, so indexing a block twice has the effect of once.
+The index lives in the trace store of the installation (ClickHouse), in the database of Vör. Without a trace store there is no index, and Vör takes batches all the same. It has five tables, and each replaces a row with the same key, so indexing a block twice has the effect of once.
 
 | Table | What a row is |
 |---|---|
@@ -256,7 +256,7 @@ From a record the index takes the time and three words of closed lists. A value 
 
 For the head of a stream that is neither in memory nor in the cache, the index points to the newest block with an entry that names the stream. The head itself is read from that block of the ledger, and it counts only when the object store holds no newer segment of the stream. Otherwise the ledger is read, as without an index.
 
-`vor reindex` empties the four tables and builds them again from block 1. Every table is then what it was.
+`vor reindex` empties the five tables and builds them again from block 1. Every table is then what it was.
 
 ## Reading
 
@@ -268,6 +268,7 @@ For the head of a stream that is neither in memory nor in the cache, the index p
 | `GET /vor/v1/streams` | `vor.records.read` | Streams across senders by `sender`, `from`, `to` and `state`, in pages |
 | `GET /vor/v1/senders/{id}/streams/{stream}` | `vor.records.read` | The head, the count, the first and the last time, and the seals that are held |
 | `GET /vor/v1/senders/{id}/streams/{stream}/records` | `vor.records.read`; with `content=true` also `vor.content.read` | Records by `from_seq`, `kind` and `limit`: sequence, the first 16 bytes of the hash, time, kind, origin, outcome, time of receipt. With content also the whole hash and the stored bytes |
+| `GET /vor/v1/access` | `vor.ledger.read` | Who read what, by `sender`, `stream`, `by`, `from` and `to`, in pages |
 | `GET /vor/v1/ledger/head` | `vor.ledger.read` | The newest block with its signed header |
 | `GET /vor/v1/ledger/blocks` | `vor.ledger.read` | Blocks by `from` and `limit` (at most 200): signed headers and entry hashes, with `entries=true` the entries |
 
@@ -276,6 +277,17 @@ For the head of a stream that is neither in memory nor in the cache, the index p
 - What a record says is byte for byte what the sender sent; for an entry of the installation log it is the body. Vör holds each record that it reads against the index and gives none that differs.
 - `owner` is the reference of the person or the key that enrolled the sender, as the ledger names it. The reason of a retirement is a note.
 - Times are RFC 3339 with milliseconds. A name in the address that a route does not know is `400 invalid_request`. A sender or a stream that is not there is `404 sender_not_found` or `404 stream_not_found`.
+
+### The trace of reading
+
+Nobody reads what a record says without an entry in the ledger. `vor query` sends the command `odin.cmd.vor.note`, `vor ingest` writes one entry `access`, and `vor query` hands the bytes out only after it has read the signed block with that entry.
+
+- An entry says what was read (`what`), the sender and the stream, for content the records `from` and `to`, and who read as a reference (`by`).
+- These write an entry: records with `content=true` (`content`), a check of a run in place (`verify`), an export of a run (`export`) and a copy of the ledger (`copy`). An export writes its entry `export` too, and both are in the ledger before the files can be fetched.
+- One request is one entry. A list without content writes none, and neither does a page with no record in it.
+- When the entry is not in the ledger within 5 seconds, the answer is `503 trace_unavailable` and nothing is handed out. So with `vor ingest` stopped nobody reads content. The entry can still come after such an answer: it then tells of a read that was asked for and not answered. A command that is older than a minute writes no entry.
+- The evidence file of a run leaves these entries out. They say nothing of the run.
+- Reading the text of a note writes no entry yet.
 
 ## Checking a run in place
 

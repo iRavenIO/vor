@@ -41,6 +41,7 @@ type IndexedBlock struct {
 	Records  []IndexedRecord
 	Segments []IndexedSegment
 	Entries  []IndexedEntry
+	Accesses []IndexedAccess
 	// Ended are the stretches that a tombstone of the block ends.
 	Ended []IndexedEnd
 }
