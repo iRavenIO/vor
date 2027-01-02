@@ -14,16 +14,17 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/iRavenIO/aviary/go/record"
+	"github.com/iRavenIO/vor/send/sendtest"
 )
 
-func open(t *testing.T, v *vor, dir string, o Options) *Sender {
+func open(t *testing.T, v *sendtest.Vor, dir string, o Options) *Sender {
 	t.Helper()
-	s, err := Open(dir, v.web.URL, Token("token"), o)
+	s, err := Open(dir, v.URL, Token("token"), o)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = s.Close() })
-	v.mu.Lock()
-	v.sender = record.KeysOf(s.signers[0].Public(), s.signers[1].Public())
-	v.mu.Unlock()
+	v.Lock()
+	v.Sender = record.KeysOf(s.signers[0].Public(), s.signers[1].Public())
+	v.Unlock()
 	return s
 }
 
@@ -59,8 +60,8 @@ func waits(t *testing.T, s *Sender) int64 {
 
 func TestSend_EachOnceAndWithAReceipt(t *testing.T) {
 	t.Parallel()
-	v, dir := newVor(t), t.TempDir()
-	s := open(t, v, dir, Options{ReceiptKeys: v.ids()})
+	v, dir := sendtest.New(t), t.TempDir()
+	s := open(t, v, dir, Options{ReceiptKeys: v.IDs()})
 	add(t, s, names(1, 3)...)
 	require.EqualValues(t, 3, waits(t, s))
 	require.Nil(t, s.Receipt())
@@ -77,23 +78,23 @@ func TestSend_EachOnceAndWithAReceipt(t *testing.T) {
 	require.Equal(t, device, s.DeviceID())
 	require.EqualValues(t, 2, waits(t, s))
 	flush(t, s)
-	require.Equal(t, names(1, 5), v.actions())
-	require.Len(t, v.records, 1)
+	require.Equal(t, names(1, 5), v.Actions())
+	require.Len(t, v.Records, 1)
 
 	is, err := os.Stat(filepath.Join(dir, "keys.json"))
 	require.NoError(t, err)
 	require.EqualValues(t, 0o600, is.Mode().Perm())
 	require.NoError(t, s.Close())
 	require.NoError(t, os.Chmod(filepath.Join(dir, "keys.json"), 0o640))
-	_, err = Open(dir, v.web.URL, Token("token"), Options{})
+	_, err = Open(dir, v.URL, Token("token"), Options{})
 	require.ErrorContains(t, err, "0600")
 }
 
 func TestSend_OneProgramAtATime(t *testing.T) {
 	t.Parallel()
-	v, dir := newVor(t), t.TempDir()
+	v, dir := sendtest.New(t), t.TempDir()
 	s := open(t, v, dir, Options{})
-	_, err := Open(dir, v.web.URL, Token("token"), Options{})
+	_, err := Open(dir, v.URL, Token("token"), Options{})
 	require.ErrorIs(t, err, ErrInUse)
 	require.NoError(t, s.Close())
 	open(t, v, dir, Options{})
@@ -101,7 +102,7 @@ func TestSend_OneProgramAtATime(t *testing.T) {
 
 func TestSend_WhatIsNoRecordIsRefused(t *testing.T) {
 	t.Parallel()
-	s := open(t, newVor(t), t.TempDir(), Options{Source: "billing"})
+	s := open(t, sendtest.New(t), t.TempDir(), Options{Source: "billing"})
 	for name, e := range map[string]Event{
 		"no action":               {},
 		"an action with a space":  {Action: "user signs in"},
@@ -120,25 +121,25 @@ func TestSend_WhatIsNoRecordIsRefused(t *testing.T) {
 // An answer that got lost: Vör holds the records and the sender does not know it.
 func TestSend_ALostAnswer(t *testing.T) {
 	t.Parallel()
-	v := newVor(t)
-	s := open(t, v, t.TempDir(), Options{Problem: func(error) { v.mu.Lock(); v.lose = false; v.mu.Unlock() }})
+	v := sendtest.New(t)
+	s := open(t, v, t.TempDir(), Options{Problem: func(error) { v.Lock(); v.Lose = false; v.Unlock() }})
 	add(t, s, names(1, 3)...)
-	v.lose = true
+	v.Lose = true
 	flush(t, s)
-	require.Equal(t, 2, v.batches)
-	require.Equal(t, names(1, 3), v.actions())
+	require.Equal(t, 2, v.Batches)
+	require.Equal(t, names(1, 3), v.Actions())
 	require.Zero(t, waits(t, s))
 }
 
 func TestSend_VorIsAway(t *testing.T) {
 	t.Parallel()
-	v := newVor(t)
+	v := sendtest.New(t)
 	var said []error
 	s := open(t, v, t.TempDir(), Options{Problem: func(err error) { said = append(said, err) }})
 	add(t, s, names(1, 3)...)
-	v.answer = func(w http.ResponseWriter) bool {
+	v.Answer = func(w http.ResponseWriter) bool {
 		w.Header().Set("Retry-After", "1")
-		refuse(w, 503, "store_unavailable", nil)
+		sendtest.Refuse(w, 503, "store_unavailable", nil)
 		return true
 	}
 	short, stop := context.WithTimeout(t.Context(), 1500*time.Millisecond)
@@ -151,11 +152,11 @@ func TestSend_VorIsAway(t *testing.T) {
 	require.Equal(t, time.Second, no.After)
 	require.EqualValues(t, 3, waits(t, s))
 	require.Nil(t, s.Receipt())
-	v.mu.Lock()
-	v.answer = nil
-	v.mu.Unlock()
+	v.Lock()
+	v.Answer = nil
+	v.Unlock()
 	flush(t, s)
-	require.Equal(t, names(1, 3), v.actions())
+	require.Equal(t, names(1, 3), v.Actions())
 }
 
 // A yes without a receipt that covers the records is no yes.
@@ -175,8 +176,8 @@ func TestSend_AReceiptThatDoesNotHold(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			v := newVor(t)
-			v.bend = c.bend
+			v := sendtest.New(t)
+			v.Bend = c.bend
 			ctx, stop := context.WithCancel(t.Context())
 			var said error
 			s := open(t, v, t.TempDir(), Options{ReceiptKeys: c.keys, Problem: func(err error) { said = err; stop() }})
@@ -192,7 +193,7 @@ func TestSend_AReceiptThatDoesNotHold(t *testing.T) {
 // What a fall of the machine left of a record goes, and what was written before it stays.
 func TestOpen_ARecordThatWasNotWrittenToItsEnd(t *testing.T) {
 	t.Parallel()
-	v, dir := newVor(t), t.TempDir()
+	v, dir := sendtest.New(t), t.TempDir()
 	s := open(t, v, dir, Options{})
 	add(t, s, names(1, 3)...)
 	require.NoError(t, s.Close())
@@ -204,7 +205,7 @@ func TestOpen_ARecordThatWasNotWrittenToItsEnd(t *testing.T) {
 	require.EqualValues(t, 2, waits(t, s))
 	add(t, s, "act.3")
 	flush(t, s)
-	require.Equal(t, names(1, 3), v.actions())
+	require.Equal(t, names(1, 3), v.Actions())
 
 	// Only the first record of a part, and cut: the part goes.
 	require.NoError(t, s.Close())
@@ -217,14 +218,14 @@ func TestOpen_ARecordThatWasNotWrittenToItsEnd(t *testing.T) {
 
 func TestOpen_ADamagedLog(t *testing.T) {
 	t.Parallel()
-	v, dir := newVor(t), t.TempDir()
+	v, dir := sendtest.New(t), t.TempDir()
 	s := open(t, v, dir, Options{})
 	add(t, s, names(1, 3)...)
 	require.NoError(t, s.Close())
 	path := s.log.path(s.log.parts[0])
 	whole, err := os.ReadFile(path)
 	require.NoError(t, err)
-	again := func() error { _, err := Open(dir, v.web.URL, Token("token"), Options{}); return err }
+	again := func() error { _, err := Open(dir, v.URL, Token("token"), Options{}); return err }
 	require.NoError(t, os.WriteFile(path, []byte(strings.Replace(string(whole), "act.2", "act.9", 1)), 0o600))
 	require.ErrorIs(t, again(), ErrDamaged)
 	require.NoError(t, os.WriteFile(path, whole, 0o600))
@@ -244,7 +245,7 @@ func TestOpen_ADamagedLog(t *testing.T) {
 // is held all the same.
 func TestSend_AFolderFromAnOlderCopy(t *testing.T) {
 	t.Parallel()
-	v, dir, older := newVor(t), t.TempDir(), t.TempDir()
+	v, dir, older := sendtest.New(t), t.TempDir(), t.TempDir()
 	s := open(t, v, dir, Options{})
 	add(t, s, names(1, 3)...)
 	flush(t, s)
@@ -267,20 +268,20 @@ func TestSend_AFolderFromAnOlderCopy(t *testing.T) {
 	require.Zero(t, waits(t, s))
 	add(t, s, "later")
 	flush(t, s)
-	require.Equal(t, append(names(1, 4), "stream.continued", "later"), v.actions())
+	require.Equal(t, append(names(1, 4), "stream.continued", "later"), v.Actions())
 	require.NoError(t, s.Close())
 	s = open(t, v, older, Options{})
 	require.Len(t, s.Stopped(), 1)
 	add(t, s, "latest")
 	flush(t, s)
-	require.Equal(t, append(names(1, 4), "stream.continued", "later", "latest"), v.actions())
+	require.Equal(t, append(names(1, 4), "stream.continued", "later", "latest"), v.Actions())
 }
 
 // Vör lost its newest part, and its owner accepted that. The sender sends it again, by itself or when Vör names the gap.
 func TestSend_VorLostItsNewestPart(t *testing.T) {
 	t.Parallel()
 	for _, idle := range []bool{false, true} {
-		v := newVor(t)
+		v := sendtest.New(t)
 		s := open(t, v, t.TempDir(), Options{})
 		add(t, s, names(1, 2)...)
 		flush(t, s)
@@ -291,11 +292,11 @@ func TestSend_VorLostItsNewestPart(t *testing.T) {
 		add(t, s, names(3, 5)...)
 		flush(t, s)
 		want := append(append(names(1, 2), "stream.continued"), names(3, 5)...)
-		require.Equal(t, want, v.actions())
-		v.mu.Lock()
-		v.records[first] = v.records[first][:1]
-		delete(v.records, s.log.head.Stream)
-		v.mu.Unlock()
+		require.Equal(t, want, v.Actions())
+		v.Lock()
+		v.Records[first] = v.Records[first][:1]
+		delete(v.Records, s.log.head.Stream)
+		v.Unlock()
 		if idle {
 			s.looked = time.Time{}
 		} else {
@@ -303,24 +304,24 @@ func TestSend_VorLostItsNewestPart(t *testing.T) {
 			want = append(want, "act.6")
 		}
 		flush(t, s)
-		require.Equal(t, want, v.actions(), idle)
+		require.Equal(t, want, v.Actions(), idle)
 		require.Zero(t, waits(t, s))
 	}
 }
 
 func TestSend_ABatchThatIsTooLarge(t *testing.T) {
 	t.Parallel()
-	v := newVor(t)
-	v.most = 3
+	v := sendtest.New(t)
+	v.Most = 3
 	s := open(t, v, t.TempDir(), Options{})
 	add(t, s, names(1, 8)...)
 	flush(t, s)
-	require.Equal(t, names(1, 8), v.actions())
+	require.Equal(t, names(1, 8), v.Actions())
 }
 
 func TestDisk_PartsGoWhenTheyAreHeldAndOld(t *testing.T) {
 	t.Parallel()
-	v, dir := newVor(t), t.TempDir()
+	v, dir := sendtest.New(t), t.TempDir()
 	s := open(t, v, dir, Options{Keep: time.Hour})
 	big := record.ObjectValue(record.Field("x", record.TextValue(strings.Repeat("x", 30_000))))
 	for range 3 {
@@ -335,7 +336,7 @@ func TestDisk_PartsGoWhenTheyAreHeldAndOld(t *testing.T) {
 	s = open(t, v, dir, Options{Keep: time.Hour})
 	require.EqualValues(t, 450, waits(t, s))
 	flush(t, s)
-	require.Len(t, v.actions(), 450)
+	require.Len(t, v.Actions(), 450)
 	require.Len(t, s.log.parts, 3, "they are young")
 	old := time.Now().Add(-2 * time.Hour)
 	for _, p := range s.log.parts {
@@ -348,7 +349,7 @@ func TestDisk_PartsGoWhenTheyAreHeldAndOld(t *testing.T) {
 	s = open(t, v, dir, Options{})
 	add(t, s, "smaller")
 	flush(t, s)
-	require.Len(t, v.actions(), 452)
+	require.Len(t, v.Actions(), 452)
 }
 
 func TestNewStream_SortsBehindTheOneBefore(t *testing.T) {
