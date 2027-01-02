@@ -138,6 +138,11 @@ func (s *Service) fork(ctx context.Context, is domain.Sender, b Batch, prev reco
 	if _, err := s.appendAll(ctx, entries...); err != nil {
 		return err
 	}
+	// The event of the sender goes out now, and not with its next request. The fork stands in the ledger whatever comes of
+	// this: the pass of the senders tells it later.
+	if _, err := s.current(ctx); err != nil || s.Registry.Keep(ctx) != nil {
+		logx.Event(ctx, "ingest.fork_not_told")
+	}
 	if s.Alerts != nil {
 		if s.Alerts.Raise(ctx, ForkedAlert, map[string]any{"sender_id": is.ID, "device_id": is.DeviceID, "stream": b.Stream, "seq": at}) != nil {
 			logx.Event(ctx, "ingest.alert_not_told")

@@ -389,7 +389,6 @@ func TestFork_AnotherHistoryUnderASeal(t *testing.T) {
 	require.NoError(t, err)
 	is, _ := now.device(s.is.DeviceID)
 	require.Equal(t, domain.SenderForked, is.State)
-	require.NoError(t, s.c.Registry.Keep(ctx))
 	require.Equal(t, 1, s.forkedEvents())
 
 	// The stream takes nothing more, from either history, and says why each time. One entry stays one.
