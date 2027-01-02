@@ -49,6 +49,11 @@ func TestReadBatch(t *testing.T) {
 		Records: [][]byte{[]byte(`{"a":1}`), []byte(`{"b":2}`)}, Seals: [][]byte{bytes.Repeat([]byte{7}, 40)}}, b)
 	require.EqualValues(t, 4, b.Last())
 
+	// The log of a service has the stream of a run and a schema of its own.
+	b, err = ReadBatch([]byte(strings.Replace(good, record.Schema, record.SchemaService, 1)), mostBytes)
+	require.NoError(t, err)
+	require.Equal(t, record.SchemaService, b.RecordSchema)
+
 	// The bytes of a record are taken as they are: a carriage return is part of its line.
 	b, err = ReadBatch([]byte(header(run, 1, 1, 0)+"\n"+`{"a":1}`+"\r\n"), mostBytes)
 	require.NoError(t, err)

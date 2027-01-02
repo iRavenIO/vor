@@ -186,11 +186,11 @@ The events `odin.vor.sender.enrolled`, `.approved`, `.retired`, `.forked` and `.
 
 ## The batches
 
-`POST /vor/v1/ingest/batches` takes one stretch of one run, or of the installation log of a device, and answers with a receipt for the records that a seal covers. A record counts as held only when a receipt names it. After any other answer the sender keeps the record and sends it again.
+`POST /vor/v1/ingest/batches` takes one stretch of one run, of the log of a service, or of the installation log of a device, and answers with a receipt for the records that a seal covers. A record counts as held only when a receipt names it. After any other answer the sender keeps the record and sends it again.
 
 The body is `application/x-ndjson`, read as bytes and never repaired. Every line ends with one line feed.
 
-1. The header: `{"schema":"vor-batch/v1","device_id","stream","record_schema":"aviary-event/v1","first","records","seals"}`.
+1. The header: `{"schema":"vor-batch/v1","device_id","stream","record_schema","first","records","seals"}`. `record_schema` is `aviary-event/v1` for a run, `odin-event/v1` for the log of a service, and `aviary-install/v1` for an installation log.
 2. `records` lines, each the stored bytes of one record, in order from `first`.
 3. `seals` lines, each `{"schema":"aviary-seal/v1","bytes":"<base64>"}`.
 
@@ -199,7 +199,7 @@ What Vör checks, in this order, and what it answers:
 | Check | Answer |
 |---|---|
 | The body is at most `vor.ingest.max_batch_mb` (8 MiB), with at most 5,000 records of 32,768 bytes and 16 seals of 65,536 bytes | `413 batch_too_large`, before a record is read |
-| The body has the form above, and the stream is a run or the installation log | `422 batch_refused`, reason `form` or `schema`; for a line of an installation log `envelope` |
+| The body has the form above, and the stream is a run, the log of a service or the installation log | `422 batch_refused`, reason `form` or `schema`; for a line of an installation log `envelope` |
 | The caller owns the sender | `404 sender_not_found` |
 | The sender is approved | `409 sender_pending`, `409 sender_retired` |
 | At most 120 batches a minute for a sender | `429 rate_limited` |
@@ -328,7 +328,7 @@ The answer is `200` with a verdict, also when the verdict is a fault:
 
 | Verdict | Meaning |
 |---|---|
-| `proven` | The run has ended and nothing is wrong |
+| `proven` | The run has ended and nothing is wrong. The log of a service has no end: it is `proven` up to the record `records` |
 | `not_ended` | Nothing is wrong up to the record `records`, and the run has no end yet |
 | `fault` | `fault` names the first one: its `kind`, and the record (`seq`) or the block where it was found. `faults` counts the classes |
 
@@ -506,7 +506,7 @@ The last line of the answer is the verdict.
 
 | Verdict | Exit code | It means |
 |---|---|---|
-| `proven` | 0 | The ids were given, everything fits, and the run has its end under a seal. When the core wrote the end on the word of the place, the line says so |
+| `proven` | 0 | The ids were given, everything fits, and the run has its end under a seal. When the core wrote the end on the word of the place, the line says so. The log of a service needs no end, and a line says how many of its records are the word of another system |
 | `proven up to record n, not ended` | 0 | The same, for a run that has no end yet. n is the newest sealed record that the ledger covers |
 | `fits together, keys not compared` | 1 | The files agree with each other. Without the ids of the sender's keys and of Vör's keys this proves nothing about who made them |
 | `fault: <kind>, record n, block m` | 1 | Something does not hold |

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"time"
 
 	"github.com/iRavenIO/aviary/go/record"
@@ -34,7 +35,7 @@ func RunFile(w io.Writer, run verify.Run, keys []record.PublicKey, lines [][]byt
 			}
 		}
 	}
-	said := record.Log{RunID: run.RunID, DeviceID: run.DeviceID, Records: stored, Seals: run.Seals, Install: run.Install, Keys: run.Keys,
+	said := record.Log{RunID: run.RunID, Schema: verify.SchemaOf(slices.Values(lines)), DeviceID: run.DeviceID, Records: stored, Seals: run.Seals, Install: run.Install, Keys: run.Keys,
 		Policy: run.Policy}.Verify()
 	// A run without an end is live as far as Vör knows: the device may still be writing.
 	ended = true

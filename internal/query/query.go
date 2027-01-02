@@ -123,7 +123,7 @@ type Deletions interface {
 }
 
 // word is the form of a kind of a record and of a state.
-var word = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,31}$`)
+var word = regexp.MustCompile(`^[a-z0-9_-][a-z0-9_.-]{0,63}$`)
 
 // away is the answer while a store does not answer. No error text goes into the log: it could name what was asked.
 func away(ctx context.Context, store string, err error) error {

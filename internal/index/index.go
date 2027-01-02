@@ -91,6 +91,23 @@ func closed(v record.Value) string {
 	return text
 }
 
+// dotted is the name of an act of a service, as the record contract has it. A longer one is left out of the index.
+var dotted = regexp.MustCompile(`^[a-z0-9_-]+(\.[a-z0-9_-]+)*$`)
+
+const longestAct = 64
+
+// described gives the columns of a record. Of a service's own act the kind is its name, and the origin says whose word it is:
+// that of the service, or a relayed one.
+func described(r record.Record) (kind, origin, outcome string) {
+	if schema, _ := r.Get("schema").Text(); schema != record.SchemaService {
+		return closed(r.Get("kind")), closed(r.Get("origin")), closed(r.Get("outcome"))
+	}
+	if act, _ := r.Get("action").Text(); len(act) <= longestAct && dotted.MatchString(act) {
+		kind = act
+	}
+	return kind, closed(r.Get("trust")), closed(r.Get("outcome"))
+}
+
 func text(v record.Value, name string) string { t, _ := v.Get(name).Text(); return t }
 
 func whole(v record.Value, name string) int64 { n, _ := v.Get(name).Whole(); return n }
@@ -170,7 +187,7 @@ func (x *Indexer) read(ctx context.Context, b *ledger.Block) (domain.IndexedBloc
 				copy(row.Hash16[:], hash[:])
 				if r, err := record.Read(line); err == nil {
 					row.Ts, _ = r.Get("ts").Whole()
-					row.Kind, row.Origin, row.Outcome = closed(r.Get("kind")), closed(r.Get("origin")), closed(r.Get("outcome"))
+					row.Kind, row.Origin, row.Outcome = described(r)
 				} else if entry, err := record.Parse(line, record.MaxLine); err == nil && stream == record.StreamInstall {
 					// An entry of the installation log is kept as its body.
 					row.Ts, _ = entry.Get("ts").Whole()
