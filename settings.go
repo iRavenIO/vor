@@ -40,6 +40,8 @@ func Settings() *settings.Set {
 		owners(number("vor.backup.keep_days", 35, 1, 3650)),
 		// Whether a deletion of a stream needs a second person. Only the owner changes it.
 		{Name: "vor.delete.two_person", Type: "bool", Default: false, WriteRole: "owner"},
+		// How many days before it counts a change of a retention class, or a move of a sender to another one, is in the ledger.
+		owners(number("vor.retention.delay_days", 7, 1, 90)),
 		// How long the text of a note is kept beside the chain. 0 keeps it. Only the owner removes a note, so this is theirs.
 		owners(number("vor.notes.keep_days", 3650, 0, 36500)),
 		// The time servers that the clock of ingest is held against, by their full names. None: nothing is known of the clock.

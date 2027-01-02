@@ -4,6 +4,7 @@ package query
 import (
 	"context"
 	"errors"
+	"github.com/iRavenIO/odin/pkg/clock"
 	"regexp"
 	"time"
 
@@ -82,6 +83,9 @@ type Service struct {
 	Texts Texts
 	// Holds says where the entries of the holds lie.
 	Holds Holds
+	// Classes says where the entries of the retention classes lie.
+	Classes Classes
+	Clock   clock.Clock
 }
 
 // Notes are the rows of the notes. *store.Notes is one.

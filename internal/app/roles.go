@@ -16,6 +16,6 @@ func init() {
 func rolePermissions() map[string][]string {
 	reader := []string{"vor.senders.read", "vor.records.read", "vor.ledger.read"}
 	admin := append(slices.Clone(reader), "vor.senders.write", "vor.content.read", "vor.export", "vor.records.confirm", "vor.holds.write")
-	owner := append(slices.Clone(admin), "vor.records.delete", "vor.ledger.restore")
+	owner := append(slices.Clone(admin), "vor.records.delete", "vor.ledger.restore", "vor.retention.write")
 	return map[string][]string{"reader": reader, "developer": reader, "admin": admin, "owner": owner}
 }

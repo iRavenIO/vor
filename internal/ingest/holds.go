@@ -3,6 +3,7 @@ package ingest
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/iRavenIO/aviary/go/record"
 	"github.com/iRavenIO/odin/pkg/errs"
@@ -105,8 +106,8 @@ func (s state) owns(ref string) bool {
 	return false
 }
 
-// rule writes an entry that changes what a deletion is judged by, with the reason beside the chain and the state after it. It
-// gives the block. members are asked for again when another such entry came in between.
+// rule writes an entry that changes what a deletion is judged by, with the state after it, and with the reason beside the
+// chain where there is one. It gives the block, or 0 when members gives none because nothing is to be written. members are asked for again when another such entry came in between.
 func (s *Service) rule(ctx context.Context, by caller, reason string, members func(now state) ([]record.Member, error)) (int64, error) {
 	var kept note.Note
 	named := false
@@ -127,17 +128,21 @@ func (s *Service) rule(ctx context.Context, by caller, reason string, members fu
 			return 0, err
 		}
 		of, err := members(now)
-		if err != nil {
+		if err != nil || of == nil {
 			return 0, err
 		}
 		receipt, err := s.appended(ctx, by, func(refs []string) ([]record.Value, error) {
-			if kept.ID == "" {
+			if kept.ID == "" && reason != "" {
 				var err error
 				if kept, err = s.Notes.Put(ctx, by.author(refs), reason); err != nil {
 					return nil, err
 				}
 			}
-			v, err := s.Rules.withState(append(of, text("said", kept.Said), text("note", kept.ID), record.Field("by", by.by(refs)))...)
+			members := append(slices.Clip(of), record.Field("by", by.by(refs)))
+			if kept.ID != "" {
+				members = append(members, text("said", kept.Said), text("note", kept.ID))
+			}
+			v, err := s.Rules.withState(append(members, by.confirmed(refs)...)...)
 			named = named || err == nil
 			return []record.Value{v}, err
 		})

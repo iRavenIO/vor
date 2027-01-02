@@ -23,6 +23,7 @@ type Senders struct {
 func (s *Senders) All(ctx context.Context) ([]domain.Sender, int64, error) {
 	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT m.applied, COALESCE(s.id, ''), COALESCE(s.device_id, ''), COALESCE(s.owner_ref, '')," +
 		" COALESCE(s.sort, ''), COALESCE(s.state, ''), COALESCE(s.class, ''), COALESCE(s.previous, ''), COALESCE(s.enrolled_block, 0)," +
+		" COALESCE(s.next_class, ''), COALESCE(s.next_from, 0)," +
 		" COALESCE(k.alg, ''), COALESCE(k.key_id, ''), COALESCE(k.public_key, ''), COALESCE(k.from_block, 0)" +
 		" FROM (SELECT ? AS tenant_id, COALESCE((SELECT applied FROM vor_mark WHERE tenant_id = ?), 0) AS applied) m" +
 		" LEFT JOIN vor_sender s ON s.tenant_id = m.tenant_id" +
@@ -38,7 +39,7 @@ func (s *Senders) All(ctx context.Context) ([]domain.Sender, int64, error) {
 		var k domain.SenderKey
 		var public string
 		if err := rows.Scan(&applied, &is.ID, &is.DeviceID, &is.Owner, &is.Sort, &is.State, &is.Class, &is.Previous, &is.Block,
-			&k.Alg, &k.ID, &public, &k.From); err != nil {
+			&is.Next, &is.NextFrom, &k.Alg, &k.ID, &public, &k.From); err != nil {
 			return nil, 0, err
 		}
 		if is.ID == "" {
@@ -81,11 +82,12 @@ func (s *Senders) write(ctx context.Context, from, n int64, list []domain.Sender
 	now := s.Clock.Now().UnixMilli()
 	for _, is := range list {
 		stmts = append(stmts, rq.Stmt{SQL: "INSERT INTO vor_sender (id, device_id, owner_ref, sort, class, state, previous, enrolled_block," +
-			" tenant_id, created_at, updated_at) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE " + appliedIs +
+			" next_class, next_from, tenant_id, created_at, updated_at) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE " + appliedIs +
 			" ON CONFLICT (tenant_id, id) DO UPDATE SET device_id = excluded.device_id, owner_ref = excluded.owner_ref, sort = excluded.sort," +
 			" class = excluded.class, state = excluded.state, previous = excluded.previous, enrolled_block = excluded.enrolled_block," +
+			" next_class = excluded.next_class, next_from = excluded.next_from," +
 			" updated_at = excluded.updated_at",
-			Args: []any{is.ID, is.DeviceID, is.Owner, is.Sort, is.Class, is.State, is.Previous, is.Block, s.Tenant, now, now, s.Tenant, from}})
+			Args: []any{is.ID, is.DeviceID, is.Owner, is.Sort, is.Class, is.State, is.Previous, is.Block, is.Next, is.NextFrom, s.Tenant, now, now, s.Tenant, from}})
 		for _, k := range is.Keys {
 			stmts = append(stmts, rq.Stmt{SQL: "INSERT INTO vor_sender_key (sender_id, key_id, alg, public_key, from_block, tenant_id, created_at," +
 				" updated_at) SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE " + appliedIs + " ON CONFLICT (tenant_id, sender_id, key_id) DO UPDATE SET" +

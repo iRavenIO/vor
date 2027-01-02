@@ -66,6 +66,10 @@ const (
 	KindSetting = "setting"
 	// KindTombstone is the entry that ends records of a stream: their data keys are destroyed.
 	KindTombstone = "tombstone"
+	// KindRetention is the entry of a change of a retention class, and KindWithdrawn the one that takes it back before it
+	// counts.
+	KindRetention = "retention"
+	KindWithdrawn = "withdrawn"
 	// KindHold is the entry of a hold, and KindRelease the one that ends it.
 	KindHold    = "hold"
 	KindRelease = "release"

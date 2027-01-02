@@ -5,17 +5,21 @@ GET /vor/v1/keys listKeys
 GET /vor/v1/ledger/blocks listBlocks
 GET /vor/v1/ledger/head getLedgerHead
 GET /vor/v1/notes/{id} getNote
+GET /vor/v1/retention listRetentionClasses
 GET /vor/v1/senders listSenders
 GET /vor/v1/senders/{id} readSender
 GET /vor/v1/senders/{id}/streams/{stream} getStream
 GET /vor/v1/senders/{id}/streams/{stream}/records listRecords
 GET /vor/v1/streams listStreams
+POST /vor/v1/acts/changes/{id}/confirm confirmChange
 POST /vor/v1/acts/deletions/{id}/confirm confirmDeletion
 POST /vor/v1/acts/holds createHold
 POST /vor/v1/acts/holds/{id}/release releaseHold
 POST /vor/v1/acts/ledger/restore restoreLedger
 POST /vor/v1/acts/notes/{id}/remove removeNote
+POST /vor/v1/acts/retention/{class}/withdraw withdrawRetentionClass
 POST /vor/v1/acts/senders/{id}/approve approveSender
+POST /vor/v1/acts/senders/{id}/class moveSender
 POST /vor/v1/acts/senders/{id}/retire retireSender
 POST /vor/v1/acts/senders/{id}/streams/{stream}/delete deleteStream
 POST /vor/v1/exports createExport
@@ -24,3 +28,4 @@ POST /vor/v1/ingest/challenges createChallenge
 POST /vor/v1/ingest/senders createSender
 POST /vor/v1/ingest/senders/{device_id}/heads listHeads
 POST /vor/v1/senders/{id}/streams/{stream}/verify verifyStream
+PUT /vor/v1/acts/retention/{class} putRetentionClass

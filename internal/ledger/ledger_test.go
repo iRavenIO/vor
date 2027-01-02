@@ -491,7 +491,7 @@ func TestAppend_RefusesWhatIsNotForCallers(t *testing.T) {
 		require.ErrorIs(t, err, ErrRefused, name)
 	}
 	// Written out, so that a kind that falls out of the list is noticed.
-	want := []string{"retention", "access", "review", "alert", "writer",
+	want := []string{"access", "review", "alert", "writer",
 		"copy", "witness", "tree", "renewal", "repaired"}
 	require.ElementsMatch(t, want, reserved)
 	for _, k := range want {

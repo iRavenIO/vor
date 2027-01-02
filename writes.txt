@@ -6,8 +6,10 @@ entry.hold
 entry.idle
 entry.person
 entry.release
+entry.retention
 entry.segment
 entry.sender
 entry.setting
 entry.timestamp
 entry.tombstone
+entry.withdrawn

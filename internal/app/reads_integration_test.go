@@ -37,6 +37,8 @@ func (c *sendingCopy) reading(t *testing.T, x *indexed) *sendingCopy {
 		Notes:     &store.Notes{DB: c.db, Tenant: c.stack.Tenant, Clock: clock.System{}},
 		Texts:     &note.Reader{Objects: c.objects, Opener: p.sealer, Tenant: c.stack.Tenant},
 		Holds:     &store.Rules{DB: c.db, Tenant: c.stack.Tenant, Clock: clock.System{}},
+		Classes:   &store.Rules{DB: c.db, Tenant: c.stack.Tenant, Clock: clock.System{}},
+		Clock:     clock.System{},
 	}
 	rt := authz.NewRouter(authz.Deps{Limits: httpx.Limits{Product: product, Cache: c.stack.Cache(), Clock: clock.System{}, Proxies: 1},
 		BaseURL: c.issuer.Base, InstallState: func(context.Context) (string, error) { return "installed", nil }, Verifier: c.issuer.Verifier()})

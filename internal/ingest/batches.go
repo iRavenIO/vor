@@ -245,8 +245,8 @@ func segmentEntry(is domain.Sender, stream string, c segment.Content, w segment.
 	if time.UnixMicro(seal.ts).Sub(at) > aheadBy {
 		members = append(members, record.Field("ahead", record.BoolValue(true)))
 	}
-	if is.Class != domain.DefaultClass {
-		members = append(members, text("class", is.Class))
+	if class := is.ClassAt(at.UnixMicro()); class != domain.DefaultClass {
+		members = append(members, text("class", class))
 	}
 	return record.ObjectValue(members...)
 }

@@ -301,12 +301,15 @@ func (r *Registry) Judge(calls [][]ledger.Entry) []error {
 			continue
 		}
 		next, err := foldAll(now, entries, r.n+1)
+		if err == nil {
+			err = now.moves(entries, r.o.Clock.Now().UnixMicro())
+		}
 		if err != nil {
 			out[i] = err
 			continue
 		}
 		if segments {
-			after, err := r.heads.judge(next, streams, entries)
+			after, err := r.heads.judge(next, streams, entries, r.o.Clock.Now().UnixMicro())
 			if err != nil {
 				out[i] = err
 				continue
@@ -314,6 +317,35 @@ func (r *Registry) Judge(calls [][]ledger.Entry) []error {
 			maps.Copy(streams, after)
 		}
 		now = next
+	}
+	return out
+}
+
+// moves refuses a move to another class while one waits for its time, and the withdrawal of one that counts already.
+func (s state) moves(entries []ledger.Entry, at int64) error {
+	for _, e := range entries {
+		act, _ := e.Value.Get("act").Text()
+		if e.Kind != ledger.KindSender || act != actClassed {
+			continue
+		}
+		id, _ := e.Value.Get("id").Text()
+		_, moved := e.Value.Get("from").Whole()
+		if waits := s.senders[id].NextFrom > at; waits == moved {
+			return errMoved
+		}
+	}
+	return nil
+}
+
+// Moved gives the senders with a move to another class that does not count yet.
+func (r *Registry) Moved() (out []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	at := r.o.Clock.Now().UnixMicro()
+	for _, is := range r.now.sorted(nil) {
+		if is.NextFrom > at && is.State != domain.SenderRetired {
+			out = append(out, is.ID)
+		}
 	}
 	return out
 }

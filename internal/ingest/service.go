@@ -81,8 +81,10 @@ type Service struct {
 	Again      *Again
 	// Deletions finishes what a tombstone begins.
 	Deletions *Deleter
-	// Asking keeps the deletions that wait for a second person.
+	// Asking keeps the deletions and the changes that wait for a second person.
 	Asking *Asking
+	// DelayDays is how many days ahead a change of a class or a move of a sender counts.
+	DelayDays func() int64
 	// Rules are what a deletion is judged by.
 	Rules *Rules
 	Cache cache.Client
@@ -402,6 +404,17 @@ func (s *Service) Approve(ctx context.Context, by caller, id, class, previous st
 		}
 		if class == "" {
 			class = domain.DefaultClass
+		}
+		if approve && class != domain.DefaultClass {
+			if err := s.Rules.Ready(ctx); err != nil {
+				return nil, err
+			}
+			if class == domain.ActsClass {
+				return nil, errs.New("class_built_in")
+			}
+			if !s.Rules.view().counts(class, s.Clock.Now().UnixMicro()) {
+				return nil, errs.New("class_not_found")
+			}
 		}
 		return func(refs []string) (out []record.Value, _ error) {
 			if approve {
