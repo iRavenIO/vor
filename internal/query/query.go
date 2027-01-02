@@ -194,22 +194,29 @@ func (s *Service) stream(ctx context.Context, id, stream string) (domain.Listed,
 	if err != nil {
 		return is, domain.StreamHead{}, away(ctx, "database", err)
 	}
-	var through int64
+	var through, closed int64
+	cause := ""
 	for _, d := range ended {
-		through = max(through, d.Last)
+		if d.Last > through {
+			through, cause = d.Last, d.Cause
+		}
+		// A stream goes on after an end by age, also when every record of it ended.
+		if d.Cause != domain.CauseRetention {
+			closed = max(closed, d.Last)
+		}
 	}
 	head, found, err := s.Index.Stream(ctx, is.DeviceID, stream)
 	if err != nil {
 		return is, head, away(ctx, "index", err)
 	}
 	// An index that has not reached the records after the ended ones yet says deleted for a moment, never the reverse.
-	if through > 0 && (!found || through >= head.Seq) {
+	if closed > 0 && (!found || closed >= head.Seq) {
 		return is, head, errs.New("stream_deleted")
 	}
 	if !found {
 		return is, head, errs.New("stream_not_found")
 	}
-	head.Ended = through
+	head.Ended, head.EndedCause = through, cause
 	// The index may know of the tombstone before the table does.
 	if head.State == domain.StreamDeleted {
 		return is, head, errs.New("stream_deleted")

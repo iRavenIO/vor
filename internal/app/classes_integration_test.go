@@ -83,3 +83,62 @@ func TestClasses_AFloorThatNobodyShortens(t *testing.T) {
 	require.Equal(t, 200, status, answer)
 	require.Len(t, answer["classes"], 3)
 }
+
+// Records that are older than their class keeps them end by themselves: the key and the index rows are gone, the stream goes
+// on, and its route says from which record it can be read.
+func TestClasses_AnEndByAge(t *testing.T) {
+	s := prepare(t).sending(t)
+	c, other := s.copy(t), s.copy(t)
+	ctx := t.Context()
+	_, _, admin := s.tokens(t)
+	owner := s.issuer.Token(t, map[string]any{"role": "owner"})
+	d := c.device(t, owner, admin, deviceOne, 1)
+	require.NoError(t, c.registry.Keep(ctx))
+	id := s.read(t, "SELECT id FROM vor_sender")[0]
+	r, err := http.NewRequestWithContext(ctx, http.MethodPut, c.url+"/vor/v1/acts/retention/short",
+		strings.NewReader(`{"min_days":0,"max_days":30,"ground":"policy"}`))
+	require.NoError(t, err)
+	r.Header.Set("Authorization", "Bearer "+owner)
+	r.Header.Set("Idempotency-Key", ids.New("idk"))
+	made, err := http.DefaultClient.Do(r)
+	require.NoError(t, err)
+	_ = made.Body.Close()
+	require.Equal(t, 200, made.StatusCode)
+	status, answer := c.call(t, "POST", "/vor/v1/acts/senders/"+id+"/class", owner, map[string]any{"class": "short"})
+	require.Equal(t, 200, status, answer)
+	x := c.index(t)
+	reads := c.reading(t, x)
+	run := d.NewRun(t)
+	d.Add(t, run, 2)
+	last := d.Seal(t, run)
+	status, answer, _ = c.post(t, owner, d.Batch(t, run, 1, last))
+	require.Equal(t, 200, status, answer)
+	require.NoError(t, x.indexer.Sweep(ctx))
+	require.NoError(t, c.service.Age(ctx))
+	require.Empty(t, s.tombstones(t))
+
+	later := testkit.Clock(time.Now().AddDate(0, 0, 70))
+	c.service.Clock, other.service.Clock = later, later
+	require.NoError(t, c.service.Age(ctx))
+	require.NoError(t, other.service.Age(ctx))
+	require.Len(t, s.tombstones(t), 1)
+	require.Empty(t, c.under(t, "key/"+deviceOne+"/"+run+"/"))
+	require.NoError(t, x.indexer.Sweep(ctx))
+	path := "/vor/v1/senders/" + id + "/streams/" + run
+	shown := func() [4]any {
+		t.Helper()
+		status, answer := reads.call(t, "GET", path, owner, nil)
+		require.Equal(t, 200, status, answer)
+		status, records := reads.call(t, "GET", path+"/records", owner, nil)
+		require.Equal(t, 200, status, records)
+		return [4]any{answer["state"], answer["ended_cause"], answer["readable_from"], len(records["records"].([]any))}
+	}
+	require.Equal(t, [4]any{"open", "retention", float64(last + 1), 0}, shown())
+
+	d.Add(t, run, 2)
+	next := d.Seal(t, run)
+	status, answer, _ = c.post(t, owner, d.Batch(t, run, last+1, next))
+	require.Equal(t, 200, status, answer)
+	require.NoError(t, x.indexer.Sweep(ctx))
+	require.Equal(t, [4]any{"open", "retention", float64(last + 1), int(next - last)}, shown())
+}

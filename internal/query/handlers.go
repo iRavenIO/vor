@@ -347,7 +347,7 @@ func oneStream(s *Service, w http.ResponseWriter, r *http.Request) error {
 	delete(out, "seq")
 	out["head"] = map[string]any{"seq": is.Seq, "hash": is.Head, "block": is.Block}
 	if is.Ended > 0 {
-		out["ended_through"] = is.Ended
+		out["ended_through"], out["ended_cause"], out["readable_from"] = is.Ended, is.EndedCause, is.Ended+1
 	}
 	seals := map[string]any{"held": is.Seals, "newest_seq": is.SealSeq}
 	if is.SealTs > 0 {

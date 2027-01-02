@@ -350,7 +350,7 @@ paths:
               additionalProperties: false
               properties:
                 min_days: { type: integer, minimum: 0, maximum: 36500 }
-                max_days: { type: integer, minimum: 1, maximum: 36500, description: "at least min_days; absent: no end by age" }
+                max_days: { type: integer, minimum: 1, maximum: 36500, description: "at least min_days; absent: no end by age. A record lives at most max_days and a month, because the data keys are monthly" }
                 ground: { type: string, enum: [law, claims, policy] }
       responses:
         "200":
@@ -675,6 +675,8 @@ paths:
                           hash: { type: string, description: "of the record seq" }
                           block: { type: integer, description: "the newest block with a segment of the stream" }
                       ended_through: { type: integer, description: "the last of the first records that a tombstone ended; absent when none ended" }
+                      ended_cause: { type: string, enum: [request, retention, erasure], description: "why the last of them ended; absent when none ended" }
+                      readable_from: { type: integer, description: "the first record that can be read, which may still be to come; absent when none ended" }
                       seals:
                         type: object
                         required: [held, newest_seq]

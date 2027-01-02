@@ -266,11 +266,11 @@ func (r *Rules) Judge(calls [][]ledger.Entry) []error {
 					out[i] = errs.New("state_unknown")
 				case !read:
 					out[i] = errNotReady
-				case !s.ok || s.first != 1 || !ends || head != s.head || s.last <= h.ended:
+				case !s.ok || s.first != 1 || !ends || head != s.head || h.closed || (s.last <= h.ended && (byAge(e) || s.last < h.last())):
 					out[i] = errMoved
 				default:
 					if out[i] = next.forbids(h, s.last, cause, r.o.Clock.Now()); out[i] == nil {
-						h.ended = s.last
+						h.ended, h.closed = s.last, s.last == h.last() && !byAge(e)
 						histories[id] = h
 					}
 				}

@@ -163,7 +163,7 @@ func (s *Service) EndAgain(ctx context.Context, row domain.Deletion) error {
 			through = row.Last
 		}
 	}
-	_, err = s.tombstone(ctx, caller{ref: row.By}, is.ID, row.Stream, through, row.Cause, func([]string) (note.Note, error) {
+	_, err = s.tombstone(ctx, caller{ref: row.By, system: row.By == ""}, is.ID, row.Stream, through, row.Cause, func([]string) (note.Note, error) {
 		return note.Note{ID: row.Note, Said: row.Said}, nil
 	}, func() {})
 	return err
