@@ -196,7 +196,7 @@ paths:
     post:
       operationId: approveSender
       summary: Lets a sender send, and links an older sender to it (vor.senders.write).
-      description: "Takes Idempotency-Key. A sender that is approved already is only linked. Errors: 404 sender_not_found, 409 sender_retired, 409 version_conflict for another class or another link."
+      description: "Takes Idempotency-Key. A sender that is approved already is only linked. Errors: 404 sender_not_found, 409 sender_retired, 409 version_conflict for another class or another link, 404 class_not_found for a class that does not count yet, 409 class_built_in."
       parameters:
         - { name: id, in: path, required: true, schema: { $ref: "#/components/schemas/SenderID" } }
       requestBody:
@@ -207,7 +207,7 @@ paths:
               type: object
               additionalProperties: false
               properties:
-                class: { type: string, enum: [default], description: "the retention class" }
+                class: { type: string, pattern: "^[a-z0-9-]{1,32}$", description: "the retention class; default when absent" }
                 previous: { $ref: "#/components/schemas/SenderID" }
       responses:
         "200": { $ref: "#/components/responses/Sender" }
@@ -322,6 +322,121 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Deletion" }
+        "default": { $ref: "#/components/responses/Error" }
+  /vor/v1/acts/retention/{class}:
+    put:
+      operationId: putRetentionClass
+      summary: Makes a retention class or changes it (vor.retention.write, which only the owner has).
+      description: |
+        Takes Idempotency-Key. What is in the class is kept at least until the time of its block plus min_days. Nobody
+        deletes it earlier, the owner included. The change is in the ledger at once and counts from `from` on, which lies
+        vor.retention.delay_days ahead. Until then the alert vor.retention.pending is raised, and the change can be withdrawn.
+        min_days only rises. The ground is the organisation's own statement. Vör records it and cannot judge it: `law` is
+        a duty in the law of the European Union or a member state, `claims` is legal claims, and `policy` is the
+        organisation's own choice or a rule from elsewhere. `law` and `claims` never become `policy`.
+        The same change again is not written again. While vor.delete.two_person is on, the answer is 202 until another
+        member confirms it (confirmChange).
+        Errors: 409 floor_lowered, 409 ground_lowered, 409 change_pending while another change of the class waits,
+        409 class_built_in for `acts`, 403 member_needed, 409 version_conflict, 503 state_unknown, 503 ledger_behind.
+      parameters:
+        - { name: class, in: path, required: true, schema: { type: string, pattern: "^[a-z0-9-]{1,32}$" } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [min_days, ground]
+              additionalProperties: false
+              properties:
+                min_days: { type: integer, minimum: 0, maximum: 36500 }
+                max_days: { type: integer, minimum: 1, maximum: 36500, description: "at least min_days; absent: no end by age" }
+                ground: { type: string, enum: [law, claims, policy] }
+      responses:
+        "200":
+          description: the change
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ClassChange" }
+        "202":
+          description: it waits for a second person, and nothing is in the ledger
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AskedChange" }
+        "default": { $ref: "#/components/responses/Error" }
+  /vor/v1/acts/retention/{class}/withdraw:
+    post:
+      operationId: withdrawRetentionClass
+      summary: Takes back a change of a class that does not count yet (vor.retention.write).
+      description: |
+        Takes Idempotency-Key. The ledger gets an entry `withdrawn`. A change that waits for a second person is dropped and
+        was never in the ledger. In the last minute before it counts a change can no longer be withdrawn.
+        Errors: 404 nothing_pending, 409 version_conflict, 503 state_unknown, 503 ledger_behind.
+      parameters:
+        - { name: class, in: path, required: true, schema: { type: string, pattern: "^[a-z0-9-]{1,32}$" } }
+      responses:
+        "200":
+          description: the change no longer waits
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [class, state]
+                properties:
+                  class: { type: string }
+                  state: { type: string, enum: [withdrawn] }
+        "default": { $ref: "#/components/responses/Error" }
+  /vor/v1/acts/changes/{id}/confirm:
+    post:
+      operationId: confirmChange
+      summary: Confirms a change of a class or a move of a sender that another member asked for (vor.records.confirm).
+      description: |
+        Takes Idempotency-Key. The entry names who asked as `by` and who confirmed as `second`, and the delay begins now.
+        Errors: 404 change_not_found (also after the 7 days), 409 same_person, 403 member_needed, and the errors of
+        putRetentionClass and moveSender.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, pattern: "^vac_" }, description: "the id of the 202" }
+      responses:
+        "200":
+          description: the change of the class, or the sender
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: "#/components/schemas/ClassChange" }
+                  - { $ref: "#/components/schemas/Sender" }
+        "default": { $ref: "#/components/responses/Error" }
+  /vor/v1/acts/senders/{id}/class:
+    post:
+      operationId: moveSender
+      summary: Puts a sender in another retention class (vor.retention.write).
+      description: |
+        Takes Idempotency-Key. The move is in the ledger at once and counts from vor.retention.delay_days ahead: what is
+        received from then on has the new class, and what was received before keeps its own. The class that the sender has
+        now takes back a move that waits. While vor.delete.two_person is on, the answer is 202 until another member
+        confirms it.
+        Errors: 404 sender_not_found, 404 class_not_found for a class that does not count yet, 409 class_built_in,
+        409 sender_retired, 409 change_pending, 404 nothing_pending in the last minute before the move counts,
+        403 member_needed, 409 version_conflict (also for a sender that nobody approved yet).
+      parameters:
+        - { name: id, in: path, required: true, schema: { $ref: "#/components/schemas/SenderID" } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [class]
+              additionalProperties: false
+              properties:
+                class: { type: string, pattern: "^[a-z0-9-]{1,32}$" }
+      responses:
+        "200": { $ref: "#/components/responses/Sender" }
+        "202":
+          description: it waits for a second person, and nothing is in the ledger
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AskedChange" }
         "default": { $ref: "#/components/responses/Error" }
   /vor/v1/acts/holds:
     post:
@@ -737,6 +852,24 @@ paths:
                   at: { type: string, format: date-time, description: "when it was written" }
                   block: { type: integer, description: "the block with the entry that names it" }
         "default": { $ref: "#/components/responses/Error" }
+  /vor/v1/retention:
+    get:
+      operationId: listRetentionClasses
+      summary: The retention classes, as the ledger says them (vor.ledger.read).
+      description: |
+        `default` exists always, and keeps nothing unless somebody changes it. `acts` is built in. Its min_days is the largest of any class and
+        at least 365. Errors: 503 store_unavailable.
+      responses:
+        "200":
+          description: the classes, by name
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [classes]
+                properties:
+                  classes: { type: array, items: { $ref: "#/components/schemas/RetentionClass" } }
+        "default": { $ref: "#/components/responses/Error" }
   /vor/v1/holds:
     get:
       operationId: listHolds
@@ -831,6 +964,8 @@ components:
         sort: { type: string, enum: [device, core, service, collector] }
         state: { type: string, enum: [pending, active, forked, retired], description: "forked: a stream of the sender showed a second history; its other streams go on" }
         class: { type: string, description: "the retention class, from the approval on" }
+        next_class: { type: string, description: "the class that it was moved to; it counts from next_class_from on" }
+        next_class_from: { type: string, format: date-time }
         previous: { $ref: "#/components/schemas/SenderID" }
         key_ids: { type: array, items: { type: string }, description: "the key of ecdsa-p384-sha384 first, then that of ml-dsa-87" }
     ListedSender:
@@ -844,6 +979,8 @@ components:
         owner: { type: string, description: "the reference of the person or the key that enrolled it" }
         label: { type: string, description: "what the owner calls it" }
         class: { type: string }
+        next_class: { type: string, description: "counts from next_class_from on" }
+        next_class_from: { type: string, format: date-time }
         previous: { $ref: "#/components/schemas/SenderID" }
         key_ids: { type: array, items: { type: string } }
         enrolled_block: { type: integer }
@@ -869,6 +1006,38 @@ components:
         state: { type: string, enum: [asked] }
         asked_at: { type: string, format: date-time }
         ends_at: { type: string, format: date-time, description: "after this nobody can confirm it" }
+    ClassChange:
+      type: object
+      required: [class, min_days, ground, from, state]
+      properties:
+        class: { type: string }
+        min_days: { type: integer }
+        max_days: { type: integer }
+        ground: { type: string, enum: [law, claims, policy] }
+        from: { type: string, format: date-time, description: "the time from which it counts" }
+        state: { type: string, enum: [pending, counts] }
+    AskedChange:
+      type: object
+      required: [id, state, asked_at, ends_at]
+      properties:
+        id: { type: string, pattern: "^vac_" }
+        state: { type: string, enum: [asked] }
+        asked_at: { type: string, format: date-time }
+        ends_at: { type: string, format: date-time, description: "after this nobody can confirm it" }
+    RetentionClass:
+      type: object
+      required: [class]
+      properties:
+        class: { type: string }
+        min_days: { type: integer, description: "absent while the first change waits" }
+        max_days: { type: integer }
+        ground: { type: string, enum: [law, claims, policy] }
+        from: { type: string, format: date-time }
+        block: { type: integer, description: "the block of the change" }
+        by: { type: string, description: "the reference of who changed it" }
+        confirmed_by: { type: string }
+        built_in: { type: boolean }
+        pending: { type: object, description: "a change that does not count yet, with the same members" }
     Hold:
       type: object
       required: [id, scope, state, block, at, note]

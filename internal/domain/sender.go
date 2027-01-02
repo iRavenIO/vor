@@ -22,6 +22,10 @@ type Sender struct {
 	Owner, Sort, State string
 	// Class is empty until the approval, and Previous where no older sender is linked.
 	Class, Previous string
+	// Next is the class that it was moved to, and NextFrom the time in microseconds from which that counts. Both are empty
+	// when it was never moved, or when the move was withdrawn.
+	Next     string
+	NextFrom int64
 	// Keys are the public keys, by algorithm.
 	Keys []SenderKey
 	// Block is the block of the enrolment. The time of it is in the id.
@@ -33,6 +37,14 @@ type SenderKey struct {
 	Alg, ID string
 	Public  []byte
 	From    int64
+}
+
+// ClassAt gives the class that counts for what is received at a time.
+func (s Sender) ClassAt(at int64) string {
+	if s.Next != "" && s.NextFrom <= at {
+		return s.Next
+	}
+	return s.Class
 }
 
 // KeyIDs are the ids of the keys, in their order.

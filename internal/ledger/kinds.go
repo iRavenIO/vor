@@ -155,6 +155,16 @@ var actor = object{
 	"for":  {form: id("vp"), optional: true},
 }
 
+// className is the name of a retention class: one short word that the owner chooses, and the only such text in the ledger.
+type className struct{}
+
+var classForm = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
+
+func (className) fits(v record.Value) bool {
+	text, ok := v.Text()
+	return ok && classForm.MatchString(text)
+}
+
 // publicKeys are public keys in full, each with its digest.
 var publicKeys = list{object{
 	"alg":        {form: words{record.AlgMLDSA87, record.AlgECDSAP384}},
@@ -185,7 +195,7 @@ var kinds = map[string]object{
 	// Which members an act has is for package ingest to ask.
 	KindSender: {
 		"kind":      {form: words{KindSender}},
-		"act":       {form: words{"enrolled", "approved", "retired", "linked", "forked"}},
+		"act":       {form: words{"enrolled", "approved", "retired", "linked", "classed", "forked"}},
 		"id":        {form: id("snd")},
 		"device_id": {form: device{}},
 		"by":        {form: actor},
@@ -194,8 +204,10 @@ var kinds = map[string]object{
 		"keys":      {form: publicKeys, optional: true},
 		// The statement has no member but those that package domain takes.
 		"statement": {form: encoded{}, optional: true},
-		// No other class can be made yet.
-		"class":    {form: words{"default"}, optional: true},
+		"class":     {form: className{}, optional: true},
+		// The time from which another class counts. Without it the act classed takes back a move that waits.
+		"from":     {form: whole{}, optional: true},
+		"second":   {form: actor, optional: true},
 		"previous": {form: id("snd"), optional: true},
 		"said":     {form: hashed{}, optional: true},
 		"note":     {form: id("vnt"), optional: true},
@@ -216,8 +228,8 @@ var kinds = map[string]object{
 		"seal_ts":     {form: whole{}},
 		// The seal says a time that is far ahead of that of Vör.
 		"ahead": {form: flag{}, optional: true},
-		// It is left out for the class default, and no other can be made yet.
-		"class": {form: words{"default"}, optional: true},
+		// It is left out for the class default.
+		"class": {form: className{}, optional: true},
 	},
 	// A sender showed, under a seal, another record for a place that is held. The object holds what it showed. That the
 	// place is held, and with that hash, is for package ingest to ask.
@@ -278,6 +290,26 @@ var kinds = map[string]object{
 		"said":   {form: hashed{}, optional: true},
 		"note":   {form: id("vnt"), optional: true},
 	},
+	// A change of a class counts from the time from. state is the digest of the classes and the holds after the entry.
+	KindRetention: {
+		"kind":     {form: words{KindRetention}},
+		"class":    {form: className{}},
+		"min_days": {form: whole{}},
+		"max_days": {form: whole{}, optional: true},
+		"ground":   {form: words{"law", "claims", "policy"}},
+		"from":     {form: whole{}},
+		"state":    {form: hashed{}},
+		"by":       {form: actor},
+		"second":   {form: actor, optional: true},
+	},
+	// It names the change by its class and its from.
+	KindWithdrawn: {
+		"kind":  {form: words{KindWithdrawn}},
+		"class": {form: className{}},
+		"from":  {form: whole{}},
+		"state": {form: hashed{}},
+		"by":    {form: actor},
+	},
 	// Nothing in the scope of a hold is deleted until its release. state is the digest of the classes and the holds after the
 	// entry. Which of the members a scope needs is for package ingest to ask.
 	KindHold: {
@@ -313,15 +345,16 @@ var kinds = map[string]object{
 var Settings = []string{"vor.backup.keep_days"}
 
 // reserved are the kinds that have a meaning in the form and that this version does not write yet.
-var reserved = []string{"retention", "access", "review", "alert",
+var reserved = []string{"access", "review", "alert",
 	"writer", "copy", "witness", "tree", "renewal", "repaired"}
 
 // numbers has the number of the form of each kind, as forms.txt lists it.
 var numbers = map[string]int{kindEpoch: 1, kindIdle: 1, KindPerson: 1, KindSender: 1, KindSegment: 1, KindSetting: 1, KindClock: 1, KindFork: 1,
-	KindTimestamp: 1, KindExport: 1, KindTombstone: 1, KindHold: 1, KindRelease: 1}
+	KindTimestamp: 1, KindExport: 1, KindTombstone: 1, KindHold: 1, KindRelease: 1, KindRetention: 1, KindWithdrawn: 1}
 
 // written are the kinds that this version writes.
-var written = []string{kindEpoch, kindIdle, KindPerson, KindSender, KindSegment, KindSetting, KindClock, KindFork, KindTimestamp, KindExport, KindTombstone, KindHold, KindRelease}
+var written = []string{kindEpoch, kindIdle, KindPerson, KindSender, KindSegment, KindSetting, KindClock, KindFork, KindTimestamp, KindExport, KindTombstone, KindHold, KindRelease,
+	KindRetention, KindWithdrawn}
 
 // Forms gives every kind of entry that this version knows, as the name of its line in forms.txt, with its number. A kind
 // without a number has 0, which no line can say.

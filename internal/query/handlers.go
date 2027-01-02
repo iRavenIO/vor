@@ -46,6 +46,7 @@ func Register(rt *authz.Router, service func() *Service) {
 	rt.Handle("POST /vor/v1/exports", with(askExport), exports)
 	rt.Handle("GET /vor/v1/exports/{id}", with(oneExport), exports)
 	rt.Handle("GET /vor/v1/notes/{id}", with(oneNote), content)
+	rt.Handle("GET /vor/v1/retention", with(listClasses), chain)
 	rt.Handle("GET /vor/v1/holds", with(listHolds), chain)
 	rt.Handle("GET /vor/v1/ledger/head", with(ledgerHead), chain)
 	rt.Handle("GET /vor/v1/ledger/blocks", with(listBlocks), chain)
@@ -177,6 +178,9 @@ func senderOf(is domain.Listed) map[string]any {
 		"label": is.Label, "key_ids": is.KeyIDs(), "enrolled_block": is.Block}
 	if is.Class != "" {
 		out["class"] = is.Class
+	}
+	if is.Next != "" {
+		out["next_class"], out["next_class_from"] = is.Next, stamp(is.NextFrom)
 	}
 	if is.Previous != "" {
 		out["previous"] = is.Previous

@@ -465,9 +465,9 @@ func (p *program) newNotes(o *areas) *ingestion.NoteKeeper {
 }
 
 // newRules makes what knows the classes and the holds.
-func (p *program) newRules(o *objects) *ingestion.Rules {
+func (p *program) newRules(o *objects, moved func() []string) *ingestion.Rules {
 	return ingestion.NewRules(ingestion.RulesOptions{Rows: &store.Rules{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
-		Chain: ledger.Reader{Objects: o, Keys: p.epochKeys}, Alerts: Alerts{Queue: p.queue}, Events: p.queue, Clock: clock.System{}})
+		Chain: ledger.Reader{Objects: o, Keys: p.epochKeys}, Alerts: Alerts{Queue: p.queue}, Events: p.queue, Clock: clock.System{}, Moved: moved})
 }
 
 // newEntered makes what knows the settings that the ledger has.
@@ -609,7 +609,7 @@ func (p *program) follow(parent context.Context, o *areas, soon func() <-chan ti
 	p.written = make(chan int64, 16)
 	segments := segment.New(segment.Options{Sealed: o.of(sealed), Working: o.of(working), Sealer: p.sealer, Clock: clock.System{}, Tenant: p.tenant})
 	deletions := p.newDeleter(o, segments)
-	rules := p.newRules(o.of(sealed))
+	rules := p.newRules(o.of(sealed), senders.Moved)
 	notes := p.newNotes(o)
 	l, err := p.newLedger(o.of(sealed), senders, settings, rules, deletions, notes)
 	if err != nil {
@@ -682,6 +682,7 @@ func (p *program) follow(parent context.Context, o *areas, soon func() <-chan ti
 	service.Accepter, service.Introduced = l, who
 	service.Again = &ingestion.Again{Rows: p.restores(), End: service.EndAgain}
 	service.Asking = p.newAsking()
+	service.DelayDays = func() int64 { return p.settings.Int("vor.retention.delay_days") }
 	sweeps.Go(func() { service.Again.Run(ctx) })
 	notes.Ledger, notes.Ready = l, rules.Ready
 	sweeps.Go(func() { notes.Run(ctx) })

@@ -42,6 +42,8 @@ func (p *program) keepReads(ctx context.Context) {
 		Notes:     &store.Notes{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
 		Texts:     &note.Reader{Objects: o.of(working), Opener: p.sealer, Tenant: p.tenant},
 		Holds:     &store.Rules{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
+		Classes:   &store.Rules{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
+		Clock:     clock.System{},
 	}
 	exports := &export.Service{Runs: reads, Index: p.indexRows(t), Chain: chain, Files: o.of(working), Sealed: o.of(sealed),
 		Rows: p.exportRows(), Commands: p.queue, Clock: clock.System{}, Tenant: p.tenant, Origin: p.baseURL,

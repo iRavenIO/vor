@@ -244,7 +244,7 @@ func (h *heads) wait(ctx context.Context, id streamID, down int64) (head, bool, 
 
 // judge tells whether the segments of a call fit the senders and the heads, those of the calls before it included. It gives
 // the heads after the call. It is asked in the ledger's goroutine and reads no store.
-func (h *heads) judge(now state, before map[streamID]head, entries []ledger.Entry) (map[streamID]head, error) {
+func (h *heads) judge(now state, before map[streamID]head, entries []ledger.Entry, at int64) (map[streamID]head, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	after := map[streamID]head{}
@@ -305,7 +305,7 @@ func (h *heads) judge(now state, before map[streamID]head, entries []ledger.Entr
 			return nil, errOwn
 		}
 		// A sender of which one stream forked still sends its other streams.
-		if !there || (is.State != domain.SenderActive && is.State != domain.SenderForked) || (!fork && is.Class != class) {
+		if !there || (is.State != domain.SenderActive && is.State != domain.SenderForked) || (!fork && is.ClassAt(at) != class) {
 			return nil, errMoved
 		}
 		last, known := stand(id)

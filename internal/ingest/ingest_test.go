@@ -370,7 +370,7 @@ func (w *world) copy() *copyOf {
 	segments := segment.New(segment.Options{Sealed: w.store, Working: w.store, Sealer: noSeal{}, Clock: w.clock, Tenant: "tnt_one"})
 	deletions := &Deleter{Rows: w.ended, Chain: w.reader(), Keys: segments, Exports: w.taken, Files: w.store, Events: w.told, Clock: w.clock,
 		KeepDays: func() int64 { return 35 }}
-	rules := NewRules(RulesOptions{Rows: w.ruled, Chain: w.reader(), Alerts: w.told, Events: w.told, Clock: w.clock})
+	rules := NewRules(RulesOptions{Rows: w.ruled, Chain: w.reader(), Alerts: w.told, Events: w.told, Clock: w.clock, Moved: reg.Moved})
 	notes := &NoteKeeper{Rows: w.noteRows, Chain: w.reader(), Files: w.store, Clock: w.clock, Ready: rules.Ready,
 		KeepDays: func() int64 { return w.keepNotes }, CopyDays: func() int64 { return 35 }}
 	seen := func(ctx context.Context, b *ledger.Block) error {
@@ -411,6 +411,7 @@ func (w *world) copy() *copyOf {
 		Notes: &note.Notes{Objects: w.store, Sealer: noSeal{}, Clock: w.clock, Tenant: "tnt_one"}, Cache: w.cache, Clock: w.clock, Origin: origin,
 		Asking:      &Asking{Rows: w.waits, Sealer: noSeal{}, Tenant: "tnt_one", Two: func() bool { return w.two }},
 		Hints:       &Hints{Cache: w.cache, Sealer: noSeal{}, Clock: w.clock, Tenant: "tnt_one"},
+		DelayDays:   func() int64 { return 7 },
 		AutoApprove: func() bool { return w.auto }}}
 	deletions.Range, notes.Ledger = out.Range, l
 	return out
@@ -1030,8 +1031,11 @@ func TestState_AnEntryOfALaterVersion(t *testing.T) {
 	_, err = s.fold(later("approved", text("class", "default"), text("why", "new")), 9)
 	require.NoError(t, err)
 	_, err = s.fold(later("classed", text("class", "long-180")), 10)
+	require.ErrorIs(t, err, errMoved, "nothing waits that it could take back")
+	_, err = s.fold(later("classed", text("class", "long-180"), record.Field("from", record.WholeValue(50))), 10)
 	require.NoError(t, err)
-	require.Equal(t, "long-180", s.senders[is.ID].Class)
+	require.Equal(t, "default", s.senders[is.ID].ClassAt(49))
+	require.Equal(t, "long-180", s.senders[is.ID].ClassAt(50))
 	before, err := now.digest()
 	require.NoError(t, err)
 	after, err := s.digest()

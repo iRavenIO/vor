@@ -86,7 +86,8 @@ func (s *Rules) holds(ctx context.Context) ([]domain.Hold, error) {
 
 // Apply writes what the blocks after from and up to n say, all or nothing. It gives false and writes nothing when the
 // tables do not stand at from any more: another copy was first.
-func (s *Rules) Apply(ctx context.Context, from, n int64, changes []domain.ClassChange, held []domain.Hold, released []domain.Release) (bool, error) {
+func (s *Rules) Apply(ctx context.Context, from, n int64, changes []domain.ClassChange, held []domain.Hold,
+	released []domain.Release, withdrawn []domain.Withdrawn) (bool, error) {
 	const still = "EXISTS (SELECT 1 FROM vor_rule_applied WHERE tenant_id = ? AND applied = ?)"
 	now := s.Clock.Now().UnixMilli()
 	stmts := []rq.Stmt{{SQL: "INSERT INTO vor_rule_applied (tenant_id, applied, created_at, updated_at) VALUES (?, 0, ?, ?)" +
@@ -95,6 +96,10 @@ func (s *Rules) Apply(ctx context.Context, from, n int64, changes []domain.Class
 		stmts = append(stmts, rq.Stmt{SQL: "INSERT INTO vor_class (class, min_days, max_days, ground, counts_from, at, block, place, tenant_id," +
 			" created_at, updated_at) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE " + still + " ON CONFLICT DO NOTHING",
 			Args: []any{c.Class, c.MinDays, c.MaxDays, c.Ground, c.From, c.At, c.Block, c.Place, s.Tenant, now, now, s.Tenant, from}})
+	}
+	for _, w := range withdrawn {
+		stmts = append(stmts, rq.Stmt{SQL: "DELETE FROM vor_class WHERE tenant_id = ? AND class = ? AND counts_from = ? AND " + still,
+			Args: []any{s.Tenant, w.Class, w.From, s.Tenant, from}})
 	}
 	for _, h := range held {
 		stmts = append(stmts, rq.Stmt{SQL: "INSERT INTO vor_hold (id, scope, device_id, stream, ref, block, place, tenant_id, created_at, updated_at)" +
@@ -110,6 +115,9 @@ func (s *Rules) Apply(ctx context.Context, from, n int64, changes []domain.Class
 	done, err := s.DB.Exec(ctx, stmts...)
 	return err == nil && done[len(done)-1].RowsAffected > 0, err
 }
+
+// Changes gives every change of every class, in the order of the ledger.
+func (s *Rules) Changes(ctx context.Context) ([]domain.ClassChange, error) { return s.changes(ctx) }
 
 // Holds gives the holds after an id, at most limit of them, in the order in which they were set. standing leaves out those
 // that were released.

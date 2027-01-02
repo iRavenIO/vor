@@ -52,6 +52,11 @@ func Register(rt *authz.Router, service func() *Service) {
 	rt.Handle("POST /vor/v1/acts/senders/{id}/streams/{stream}/delete", with(deleteStream), authz.Rule{Permission: "vor.records.delete"},
 		httpx.Idempotent())
 	rt.Handle("POST /vor/v1/acts/deletions/{id}/confirm", with(confirmDeletion), authz.Rule{Permission: "vor.records.confirm"}, httpx.Idempotent())
+	classes := authz.Rule{Permission: "vor.retention.write"}
+	rt.Handle("PUT /vor/v1/acts/retention/{class}", with(putClass), classes, httpx.Idempotent())
+	rt.Handle("POST /vor/v1/acts/retention/{class}/withdraw", with(withdrawClass), classes, httpx.Idempotent())
+	rt.Handle("POST /vor/v1/acts/senders/{id}/class", with(moveSender), classes, httpx.Idempotent())
+	rt.Handle("POST /vor/v1/acts/changes/{id}/confirm", with(confirmChange), authz.Rule{Permission: "vor.records.confirm"}, httpx.Idempotent())
 	holds := authz.Rule{Permission: "vor.holds.write"}
 	rt.Handle("POST /vor/v1/acts/holds", with(createHold), holds, httpx.Idempotent())
 	rt.Handle("POST /vor/v1/acts/holds/{id}/release", with(releaseHold), holds, httpx.Idempotent())
@@ -83,6 +88,9 @@ func answer(w http.ResponseWriter, status int, is domain.Sender) error {
 	out := map[string]any{"id": is.ID, "device_id": is.DeviceID, "sort": is.Sort, "state": is.State, "key_ids": is.KeyIDs()}
 	if is.Class != "" {
 		out["class"] = is.Class
+	}
+	if is.Next != "" {
+		out["next_class"], out["next_class_from"] = is.Next, stampOf(is.NextFrom)
 	}
 	if is.Previous != "" {
 		out["previous"] = is.Previous
@@ -213,8 +221,7 @@ func approve(s *Service, w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 	}
-	// The classes come with the entries that make them. Until then there is one.
-	if in.Class != "" && in.Class != domain.DefaultClass {
+	if in.Class != "" && !classForm.MatchString(in.Class) {
 		return httpx.Invalid("class")
 	}
 	if in.Previous != "" && !ids.Valid(in.Previous, "snd") {
@@ -284,6 +291,97 @@ func confirmDeletion(s *Service, w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	return answerDeleted(w, is)
+}
+
+func stampOf(micros int64) string { return time.UnixMicro(micros).UTC().Format(time.RFC3339Nano) }
+
+func putClass(s *Service, w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		MinDays *int64 `json:"min_days"`
+		MaxDays *int64 `json:"max_days"`
+		Ground  string `json:"ground"`
+	}
+	if err := httpx.Decode(r, &in, 0); err != nil {
+		return err
+	}
+	if in.MinDays == nil {
+		return httpx.Invalid("min_days")
+	}
+	c := ClassAsked{Class: r.PathValue("class"), MinDays: *in.MinDays, Ground: in.Ground}
+	if in.MaxDays != nil {
+		if c.MaxDays = *in.MaxDays; c.MaxDays < 1 {
+			return httpx.Invalid("max_days")
+		}
+	}
+	is, asked, err := s.PutClass(r.Context(), by(r), c)
+	if err != nil {
+		return err
+	}
+	if asked.ID != "" {
+		return answerAsked(w, asked)
+	}
+	return answerClass(w, s, is)
+}
+
+func answerAsked(w http.ResponseWriter, is domain.Asked) error {
+	return httpx.JSON(w, http.StatusAccepted, map[string]any{"id": is.ID, "state": domain.DeletionAsked,
+		"asked_at": is.At.UTC().Format(time.RFC3339Nano), "ends_at": is.Ends.UTC().Format(time.RFC3339Nano)})
+}
+
+func answerClass(w http.ResponseWriter, s *Service, is domain.ClassChange) error {
+	out := map[string]any{"class": is.Class, "min_days": is.MinDays, "ground": is.Ground, "from": stampOf(is.Counts()), "state": "counts"}
+	if is.MaxDays != 0 {
+		out["max_days"] = is.MaxDays
+	}
+	if is.Counts() > s.Clock.Now().UnixMicro() {
+		out["state"] = "pending"
+	}
+	return httpx.JSON(w, http.StatusOK, out)
+}
+
+func withdrawClass(s *Service, w http.ResponseWriter, r *http.Request) error {
+	if r.ContentLength != 0 {
+		if err := httpx.Decode(r, &struct{}{}, 0); err != nil {
+			return err
+		}
+	}
+	if err := s.WithdrawClass(r.Context(), by(r), r.PathValue("class")); err != nil {
+		return err
+	}
+	return httpx.JSON(w, http.StatusOK, map[string]any{"class": r.PathValue("class"), "state": "withdrawn"})
+}
+
+func moveSender(s *Service, w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Class string `json:"class"`
+	}
+	if err := httpx.Decode(r, &in, 0); err != nil {
+		return err
+	}
+	is, asked, err := s.Move(r.Context(), by(r), r.PathValue("id"), in.Class)
+	if err != nil {
+		return err
+	}
+	if asked.ID != "" {
+		return answerAsked(w, asked)
+	}
+	return answer(w, http.StatusOK, is)
+}
+
+func confirmChange(s *Service, w http.ResponseWriter, r *http.Request) error {
+	if r.ContentLength != 0 {
+		if err := httpx.Decode(r, &struct{}{}, 0); err != nil {
+			return err
+		}
+	}
+	is, moved, err := s.ConfirmChange(r.Context(), by(r), r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	if moved.ID != "" {
+		return answer(w, http.StatusOK, moved)
+	}
+	return answerClass(w, s, is)
 }
 
 func createHold(s *Service, w http.ResponseWriter, r *http.Request) error {

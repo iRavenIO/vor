@@ -28,6 +28,12 @@ func noText(t *testing.T, at string, f form) {
 			require.Regexp(t, regexp.MustCompile(`^[a-z][a-z0-9_.-]*$`), w, at)
 		}
 	case whole, signed, host, hashed, encoded, id, device, stream, objectName, flag:
+	case className:
+		// The one word that an owner chooses. It is the name of a class and takes no sentence, no address and no capital.
+		for _, text := range typed {
+			require.Equal(t, text == "anna" || text == "because", f.fits(record.TextValue(text)), "%s: %q", at, text)
+		}
+		return
 	case list:
 		noText(t, at+"[]", f.of)
 		return
@@ -93,6 +99,8 @@ func TestForms(t *testing.T) {
 		"segment of another":     {segmentName, text("seg/0192f0c4-0000-7000-8000-00000000000a/anna/000000000001-000000000009-0123456789abcdef.seg"), false},
 		"key":                    {keyName, text("key/0192f0c4-0000-7000-8000-00000000000a/install/202612.key"), true},
 		"key with a tail":        {keyName, text("key/0192f0c4-0000-7000-8000-00000000000a/install/202612.key.old"), false},
+		"class":                  {className{}, text("long-180"), true},
+		"class of 33":            {className{}, text(strings.Repeat("a", 33)), false},
 		"flag":                   {flag{}, record.BoolValue(true), true},
 		"flag that is false":     {flag{}, record.BoolValue(false), false},
 		"list":                   {list{whole{}}, record.ArrayValue(record.WholeValue(1), record.WholeValue(2)), true},

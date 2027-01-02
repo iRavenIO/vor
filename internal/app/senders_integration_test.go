@@ -58,6 +58,8 @@ type sending struct {
 	meet *meeting
 	// twoPersons is the setting vor.delete.two_person.
 	twoPersons bool
+	// delay is the setting vor.retention.delay_days.
+	delay int64
 }
 
 // held is the object store of a copy, with two ways to trouble the writing of segments.
@@ -145,7 +147,7 @@ func (s *sending) copy(t *testing.T) *sendingCopy {
 		Keys: segments, Exports: &store.Exports{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}},
 		Files: area, Events: q, Clock: clock.System{}, KeepDays: func() int64 { return 35 }}
 	rules := ingestion.NewRules(ingestion.RulesOptions{Rows: &store.Rules{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}},
-		Chain: s.reader, Alerts: s.alerts, Events: q, Clock: clock.System{}})
+		Chain: s.reader, Alerts: s.alerts, Events: q, Clock: clock.System{}, Moved: reg.Moved})
 	notes := &ingestion.NoteKeeper{Rows: &store.Notes{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}}, Chain: s.reader, Files: objects,
 		Clock: clock.System{}, Ready: rules.Ready, KeepDays: func() int64 { return 3650 }, CopyDays: func() int64 { return 35 }}
 	l := ledger.New(ledger.Options{Newest: &newestHead{cache: s.stack.Cache(), tenant: s.stack.Tenant},
@@ -164,6 +166,7 @@ func (s *sending) copy(t *testing.T) *sendingCopy {
 	service.MaxWaiting, service.MaxWaitingSender = func() int64 { return 256 << 20 }, func() int64 { return 1024 << 20 }
 	service.Accepter, service.Introduced = l, who
 	service.Again = &ingestion.Again{Rows: p.restores(), End: service.EndAgain}
+	service.DelayDays = func() int64 { return s.delay }
 	service.Asking = &ingestion.Asking{Rows: &store.Asked{DB: s.db, Tenant: s.stack.Tenant, Clock: clock.System{}}, Sealer: p.sealer,
 		Tenant: s.stack.Tenant, Two: func() bool { return s.twoPersons }}
 	rt := authz.NewRouter(authz.Deps{Limits: httpx.Limits{Product: product, Cache: s.stack.Cache(), Clock: clock.System{}, Proxies: 1},

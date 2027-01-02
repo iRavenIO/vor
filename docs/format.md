@@ -51,7 +51,7 @@ An entry is canonical JSON of an object with a member `kind`. A reader that does
 | `epoch` | `reason` (`first`, `restored`), `from` (whole number: the first block of the epoch), `previous` (list of hashes: the ids of the keys of the epoch before), `keys` (list of keys in full: the receipt keys that sign the blocks). Block 1 begins with it. For `restored` also `by` (the owner who accepted it), `behind` (list of `epoch`, `n` and `hash`: the later blocks that were known) and `skipped` (list of `n` and `digest`: see below) |
 | `idle` | none. It keeps the chain moving when nothing happens |
 | `person` | `ref` (reference), `commit` (hash of the opening, see below) |
-| `sender` | `act` (`enrolled`, `approved`, `retired`, `linked`, `forked`), `id` (`snd_` and 26 characters), `device_id` (UUID in lower case), `by` (actor); where the act has them: `owner` (reference), `sort` (`device`, `core`, `service`, `collector`), `keys` (list of keys in full), `statement` (base64 of a signed key statement, `aviary-key-change/v1`), `class`, `previous` (id of a sender), `said` (hash), `note` (`vnt_` and 26 characters) |
+| `sender` | `act` (`enrolled`, `approved`, `retired`, `linked`, `classed`, `forked`), `id` (`snd_` and 26 characters), `device_id` (UUID in lower case), `by` (actor); where the act has them: `owner` (reference), `sort` (`device`, `core`, `service`, `collector`), `keys` (list of keys in full), `statement` (base64 of a signed key statement, `aviary-key-change/v1`), `class`, `from` (with `classed`: the time from which the class counts; absent: a move that waits is taken back), `second` (actor: who confirmed a move), `previous` (id of a sender), `said` (hash), `note` (`vnt_` and 26 characters) |
 | `segment` | `device_id`, `stream` (the id of a run, or `install`), `first` and `last` (the numbers of its records), `head` (hash of record `last`), `object` (name of the segment), `object_hash` and `plain_hash` (digests of the stored and of the plain bytes), `key` (name of the key object), `seal_seq` and `seal_ts` (the seal that covers it); optional `ahead` (true), `class` |
 | `fork` | `device_id`, `stream`, `seq`, `held` and `seen` (the hash that is kept, and the one that the sender showed under a seal), `object` |
 | `clock` | `state`, `sources` (list of `{"name","offset_us"}`) |
@@ -70,13 +70,14 @@ Entries that `vor-verify` reads and that a later version writes:
 | Kind | Members |
 |---|---|
 | `tombstone` | For a person: `ref`, `by` |
-| `retention` | `class` (name), `min_days`, `max_days` (optional), `ground` (`law`, `claims`, `policy`), `from` (time from which it counts; absent: the time of its block), `state`, `by` |
+| `retention` | `class` (name), `min_days`, `max_days` (optional), `ground` (`law`, `claims`, `policy`), `from` (time from which it counts; absent: the time of its block), `state`, `by`, `second` (optional: who confirmed it) |
+| `withdrawn` | `class` and `from` of a change that does not count yet: it is taken back. Also `state`, `by` |
 | `hold` | `id`, `scope` (`stream`, `sender`, `person`, `tenant`), `device_id`, `stream`, `ref` (as the scope needs them), `said`, `note`, `state`, `by` |
 | `release` | `hold` (the id), `said`, `note`, `state`, `by` |
 
 `state` is what a deletion is judged by, after the entry. It is `sha384:` and the plain SHA-384 over the canonical JSON `{"classes":[...],"holds":[...]}`:
 
-- `classes`: one object `{"class","changes"}` for each class that a `retention` entry named, in the order of the names. `changes` has one object for each such entry, in the order of the ledger, with its `ground`, `min_days`, and `max_days` and `from` where the entry has them. A change that does not count yet is in it too.
+- `classes`: one object `{"class","changes"}` for each class that a `retention` entry named, in the order of the names. `changes` has one object for each such entry, in the order of the ledger, with its `ground`, `min_days`, and `max_days` and `from` where the entry has them. A change that does not count yet is in it too. One that was withdrawn is not, and a class without a change is left out.
 - `holds`: one object for each hold that was not released, in the order of the ids, with its `id`, `scope`, and `device_id`, `stream` and `ref` where the entry has them.
 
 A member that would say nothing (an empty text, or 0 for `max_days` or `from`) is left out of the entry.

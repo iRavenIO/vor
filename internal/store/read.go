@@ -11,7 +11,7 @@ import (
 	"github.com/iRavenIO/vor/internal/domain"
 )
 
-const listed = "SELECT s.id, s.device_id, s.owner_ref, s.sort, s.state, s.class, s.previous, s.enrolled_block, COALESCE(l.label, '')" +
+const listed = "SELECT s.id, s.device_id, s.owner_ref, s.sort, s.state, s.class, s.previous, s.enrolled_block, s.next_class, s.next_from, COALESCE(l.label, '')" +
 	" FROM vor_sender s LEFT JOIN vor_sender_label l ON l.tenant_id = s.tenant_id AND l.sender_id = s.id WHERE s.tenant_id = ?"
 
 // List gives senders in the order of their ids, after one id, at most limit. state and owner narrow it when they are set.
@@ -38,7 +38,7 @@ func (s *Senders) listed(ctx context.Context, stmt rq.Stmt) ([]domain.Listed, er
 	at := map[string]int{}
 	for rows.Next() {
 		var is domain.Listed
-		if err := rows.Scan(&is.ID, &is.DeviceID, &is.Owner, &is.Sort, &is.State, &is.Class, &is.Previous, &is.Block, &is.Label); err != nil {
+		if err := rows.Scan(&is.ID, &is.DeviceID, &is.Owner, &is.Sort, &is.State, &is.Class, &is.Previous, &is.Block, &is.Next, &is.NextFrom, &is.Label); err != nil {
 			return nil, err
 		}
 		at[is.ID] = len(out)

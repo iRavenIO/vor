@@ -15,9 +15,10 @@ import (
 	"github.com/iRavenIO/vor/internal/ledger"
 )
 
-// The kinds that say what a deletion is judged by. This version writes the holds and their releases, and reads all.
+// The kinds that say what a deletion is judged by.
 const (
-	kindRetention = "retention"
+	kindRetention = ledger.KindRetention
+	kindWithdrawn = ledger.KindWithdrawn
 	kindHold      = ledger.KindHold
 	kindRelease   = ledger.KindRelease
 	kindChecked   = "checked"
@@ -33,7 +34,7 @@ func init() {
 }
 
 func ruled(kind string) bool {
-	return kind == kindRetention || kind == kindHold || kind == kindRelease || kind == kindChecked
+	return kind == kindRetention || kind == kindWithdrawn || kind == kindHold || kind == kindRelease || kind == kindChecked
 }
 
 // rules are the classes with every change of them, and the holds that stand, as the ledger says up to a block.
@@ -145,6 +146,17 @@ func (r rules) fold(e ledger.Entry, n int64, place int, at int64) error {
 		}
 		r.classes[name] = append(r.classes[name], domain.ClassChange{Class: name, From: from, At: at, MinDays: minDays, MaxDays: maxDays,
 			Ground: ground, Block: n, Place: place})
+	case kindWithdrawn:
+		changes := r.classes[text("class")]
+		from, _ := e.Value.Get("from").Whole()
+		if len(changes) == 0 || from == 0 || changes[len(changes)-1].From != from || at >= from {
+			return fmt.Errorf("%w: a withdrawal names no change that waits", errRule)
+		}
+		if changes = changes[:len(changes)-1]; len(changes) == 0 {
+			delete(r.classes, text("class"))
+		} else {
+			r.classes[text("class")] = slices.Clip(changes)
+		}
 	case kindHold:
 		h := domain.Hold{ID: text("id"), Scope: text("scope"), Device: text("device_id"), Stream: text("stream"), Ref: text("ref"), Block: n, Place: place}
 		if _, stands := r.holds[h.ID]; h.ID == "" || h.Scope == "" || stands {
@@ -163,13 +175,7 @@ func (r rules) fold(e ledger.Entry, n int64, place int, at int64) error {
 
 // class gives what counts for a class at a time: the newest change that counts by then. The zero change has no floor.
 func (r rules) class(name string, at int64) domain.ClassChange {
-	var out domain.ClassChange
-	for _, c := range r.classes[name] {
-		if c.Counts() <= at {
-			out = c
-		}
-	}
-	return out
+	return domain.ClassAt(r.classes[name], at)
 }
 
 // span is what one segment entry says of its stream, and the time of its block.

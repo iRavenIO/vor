@@ -171,6 +171,13 @@ func (a *acts) stated(b Block, e Entry) *Found {
 	switch e.Kind {
 	case kindRetention:
 		a.rules[e.text("class")] = append(a.rules[e.text("class")], picked(e, "ground", "min_days", "max_days", "from"))
+	case kindWithdrawn:
+		// see says when there is no such change.
+		if all := a.rules[e.text("class")]; len(all) > 1 {
+			a.rules[e.text("class")] = all[:len(all)-1]
+		} else {
+			delete(a.rules, e.text("class"))
+		}
 	case kindHold:
 		a.holds[e.text("id")] = picked(e, "id", "scope", "device_id", "stream", "ref")
 	case kindRelease:
@@ -187,6 +194,13 @@ func (a *acts) stated(b Block, e Entry) *Found {
 
 // see takes an entry into the state. It gives a fault when the entry is one that the entries before it forbid.
 func (a *acts) see(b Block, e Entry) *Found {
+	if e.Kind == kindWithdrawn && a.whole {
+		// Once a change counts, taking it back would lower a floor.
+		all := a.classes[e.text("class")]
+		if len(all) == 0 || all[len(all)-1].from != e.whole("from") || b.At >= e.whole("from") {
+			return &Found{Kind: FaultRetention, Block: b.N, Detail: fmt.Sprintf("a change of the class %s is withdrawn that does not wait for its time", e.text("class"))}
+		}
+	}
 	if found := a.stated(b, e); found != nil {
 		return found
 	}
@@ -218,6 +232,10 @@ func (a *acts) see(b Block, e Entry) *Found {
 			}
 		}
 		a.classes[name] = append(a.classes[name], next)
+	case kindWithdrawn:
+		if all := a.classes[e.text("class")]; len(all) > 0 && all[len(all)-1].from == e.whole("from") {
+			a.classes[e.text("class")] = all[:len(all)-1]
+		}
 	case kindTombstone:
 		if e.text("stream") == "" {
 			return nil

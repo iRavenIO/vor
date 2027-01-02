@@ -63,7 +63,7 @@ make itest
 
 `ingest` writes the ledger: numbered blocks in the object store, `<tenant>/vor/ledger/000000000001.jsonl` and so on. The first line of a block is its header, signed with both receipt keys, and it names the block before it. The other lines are the entries. A block is written once, and only when its number is free, so several copies of `ingest` can run at once. After an hour without an entry there is a block with the entry `idle`.
 
-The hash of a block is the value `prev` in the next one: SHA-384 over one zero byte and the header without its signatures. A header with a member that this version does not know is refused. No entry holds a text that a person typed: Vör writes only words of closed lists, numbers, hashes, ids that a machine made, and keys and signatures in base64. An entry that it does not know is hashed and counted like any other, and the log says how many there are.
+The hash of a block is the value `prev` in the next one: SHA-384 over one zero byte and the header without its signatures. A header with a member that this version does not know is refused. No entry holds a text that a person typed: Vör writes only words of closed lists, numbers, hashes, ids that a machine made, and keys and signatures in base64. The one exception is the name of a [retention class](#retention-classes), a short word that the owner chooses. An entry that it does not know is hashed and counted like any other, and the log says how many there are.
 
 When an object stands in the ledger that is not the block it should be, or the newest blocks are gone, Vör writes nothing more until it is put right. The first case raises the alert `vor.ledger.damaged`, the second `vor.ledger.behind`. A block that this copy has not read before and that says it was made by a newer version also stops the writing, with the log line `ledger.newer_version` and without the alert.
 
@@ -151,7 +151,7 @@ A sender is one writer of records: a device of a user, or a service. Before Vör
 3. A member with `vor.senders.write` compares the key ids and approves: `POST /vor/v1/acts/senders/{id}/approve`. With `vor.senders.auto_approve` this happens at once.
 4. `POST /vor/v1/acts/senders/{id}/retire` ends a sender for good. The reason is kept sealed beside the ledger, as `note/<id>.note`, and the entry holds only its hash with a salt.
 
-Each act is an entry `sender` in the ledger. The tables are a copy of these entries. Each header names the digest `senders`: SHA-384 over one zero byte and a canonical JSON list, sorted by `device_id`, with `device_id`, `id`, `owner`, `sort`, `state`, `key_ids` (sorted), `block` (of the enrolment), and `class` and `previous` where there is one. `ingest` begins with the tables only when they have the digest of the header that they stand at. Each minute it compares every row. When a row differs, it raises `vor.senders.differ`, takes no request that needs a sender, and writes the tables again from the whole ledger. When the tables know a block that the store does not hold, it raises the same alert, answers `503 ledger_behind` and writes nothing, neither the ledger nor the tables: a block may be lost, and a person has to look.
+Each act is an entry `sender` in the ledger. The tables are a copy of these entries. Each header names the digest `senders`: SHA-384 over one zero byte and a canonical JSON list, sorted by `device_id`, with `device_id`, `id`, `owner`, `sort`, `state`, `key_ids` (sorted), `block` (of the enrolment), `class` and `previous` where there is one, and `next` and `next_from` while the sender has or had a move to another class. `ingest` begins with the tables only when they have the digest of the header that they stand at. Each minute it compares every row. When a row differs, it raises `vor.senders.differ`, takes no request that needs a sender, and writes the tables again from the whole ledger. When the tables know a block that the store does not hold, it raises the same alert, answers `503 ledger_behind` and writes nothing, neither the ledger nor the tables: a block may be lost, and a person has to look.
 
 The events `odin.vor.sender.enrolled`, `.approved`, `.retired` and `.forked` hold ids only. An event can come more than once, always with the same id. A sender that waits a day for its approval raises `vor.sender.pending`.
 
@@ -335,9 +335,27 @@ The owner can turn the setting off and then delete alone. So this guards against
 - A hold over the stream, its sender, the person who enrolled the sender, or everything: `409 held` with `details.hold`.
 - A segment that is younger than its retention class keeps it: `409 retained` with `details.until`.
 
-This version reads the entries `retention`, `hold` and `release` and obeys them. It writes the holds and their releases. It does not write `retention` yet: a later release does, and both may run at once during an upgrade. The classes and the holds come from the ledger. The tables `vor_class` and `vor_hold` only spare the reading: `ingest` holds them each minute against the digest `state` of the ledger. When they differ, the alert `vor.state.differ` rises, the tables are built again from the whole ledger, and until then a deletion answers `503 state_unknown`. A copy that starts walks back to the newest entry with a `state`. While the ledger has none, that is the whole ledger, and deletions wait for it.
+The classes and the holds come from the ledger. The tables `vor_class` and `vor_hold` only spare the reading: `ingest` holds them each minute against the digest `state` of the ledger. When they differ, the alert `vor.state.differ` rises, the tables are built again from the whole ledger, and until then a deletion answers `503 state_unknown`. A copy that starts walks back to the newest entry with a `state`. While the ledger has none, that is the whole ledger, and deletions wait for it.
 
 **The first records only.** A tombstone can end the records 1 to n of a stream and leave the rest: only the data keys that the segments of these records name are destroyed, and a key is that of one month. No route does this yet: it is for the end by age. Such a stream is read from record n + 1 on, `ended_through` says n, and it cannot be checked in place or taken out (`410 stream_deleted` with `details.through`).
+
+## Retention classes
+
+Some records must be kept for a time. A class gives its senders a floor, and nobody goes below it, the owner included. Vör says "kept at least until". It never says that a rule or a law is met.
+
+`PUT /vor/v1/acts/retention/{class}` takes `{"min_days","max_days","ground"}`. Only the owner has `vor.retention.write`.
+
+- **The floor.** A record is kept at least until the time of its block plus `min_days` (0 to 36,500). `min_days` only rises: a lower one answers `409 floor_lowered`. A change counts for what is in the class already, too.
+- **The ground** is `law` (a duty in the law of the European Union or a member state), `claims` (legal claims) or `policy` (the organisation's own choice, or a rule from elsewhere). The choice is the organisation's. Vör records it and cannot judge it. `law` and `claims` never become `policy`: `409 ground_lowered`.
+- **The delay.** A change is in the ledger at once and counts `vor.retention.delay_days` later (7 at the start). Until then the alert `vor.retention.pending` is raised, another change of the class is refused (`409 change_pending`), and `POST /vor/v1/acts/retention/{class}/withdraw` takes it back with an entry `withdrawn`. In its last minute it can no longer be withdrawn.
+- **The class of a sender** is set at its approval. `POST /vor/v1/acts/senders/{id}/class` moves it, with the same delay. Only what is received after that has the new class. The class that it has now takes back a move that waits.
+- **Two persons.** While `vor.delete.two_person` is on, a change or a move answers `202`, and another member confirms it with `POST /vor/v1/acts/changes/{id}/confirm`.
+- **The name** of a class is 1 to 32 small letters, digits and hyphens. It is the one word in the ledger that somebody chooses freely, and the ledger forgets nothing. Name no person in it.
+- `default` exists always and has no floor until somebody gives it one.
+- `acts` is built in. It is for the openings of those who acted: the references in `by`, in its `for` and in `second`. Its floor is the largest of any class and at least 365 days. So nobody deletes something and then has their own name destroyed. No route destroys an opening yet. The judge of the ledger refuses such an entry already.
+- `GET /vor/v1/retention` lists the classes from the signed blocks.
+
+**What a floor proves.** It binds members and administrators. The times are the installation's own clock. So against whoever operates the machine it holds only with a time from outside, such as a time stamp.
 
 ## Holds
 
@@ -403,7 +421,7 @@ What is said and is no fault:
 - A `fork` and a `tombstone` are named with their block and its time.
 - An entry of a kind that this version does not know is counted by kind. So is every unknown member: it is hashed like the rest.
 - **Who acted.** With `--who <file>` each opening of the file is held against the commitment of its `person` entry, and the answer names the person. Without the file, or when an opening does not match, the answer says `actor not opened`. An opening is never believed without its commitment.
-- **The floor of a class.** `ledger` reads the `retention` entries. A `tombstone` whose block is earlier than the block of a segment that it ends, plus the `min_days` of that segment's class at that time, is the fault `retention`. So is an entry that lowers `min_days` of a class or turns its ground from `law` or `claims` to `policy`. An erasure in a class whose ground is `policy` is reported and is no fault. The answer says what this rests on: the times are the installation's own clock unless a `timestamp` entry lies between the two blocks.
+- **The floor of a class.** `ledger` reads the `retention` entries. A `tombstone` whose block is earlier than the block of a segment that it ends, plus the `min_days` of that segment's class at that time, is the fault `retention`. So is an entry that lowers `min_days` of a class or turns its ground from `law` or `claims` to `policy`, and one that withdraws a change that counts already. An erasure in a class whose ground is `policy` is reported and is no fault. The answer says what this rests on: the times are the installation's own clock unless a `timestamp` entry lies between the two blocks.
 
 What it does not do yet, and which issue it waits for: a run whose first records ended (a `tombstone` from record 1) gets the fault `ended`, because the code of the log cannot check a run that does not begin at record 1 (iRavenIO/aviary#70). The evidence of a run does not show `person` entries, so `run --who` names an actor only when the evidence shows the entry. Both are iRavenIO/vor#88.
 

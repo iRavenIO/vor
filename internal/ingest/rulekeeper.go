@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -18,6 +19,9 @@ import (
 // StateAlert is raised while the tables of the classes and the holds are not what the ledger says.
 const StateAlert = "vor.state.differ"
 
+// RetentionAlert is raised while a change of a class or a move of a sender waits for its time.
+const RetentionAlert = "vor.retention.pending"
+
 // rulesEvery is the time between two looks at the tables.
 const rulesEvery = time.Minute
 
@@ -28,7 +32,8 @@ type RuleRows interface {
 	Load(ctx context.Context) (applied int64, changes []domain.ClassChange, holds []domain.Hold, err error)
 	// Apply writes what the blocks after from and up to n say, all or nothing. It gives false and writes nothing when
 	// the tables do not stand at from any more.
-	Apply(ctx context.Context, from, n int64, changes []domain.ClassChange, held []domain.Hold, released []domain.Release) (bool, error)
+	Apply(ctx context.Context, from, n int64, changes []domain.ClassChange, held []domain.Hold,
+		released []domain.Release, withdrawn []domain.Withdrawn) (bool, error)
 	// Empty removes every row, so that the tables stand at no block.
 	Empty(ctx context.Context) error
 }
@@ -40,6 +45,8 @@ type RulesOptions struct {
 	Alerts ledger.Alerts
 	Events Events
 	Clock  clock.Clock
+	// Moved gives the senders with a move to another class that does not count yet.
+	Moved func() []string
 }
 
 // Rules know what a deletion is judged by: the classes and the holds that stand. They come from the ledger. The tables
@@ -59,7 +66,10 @@ type Rules struct {
 	// proposed are the histories of the streams that an act of this copy is about to end.
 	proposed map[streamID]*proposal
 	differ   alarm
-	wake     chan struct{}
+	pending  alarm
+	// actors are the references whose opening an act of this copy is about to end.
+	actors map[string]*acted
+	wake   chan struct{}
 }
 
 // proposal is the history of a stream, kept up with the ledger while acts of this copy need it.
@@ -73,7 +83,8 @@ type proposal struct {
 
 // NewRules makes rules that know nothing yet. Keep reads them.
 func NewRules(o RulesOptions) *Rules {
-	return &Rules{o: o, now: newRules(), proposed: map[streamID]*proposal{}, differ: alarm{key: StateAlert}, wake: make(chan struct{}, 1)}
+	return &Rules{o: o, now: newRules(), proposed: map[streamID]*proposal{}, differ: alarm{key: StateAlert},
+		pending: alarm{key: RetentionAlert}, actors: map[string]*acted{}, wake: make(chan struct{}, 1)}
 }
 
 // fresh tells whether the rules are those of the newest block. It is called with the lock.
@@ -121,6 +132,9 @@ func (r *Rules) Seen(b *ledger.Block) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.top = max(r.top, b.N)
+	for ref, a := range r.actors {
+		a.take(b, ref)
+	}
 	for id, p := range r.proposed {
 		switch {
 		case p.read:
@@ -181,6 +195,13 @@ func (r *Rules) withState(members ...record.Member) (record.Value, error) {
 	return record.ObjectValue(append(members, text("state", after.digest()))...), nil
 }
 
+// view gives the rules as far as this copy read them. Nobody changes them: an entry makes new ones.
+func (r *Rules) view() rules {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.now
+}
+
 // stands tells whether a hold stands.
 func (r *Rules) stands(id string) bool {
 	r.mu.Lock()
@@ -230,6 +251,12 @@ func (r *Rules) Judge(calls [][]ledger.Entry) []error {
 					out[i] = errs.New("state_unknown")
 				} else {
 					out[i] = next.forbidsNote()
+				}
+			case e.Kind == ledger.KindTombstone && erasedRef(e) != "":
+				if !r.fresh() {
+					out[i] = errs.New("state_unknown")
+				} else {
+					out[i] = r.keepsActor(erasedRef(e), next, append(calls[:i:i], entries[:place]))
 				}
 			case e.Kind == ledger.KindTombstone && id.stream != "":
 				cause, _ := e.Value.Get("cause").Text()
@@ -302,12 +329,13 @@ func (r *Rules) Ready(ctx context.Context) error {
 
 // read is what one pass over the ledger gives: the rules after it, and what the tables lack.
 type read struct {
-	rules    rules
-	to       int64
-	changes  []domain.ClassChange
-	held     []domain.Hold
-	released []domain.Release
-	events   []ruleEvent
+	rules     rules
+	to        int64
+	changes   []domain.ClassChange
+	held      []domain.Hold
+	released  []domain.Release
+	withdrawn []domain.Withdrawn
+	events    []ruleEvent
 	// marked is the digest of the rules after the block that was asked for, when the pass came so far.
 	marked string
 	// broken tells that an entry is not one that the entries before it allow.
@@ -344,6 +372,9 @@ func (r *Rules) forward(ctx context.Context, from int64, start rules, mark int64
 			case kindRetention:
 				changes := out.rules.classes[text("class")]
 				out.changes = append(out.changes, changes[len(changes)-1])
+			case kindWithdrawn:
+				from, _ := e.Value.Get("from").Whole()
+				out.withdrawn = append(out.withdrawn, domain.Withdrawn{Class: text("class"), From: from})
 			case kindHold:
 				out.held = append(out.held, out.rules.holds[text("id")])
 				out.events = append(out.events, ruleEvent{"odin.vor.hold.set", entryID("evt", b.N, i, e), text("id"), b.N})
@@ -439,7 +470,7 @@ func (r *Rules) keep(ctx context.Context) error {
 			}
 		}
 		// Another copy may be first. Its rows are held against the ledger at the next look.
-		if _, err := r.o.Rows.Apply(ctx, applied, got.to, got.changes, got.held, got.released); err != nil {
+		if _, err := r.o.Rows.Apply(ctx, applied, got.to, got.changes, got.held, got.released, got.withdrawn); err != nil {
 			return unavailable(err)
 		}
 	}
@@ -454,7 +485,28 @@ func (r *Rules) keep(ctx context.Context) error {
 	if err := r.differ.set(ctx, RegistryOptions{Alerts: r.o.Alerts}, nil); err != nil {
 		logx.Event(ctx, "rules.alert_not_told")
 	}
+	if err := r.pending.set(ctx, RegistryOptions{Alerts: r.o.Alerts}, r.waiting(got.rules)); err != nil {
+		logx.Event(ctx, "rules.alert_not_told")
+	}
 	return nil
+}
+
+// waiting says what the alert of the changes that wait says, or gives nil when none does.
+func (r *Rules) waiting(now rules) map[string]any {
+	at := r.o.Clock.Now().UnixMicro()
+	var classes, senders []string
+	for _, name := range slices.Sorted(maps.Keys(now.classes)) {
+		if now.pending(name, at) != nil {
+			classes = append(classes, name)
+		}
+	}
+	if r.o.Moved != nil {
+		senders = r.o.Moved()
+	}
+	if len(classes)+len(senders) == 0 {
+		return nil
+	}
+	return map[string]any{"classes": classes[:min(len(classes), most)], "senders": senders[:min(len(senders), most)], "count": len(classes) + len(senders)}
 }
 
 // unknown says that the tables are not what the ledger says, and that nothing is deleted until they are.

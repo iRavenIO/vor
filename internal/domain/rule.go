@@ -22,6 +22,39 @@ func (c ClassChange) Counts() int64 {
 	return c.At
 }
 
+// Withdrawn names a change that was taken back before it counted.
+type Withdrawn struct {
+	Class string
+	From  int64
+}
+
+const (
+	// ActsClass is the class of the openings of those who acted. Nobody makes or changes it: its floor is the largest of any
+	// class, and never under LeastActs days.
+	ActsClass = "acts"
+	LeastActs = 365
+)
+
+// ClassAt gives what counts of the changes of a class at a time: the newest that counts by then. The zero change has no floor.
+func ClassAt(changes []ClassChange, at int64) ClassChange {
+	var out ClassChange
+	for _, c := range changes {
+		if c.Counts() <= at {
+			out = c
+		}
+	}
+	return out
+}
+
+// ActsFloor gives the days of the class acts at a time.
+func ActsFloor(classes map[string][]ClassChange, at int64) int64 {
+	out := int64(LeastActs)
+	for _, changes := range classes {
+		out = max(out, ClassAt(changes, at).MinDays)
+	}
+	return out
+}
+
 // Hold is a hold that stands: nothing in its scope is deleted.
 type Hold struct {
 	ID, Scope string

@@ -11,11 +11,13 @@ entry.hold 1
 entry.idle 1
 entry.person 1
 entry.release 1
+entry.retention 1
 entry.segment 1
 entry.sender 1
 entry.setting 1
 entry.timestamp 1
 entry.tombstone 1
+entry.withdrawn 1
 file.evidence 1
 object.key 1
 object.note 1

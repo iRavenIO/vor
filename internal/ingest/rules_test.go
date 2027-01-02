@@ -34,7 +34,8 @@ func (r *ruledRows) Load(context.Context) (int64, []domain.ClassChange, []domain
 	return r.applied, slices.Clone(r.changes), slices.Clone(r.holds), nil
 }
 
-func (r *ruledRows) Apply(_ context.Context, from, n int64, changes []domain.ClassChange, held []domain.Hold, released []domain.Release) (bool, error) {
+func (r *ruledRows) Apply(_ context.Context, from, n int64, changes []domain.ClassChange, held []domain.Hold,
+	released []domain.Release, withdrawn []domain.Withdrawn) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.down {
@@ -47,6 +48,9 @@ func (r *ruledRows) Apply(_ context.Context, from, n int64, changes []domain.Cla
 	r.holds = slices.DeleteFunc(r.holds, func(h domain.Hold) bool {
 		return slices.ContainsFunc(released, func(r domain.Release) bool { return r.Hold == h.ID })
 	})
+	for _, w := range withdrawn {
+		r.changes = slices.DeleteFunc(r.changes, func(c domain.ClassChange) bool { return c.Class == w.Class && c.From == w.From })
+	}
 	r.applied = n
 	return true, nil
 }

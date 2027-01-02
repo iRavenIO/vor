@@ -30,6 +30,7 @@ var (
 	errForm  = errors.New("the entry lacks what its act needs")
 )
 
+// classForm is the name of a retention class.
 var classForm = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 
 // state is every sender after a block. A state that was given out is not changed: an act makes a new one.
@@ -75,6 +76,9 @@ func (s state) digest() (record.Hash, error) {
 			text("state", is.State), record.Field("key_ids", record.ArrayValue(keys...)), record.Field("block", record.WholeValue(is.Block))}
 		if is.Class != "" {
 			members = append(members, text("class", is.Class))
+		}
+		if is.Next != "" {
+			members = append(members, text("next", is.Next), record.Field("next_from", record.WholeValue(is.NextFrom)))
 		}
 		if is.Previous != "" {
 			members = append(members, text("previous", is.Previous))
@@ -124,10 +128,25 @@ func (s state) fold(e ledger.Entry, n int64) (string, error) {
 		if (act == actApproved) != (is.State == domain.SenderPending) {
 			return "", errMoved
 		}
-		if act == actApproved {
-			is.State = domain.SenderActive
+		from, moved := e.Value.Get("from").Whole()
+		switch {
+		case act == actApproved:
+			is.State, is.Class = domain.SenderActive, text("class")
+		case moved:
+			if from <= is.NextFrom {
+				return "", errForm
+			}
+			// A move comes only after the one before it counts.
+			if is.Next != "" {
+				is.Class = is.Next
+			}
+			is.Next, is.NextFrom = text("class"), from
+		default:
+			if is.Next == "" || text("class") != is.Class {
+				return "", errMoved
+			}
+			is.Next, is.NextFrom = "", 0
 		}
-		is.Class = text("class")
 	case actRetired:
 		if _, ok := record.ParseHash(text("said")); !ok {
 			return "", errForm

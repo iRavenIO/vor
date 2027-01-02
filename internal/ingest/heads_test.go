@@ -342,7 +342,7 @@ func TestJudge_SegmentsOfOneBlock(t *testing.T) {
 	}
 	system := record.ObjectValue(text("kind", "system"))
 	retired := entry(actRetired, is.ID, device(1), system, text("said", headAt("a", 1).String()))
-	classed := entry(actClassed, is.ID, device(1), system, text("class", "long"))
+	classed := entry(actClassed, is.ID, device(1), system, text("class", "long"), record.Field("from", record.WholeValue(1)))
 	seg := func(first, last int64, more ...record.Member) []ledger.Entry {
 		return one(segmentOf(device(1), runA, first, last, more...))
 	}
