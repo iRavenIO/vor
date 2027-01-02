@@ -13,6 +13,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/clock"
 	"github.com/iRavenIO/odin/pkg/logx"
 	"github.com/iRavenIO/vor/internal/domain"
+	"github.com/iRavenIO/vor/internal/event"
 	"github.com/iRavenIO/vor/internal/ledger"
 	"github.com/iRavenIO/vor/internal/segment"
 )
@@ -74,6 +75,8 @@ type Indexer struct {
 	raised bool
 	// unread counts the segments whose records could not be indexed because the object does not open.
 	unread int64
+	// unknown counts the members of events that their form does not name.
+	unknown int64
 }
 
 // New makes an indexer.
@@ -188,6 +191,10 @@ func (x *Indexer) read(ctx context.Context, b *ledger.Block) (domain.IndexedBloc
 				if r, err := record.Read(line); err == nil {
 					row.Ts, _ = r.Get("ts").Whole()
 					row.Kind, row.Origin, row.Outcome = described(r)
+					if done, ok := event.ReadAct(r); ok {
+						x.unknown += int64(done.Unknown)
+						out.Acts = append(out.Acts, domain.IndexedAct{Sender: device, Stream: stream, Seq: row.Seq, Ts: row.Ts, Done: done})
+					}
 				} else if entry, err := record.Parse(line, record.MaxLine); err == nil && stream == record.StreamInstall {
 					// An entry of the installation log is kept as its body.
 					row.Ts, _ = entry.Get("ts").Whole()
@@ -258,6 +265,13 @@ func (x *Indexer) Unread() float64 {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	return float64(x.unread)
+}
+
+// UnknownMembers is how many members of events this indexer met that their form does not name, since its start.
+func (x *Indexer) UnknownMembers() float64 {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return float64(x.unknown)
 }
 
 // Run sweeps at once, each minute and when kick says that a block was written, until ctx ends.

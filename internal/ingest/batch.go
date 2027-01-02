@@ -34,6 +34,7 @@ const (
 	reasonLink     = "link"
 	reasonSchema   = "schema"
 	reasonSeal     = "seal"
+	reasonMember   = "member"
 )
 
 func init() {

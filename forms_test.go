@@ -10,6 +10,7 @@ import (
 
 	"github.com/iRavenIO/odin/pkg/version/formstest"
 	"github.com/iRavenIO/vor/internal/domain"
+	"github.com/iRavenIO/vor/internal/event"
 	"github.com/iRavenIO/vor/internal/export"
 	"github.com/iRavenIO/vor/internal/index"
 	"github.com/iRavenIO/vor/internal/ingest"
@@ -35,6 +36,9 @@ func TestForms_AgreeWithTheCode(t *testing.T) {
 		"object.segment": {Number: segment.Form},
 	}
 	for name, number := range ledger.Forms() {
+		forms[name] = formstest.Form{Number: number}
+	}
+	for name, number := range event.Numbers() {
 		forms[name] = formstest.Form{Number: number}
 	}
 	formstest.Check(t, ".", forms)

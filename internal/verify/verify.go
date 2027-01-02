@@ -6,6 +6,7 @@ import (
 	"iter"
 
 	"github.com/iRavenIO/aviary/go/record"
+	"github.com/iRavenIO/vor/internal/event"
 )
 
 // States of a verdict.
@@ -72,6 +73,8 @@ type Verdict struct {
 	ClosedByCore bool
 	// Relayed is how many records of a service are the word of another system, up to the time when the service learned it.
 	Relayed int
+	// Unknown is how many members of events with a form, such as act, this program does not know. They are in the hash.
+	Unknown int
 }
 
 func fault(kind string, seq, block int64, records int64) Verdict {
@@ -123,7 +126,7 @@ func Cover(log record.Log, stretches []Stretch) Verdict {
 	last := next - 1
 	// The records are gone over once: the verifier reads them, and on the way each head of an entry is compared.
 	var wrong *Verdict
-	seq, at := int64(0), 0
+	seq, at, unknown := int64(0), 0, 0
 	given := log.Records
 	log.Records = func(yield func(record.Stored) bool) {
 		if given == nil {
@@ -142,6 +145,10 @@ func Cover(log record.Log, stretches []Stretch) Verdict {
 				v := fault(FaultHead, seq, stretches[at].Block, seq)
 				wrong = &v
 			}
+			if log.Schema == record.SchemaService {
+				_, more := event.CheckRecord(stored.Bytes)
+				unknown += more
+			}
 			if !yield(stored) {
 				return
 			}
@@ -155,7 +162,7 @@ func Cover(log record.Log, stretches []Stretch) Verdict {
 	if seq != last {
 		return fault(FaultCount, seq+1, 0, seq)
 	}
-	out := Verdict{State: Proven, Records: seq, ClosedByCore: said.ClosedByCore, Relayed: said.Relayed}
+	out := Verdict{State: Proven, Records: seq, ClosedByCore: said.ClosedByCore, Relayed: said.Relayed, Unknown: unknown}
 	if said.SealedThrough != nil {
 		out.SealedThrough = *said.SealedThrough
 	}

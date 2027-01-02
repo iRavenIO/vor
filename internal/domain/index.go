@@ -1,6 +1,10 @@
 package domain
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/iRavenIO/vor/internal/event"
+)
 
 // ErrNoIndex says that no trace store is set, so there is no index. Vör works without one.
 var ErrNoIndex = errors.New("vor: there is no index")
@@ -14,6 +18,13 @@ type IndexedRecord struct {
 	// Ts is the time that the record says, in microseconds, or 0 for a record that says none.
 	Ts                    int64
 	Kind, Origin, Outcome string
+}
+
+// IndexedAct is an event act of a record: who asked for what, where, under which rule and with which result.
+type IndexedAct struct {
+	Sender, Stream string
+	Seq, Ts        int64
+	event.Done
 }
 
 // IndexedSegment is what the index holds of one entry of the kind segment.
@@ -39,6 +50,7 @@ type IndexedBlock struct {
 	// N is the number of the block, and At its time in microseconds.
 	N, At    int64
 	Records  []IndexedRecord
+	Acts     []IndexedAct
 	Segments []IndexedSegment
 	Entries  []IndexedEntry
 	Accesses []IndexedAccess

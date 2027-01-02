@@ -12,6 +12,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/errs"
 	"github.com/iRavenIO/odin/pkg/logx"
 	"github.com/iRavenIO/vor/internal/domain"
+	"github.com/iRavenIO/vor/internal/event"
 	"github.com/iRavenIO/vor/internal/ledger"
 	"github.com/iRavenIO/vor/internal/segment"
 )
@@ -111,6 +112,11 @@ func links(b Batch) (prev, head record.Hash, err error) {
 		}
 		if err != nil {
 			return prev, head, refusal(reasonOf(line, want), seq)
+		}
+		if b.RecordSchema == record.SchemaService {
+			if path, _ := event.CheckRecord(line); path != "" {
+				return prev, head, errs.New("batch_refused", map[string]any{"reason": reasonMember, "seq": seq, "path": path})
+			}
 		}
 		head, before = hash, hash.String()
 	}

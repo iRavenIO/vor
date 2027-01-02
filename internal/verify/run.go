@@ -393,6 +393,9 @@ func CheckRun(in RunFiles) (Report, error) {
 	if said.Relayed > 0 {
 		r.say("%d of them are the word of another system: nobody can prove what happened to them before the sender learned them", said.Relayed)
 	}
+	if said.Unknown > 0 {
+		r.say("%d members of their events are not known to this program. They are in the hashes, and what they say is not looked at", said.Unknown)
+	}
 	c.held(headers)
 	r.ClosedByCore = said.ClosedByCore
 	switch {

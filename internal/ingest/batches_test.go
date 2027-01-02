@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -309,4 +310,25 @@ func TestTake(t *testing.T) {
 	_, err = c.Take(ctx, anna, batch(9, 10))
 	require.Equal(t, "sender_retired", codeOf(err))
 	require.Len(t, segments(), 3)
+}
+
+// An act whose member is not what its form says is refused by the path of the member. One that has more is taken.
+func TestBatch_AnActThatIsNotOfTheForm(t *testing.T) {
+	all, err := os.ReadFile("../event/testdata/act-1.jsonl")
+	require.NoError(t, err)
+	lines := bytes.Split(bytes.TrimSpace(all), []byte("\n"))
+	first, err := record.Read(lines[0])
+	require.NoError(t, err)
+	device, _ := first.Get("device_id").Text()
+	stream, _ := first.Get("run_id").Text()
+	b := Batch{Device: device, Stream: stream, RecordSchema: record.SchemaService, First: 1, Records: lines}
+	_, _, err = links(b)
+	require.NoError(t, err)
+	b.Records = [][]byte{bytes.Replace(lines[0], []byte(`"attrs":{`), []byte(`"attrs":{"body":"Dear Anna",`), 1)}
+	_, _, err = links(b)
+	require.NoError(t, err)
+	b.Records = [][]byte{bytes.Replace(lines[0], []byte(`"for":"usr_anna"`), []byte(`"for":"Dear Anna"`), 1)}
+	_, _, err = links(b)
+	require.Equal(t, "batch_refused member", reasonIn(err))
+	require.Equal(t, map[string]any{"reason": "member", "seq": int64(1), "path": "attrs.for"}, detailsOf(t, err))
 }

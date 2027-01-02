@@ -249,6 +249,7 @@ What Vör checks, in this order, and what it answers:
 | The sender is approved | `409 sender_pending`, `409 sender_retired` |
 | At most 120 batches a minute for a sender | `429 rate_limited` |
 | Each record names the sender, the run, its number and the hash of the record before it | `422 batch_refused`, reason `form`, `envelope` or `link`, with `seq` |
+| An event with a [form](#events-with-a-form) has the members of its form | `422 batch_refused`, reason `member`, with `seq` and `path` |
 | Each seal has both signatures of the sender's keys, names the sender and the run, and the record at its number has its hash. A seal may be that of the record before the batch | `422 batch_refused`, reason `seal` or `hash` |
 | The stream has no fork | `409 stream_fork` with `details.seq` and `details.held` |
 | The first record follows the held head, or the end of a stretch that waits, or the batch begins in what is held | `409 stream_gap` with `details.have`, or `422 batch_refused`, reason `link` |
@@ -256,6 +257,27 @@ What Vör checks, in this order, and what it answers:
 | What waits stays within the limits of the stream and of the sender | `413 batch_too_large`, reason `waiting` |
 
 Then Vör writes the records up to the newest seal of the batch as one sealed segment, enters it in the ledger as an entry `segment`, and answers `200` with `held` (the held head of the stream now) and `receipt`: the signed header of the block, the hashes of all its entries and the caller's own entries. After `422` nothing of the batch is held.
+
+### Events with a form
+
+A service names its acts as it likes. Some events are the same for every service, so that they can be compared later; their members stand in `attrs`, and each has a line in `forms.txt`.
+
+**`act`**: something was done, or was refused, held, or only tried. The place that did it sends it, never the run. A review, a mail and a deleted row have the same form:
+
+| Member | What it is |
+|---|---|
+| `subject` | `digest`, the SHA-384 of the canonical request as `sha384:<hex>`; `action`, a dotted name; `class`: `read`, `write`, `send` or `admin` |
+| `place` | Where: `kind`, `place`, and `id` when there is one |
+| `for`, `by` | The owner of the run, and the client or the person that asked |
+| `run`, `kit`, `kit_digest` | The run, and the kit when one ran. Optional |
+| `rule` | `policy` and `version` of the document, `grant`, and the `block` that decided. Optional |
+| `evidence` | A list of at most 32: `kind` (`yes`, `check`, `judges` or `record`), `id`, and `by`, who made it. Optional |
+| `read` | What the run had read until then: `trust` (`merged`, `member`, `known` or `stranger`) and `closed`, the count of closed places. Optional |
+| `count` | `nth`, which act of its kind in this run it was, and `most`, how many are allowed. Optional |
+| `try` | `true` when nothing was sent. Optional |
+| `result` | `is`: `sent`, `refused`, `held` or `unknown`. `refused` names the `rule`, and no other result does |
+
+No member holds content: no body, no title, no address of a person. A name or an id has at most 200 letters, digits and the signs `._:/#+~-`. A member of the form with something else in it is refused with its path, `attrs.place.kind` for example, and the package `send` refuses it before it is written. A member that the form does not name is no fault: it is in the hash, `vor-verify run` and `vor_index_members_unknown_total` count it, and it is not in the index.
 
 ### Records that wait for a seal
 
@@ -307,22 +329,23 @@ Beside its runs a device has one more chain: its installation log, with its keys
 
 Lists and searches need an index. The truth stays in the object store: the index is built from the ledger and the segments, and it can be thrown away and built again. Nothing decides from the index whether an object may be removed.
 
-The index lives in the trace store of the installation (ClickHouse), in the database of Vör. Without a trace store there is no index, and Vör takes batches all the same. It has five tables, and each replaces a row with the same key, so indexing a block twice has the effect of once.
+The index lives in the trace store of the installation (ClickHouse), in the database of Vör. Without a trace store there is no index, and Vör takes batches all the same. It has six tables, and each replaces a row with the same key, so indexing a block twice has the effect of once.
 
 | Table | What a row is |
 |---|---|
 | `records` | A record: sender, stream, sequence, the first 16 bytes of its hash, its time, kind, origin and outcome, and the block that holds its segment |
+| `acts` | An event [`act`](#events-with-a-form) with its members, by its place, and how many members it had that this release does not know |
 | `segments` | An entry `segment` with its members, and its block |
 | `streams` | A stream: first and last time, last sequence, count of records, state |
 | `ledger` | An entry of any kind: block, place in the block, time, kind, sender, stream |
 
-From a record the index takes the time and three words of closed lists. A value that is no such word is left out, so no column holds content. A record of another schema is indexed by its sequence and its hash alone.
+From a record the index takes the time and three words of closed lists. A value that is no such word is left out, so no column holds content. From an event `act` it takes the members of its form, which are names, ids, numbers, digests and words of closed lists. A record of another schema is indexed by its sequence and its hash alone.
 
 `ingest` indexes the blocks in order: when the command `odin.cmd.vor.index` says that a block was written, and each minute without being asked. The entries of a block are written last, so the highest block in `ledger` is the highest block that is wholly indexed. When the index stays behind for five minutes, the alert `vor.index.behind` is raised; it ends when the index has caught up. A segment that cannot be opened, because its key was destroyed or its object is gone, is indexed without its records, and `vor_index_segments_unread_total` counts it.
 
 For the head of a stream that is neither in memory nor in the cache, the index points to the newest block with an entry that names the stream. The head itself is read from that block of the ledger, and it counts only when the object store holds no newer segment of the stream. Otherwise the ledger is read, as without an index.
 
-`vor reindex` empties the five tables and builds them again from block 1. Every table is then what it was.
+`vor reindex` empties the tables and builds them again from block 1. Every table is then what it was.
 
 ## Reading
 
