@@ -357,7 +357,7 @@ func TestEndFirst_AMonthOfAStream(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, [2]any{next, domain.DeletionRemoved}, [2]any{whole.Last, whole.State})
 	require.Empty(t, w.store.names("key/"+w.device+"/"+run+"/"))
-	heads, _, _, err := w.copy().Heads(ctx, anna, w.device, []string{run})
+	heads, _, _, err := w.copy().Heads(ctx, anna, w.device, []string{run}, nil)
 	require.NoError(t, err)
 	require.True(t, heads[0].Deleted, "a copy that starts after the deletion")
 }

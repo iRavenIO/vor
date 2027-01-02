@@ -353,6 +353,11 @@ func (s *Service) take(ctx context.Context, by caller, whole Batch, owned *bool)
 			if n > batchesAMinute {
 				return Taken{}, errs.New("rate_limited", map[string]any{"retry_after": 60})
 			}
+			if b.Known != nil {
+				if err := s.Ledger.Known(ctx, b.Known); err != nil {
+					return Taken{}, err
+				}
+			}
 			// Nothing of the body is worked on before the caller is known to own a sender that may send.
 			if before, last, err = links(b); err != nil {
 				return Taken{}, err

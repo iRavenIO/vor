@@ -62,7 +62,10 @@ type Alerts interface {
 // Options are what a ledger is made of. Judge, Seen and Senders may be nil.
 type Options struct {
 	Reader
-	Marks  Marks
+	Marks Marks
+	// Newest and Later may be nil. Without them only the mark says that the store is behind.
+	Newest Newest
+	Later  Later
 	Alerts Alerts
 	Queue  queue.Publisher
 	Clock  clock.Clock
@@ -97,14 +100,17 @@ type Ledger struct {
 	done chan struct{}
 
 	// What follows belongs to the goroutine of Run.
-	head     Header
-	hash     record.Hash
+	head   Header
+	hash   record.Hash
+	signed []byte
+	// noted is what this copy put last in the other place for the newest header.
+	noted    string
 	checked  domain.Mark
 	markedAt time.Time
 	over     *call
-	// raisedAt is when the alert was last raised. clear is true until the end of an alert was told.
-	raisedAt time.Time
-	clear    bool
+	// found are the later heads that the store holds again.
+	found          map[domain.Mark]bool
+	damage, behind bell
 }
 
 type call struct {
@@ -130,7 +136,13 @@ func New(o Options) *Ledger {
 	if o.Senders == nil {
 		o.Senders = noSenders
 	}
-	return &Ledger{o: o, calls: make(chan *call), asks: make(chan *call), done: make(chan struct{}), clear: true}
+	if o.Newest == nil {
+		o.Newest = nowhere{}
+	}
+	if o.Later == nil {
+		o.Later = nowhere{}
+	}
+	return &Ledger{o: o, calls: make(chan *call), asks: make(chan *call), done: make(chan struct{}), found: map[domain.Mark]bool{}}
 }
 
 // Append puts the entries of one call into one block and answers when that block was read back. After any error but
@@ -364,6 +376,19 @@ func (l *Ledger) follow(ctx context.Context) error {
 }
 
 func (l *Ledger) read(ctx context.Context) error {
+	// What is known outside is read before the store: a block that it names was in the store by then.
+	newest, known, err := l.newest(ctx)
+	if err != nil {
+		return err
+	}
+	if err := l.blocks(ctx); err != nil {
+		return err
+	}
+	return l.outside(ctx, newest, known)
+}
+
+// blocks reads what is new in the store and compares it with the mark.
+func (l *Ledger) blocks(ctx context.Context) error {
 	// The mark is read before the store: a block that it names was in the store by then.
 	mark, marked, err := l.o.Marks.Mark(ctx)
 	if err != nil {
@@ -478,7 +503,7 @@ func (l *Ledger) take(ctx context.Context, b *Block) error {
 	if n := b.Unknown(); n > 0 {
 		logx.Event(ctx, "ledger.entries_not_known", logx.Count(n))
 	}
-	l.head, l.hash = b.Header, b.Hash
+	l.head, l.hash, l.signed = b.Header, b.Hash, b.Signed
 	return nil
 }
 
@@ -494,6 +519,7 @@ func (l *Ledger) mark(ctx context.Context) {
 		return
 	}
 	l.markedAt = now
+	l.note(ctx)
 }
 
 // put writes the next block and reads it back. It gives false when another copy wrote that number first.
@@ -547,6 +573,7 @@ func (l *Ledger) put(ctx context.Context, entries []Entry) (*Block, bool, error)
 	if err := l.take(ctx, b); err != nil {
 		return nil, false, err
 	}
+	l.note(ctx)
 	l.mark(ctx)
 	return b, true, nil
 }
@@ -558,22 +585,40 @@ func (l *Ledger) point(ctx context.Context, n int64) {
 	}
 }
 
-// tell raises the alert for a damaged ledger, again each minute while it lasts, and ends it when the ledger is whole.
+// tell raises the alert for a damaged ledger or for a store that is behind, again each minute while it lasts, and ends
+// both when the ledger is whole.
 func (l *Ledger) tell(ctx context.Context, err error) {
 	var d *damaged
 	switch {
 	case errors.As(err, &d):
-		now := l.o.Clock.Now()
-		if l.clear && !l.raisedAt.IsZero() && now.Sub(l.raisedAt).Abs() < lookEvery {
-			return
-		}
-		if l.o.Alerts.Raise(ctx, DamagedAlert, map[string]any{"n": d.n}) == nil {
-			l.raisedAt, l.clear = now, true
-		}
-	case err == nil && l.clear:
-		// Also once after a start: the copy that raised it may be gone.
-		if l.o.Alerts.Clear(ctx, DamagedAlert) == nil {
-			l.raisedAt, l.clear = time.Time{}, false
-		}
+		l.damage.raise(ctx, l.o, DamagedAlert, map[string]any{"n": d.n})
+	case errors.Is(err, ErrBehind):
+		l.behind.raise(ctx, l.o, BehindAlert, map[string]any{})
+	case err == nil:
+		l.damage.clear(ctx, l.o, DamagedAlert)
+		l.behind.clear(ctx, l.o, BehindAlert)
+	}
+}
+
+// bell is whether an alert was raised. quiet is true once its end was told, which is also done once after a start: the
+// copy that raised it may be gone.
+type bell struct {
+	at    time.Time
+	quiet bool
+}
+
+func (b *bell) raise(ctx context.Context, o Options, key string, data map[string]any) {
+	now := o.Clock.Now()
+	if !b.at.IsZero() && now.Sub(b.at).Abs() < lookEvery {
+		return
+	}
+	if o.Alerts.Raise(ctx, key, data) == nil {
+		b.at, b.quiet = now, false
+	}
+}
+
+func (b *bell) clear(ctx context.Context, o Options, key string) {
+	if !b.quiet && o.Alerts.Clear(ctx, key) == nil {
+		b.at, b.quiet = time.Time{}, true
 	}
 }

@@ -559,10 +559,15 @@ type Head struct {
 
 // Heads gives the heads of streams of a sender of the caller, and the number and the hash of a block. No head is older than
 // that block, and one can be newer.
-func (s *Service) Heads(ctx context.Context, by caller, device string, streams []string) ([]Head, int64, record.Hash, error) {
+func (s *Service) Heads(ctx context.Context, by caller, device string, streams []string, known []byte) ([]Head, int64, record.Hash, error) {
 	is, err := s.Own(ctx, by, device)
 	if err != nil {
 		return nil, 0, record.Hash{}, err
+	}
+	if known != nil {
+		if err := s.Ledger.Known(ctx, known); err != nil {
+			return nil, 0, record.Hash{}, err
+		}
 	}
 	n, hash, _ := s.Registry.heads.newest()
 	waits, err := s.Segments.Waiting(ctx, is.DeviceID)

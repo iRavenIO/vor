@@ -286,7 +286,7 @@ func TestTake(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 8, next.Seq)
 	require.Len(t, segments(), 3)
-	heads, _, _, err := c.Heads(ctx, anna, is.DeviceID, []string{run})
+	heads, _, _, err := c.Heads(ctx, anna, is.DeviceID, []string{run}, nil)
 	require.NoError(t, err)
 	require.EqualValues(t, 8, heads[0].Seq)
 

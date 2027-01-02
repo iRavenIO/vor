@@ -468,6 +468,7 @@ func (p *program) newLedger(o *objects, senders *ingestion.Registry, settings *e
 	return ledger.New(ledger.Options{
 		Reader: ledger.Reader{Objects: o, Keys: p.epochKeys},
 		Marks:  &store.Marks{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
+		Newest: &newestHead{cache: p.cache, tenant: p.tenant}, Later: &store.Marks{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
 		Alerts: Alerts{Queue: p.queue}, Queue: p.queue, Clock: clock.System{},
 		Epoch: pair.epoch, Signers: pair.signers, Tenant: p.tenant, Origin: p.baseURL,
 		Gather: func() time.Duration { return time.Duration(p.settings.Int("vor.ledger.block_ms")) * time.Millisecond },

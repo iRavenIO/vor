@@ -203,7 +203,7 @@ func TestDelete_ATombstoneAndTheEndOfTheKeys(t *testing.T) {
 	next := w.d.Seal(t, run)
 	_, err = c.Take(ctx, anna, w.sealed(w.d, run, last+1, next))
 	require.Equal(t, "stream_deleted", codeOf(err))
-	heads, _, _, err := c.Heads(ctx, anna, w.device, []string{run, other})
+	heads, _, _, err := c.Heads(ctx, anna, w.device, []string{run, other}, nil)
 	require.NoError(t, err)
 	require.Equal(t, Head{Stream: run, Deleted: true}, heads[0])
 	require.False(t, heads[1].Deleted)

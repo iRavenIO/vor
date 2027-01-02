@@ -81,7 +81,7 @@ func TestInstall_TheLogOfADevice(t *testing.T) {
 	require.Equal(t, len(more), next.Accepted+next.Waiting)
 	require.Subset(t, s.w.store.names("seg/"), before)
 	require.Len(t, s.entries(t, ledger.KindSegment, s.run), 1)
-	heads, _, _, err := s.c.Heads(ctx, anna, s.is.DeviceID, []string{s.run, record.StreamInstall})
+	heads, _, _, err := s.c.Heads(ctx, anna, s.is.DeviceID, []string{s.run, record.StreamInstall}, nil)
 	require.NoError(t, err)
 	require.Equal(t, Head{Stream: s.run, Seq: 5, Hash: took.Hash, Block: took.Block}, heads[0])
 	require.EqualValues(t, n+next.Accepted, heads[1].Seq)

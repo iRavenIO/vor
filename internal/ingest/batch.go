@@ -23,7 +23,7 @@ const (
 	maxSeals   = 16
 	// maxSealLine is the longest line that can hold a seal of record.MaxSeal bytes.
 	maxSealLine = 4*((record.MaxSeal+2)/3) + 64
-	maxHeader   = 4096
+	maxHeader   = 64 << 10 // with the signed header that a sender knows
 )
 
 // The reasons of a refused batch.
@@ -58,6 +58,8 @@ type Batch struct {
 	// First is the sequence of the first record.
 	First          int64
 	Records, Seals [][]byte
+	// Known is the newest signed header that the sender holds, or nil. It is not nil for one that cannot be read.
+	Known []byte
 }
 
 // Last is the sequence of the last record.
@@ -87,7 +89,7 @@ func ReadBatch(body []byte, most int64) (Batch, error) {
 		First        int64           `json:"first"`
 		Records      int             `json:"records"`
 		Seals        int             `json:"seals"`
-		Known        json.RawMessage `json:"known"` // read by a later version
+		Known        json.RawMessage `json:"known"`
 	}
 	if !strict(lines[0], &head) || head.Schema != batchSchema || !deviceForm.MatchString(head.Device) || head.First < 1 ||
 		head.Records < 1 || head.Seals < 0 {
@@ -100,7 +102,7 @@ func ReadBatch(body []byte, most int64) (Batch, error) {
 		return Batch{}, refusal(reasonForm, 0)
 	}
 	out := Batch{Device: head.Device, Stream: head.Stream, RecordSchema: head.RecordSchema, First: head.First,
-		Records: lines[1 : 1+head.Records]}
+		Records: lines[1 : 1+head.Records], Known: knownOf(head.Known)}
 	if out.Last() < out.First {
 		return Batch{}, refusal(reasonForm, 0)
 	}
@@ -155,6 +157,23 @@ func ReadBatch(body []byte, most int64) (Batch, error) {
 		return Batch{}, refusal(reasonSchema, 0)
 	}
 	return out, nil
+}
+
+// knownOf gives the signed header that a sender shows, or nil for none. What is no base64 is given as nothing that a key
+// signed: it is ignored like every header that proves nothing.
+func knownOf(member json.RawMessage) []byte {
+	if len(member) == 0 || string(member) == "null" {
+		return nil
+	}
+	var text string
+	if json.Unmarshal(member, &text) != nil {
+		return []byte{}
+	}
+	signed, err := base64.StdEncoding.DecodeString(text)
+	if err != nil || signed == nil {
+		return []byte{}
+	}
+	return signed
 }
 
 // strict reads one JSON object with no member that v does not name, and nothing after it.

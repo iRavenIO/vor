@@ -54,7 +54,7 @@ func (w *waitingWorld) held() []string    { return w.store.names("seg/") }
 
 func (w *waitingWorld) head(run string) Head {
 	w.t.Helper()
-	heads, _, _, err := w.c.Heads(w.t.Context(), anna, w.device, []string{run})
+	heads, _, _, err := w.c.Heads(w.t.Context(), anna, w.device, []string{run}, nil)
 	require.NoError(w.t, err)
 	return heads[0]
 }
