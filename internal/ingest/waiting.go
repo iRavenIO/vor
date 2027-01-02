@@ -221,8 +221,8 @@ func (s *Service) shelve(ctx context.Context, stream segment.Stream, c segment.C
 	return nil
 }
 
-// Sweep removes the waiting segments that are older than seven days. Only this removes by age, only under wait/, and it
-// asks nothing but the store.
+// Sweep removes the waiting segments that are older than seven days, and the deletions that nobody confirmed in time. Only
+// this removes segments by age, only under wait/, and for them it asks nothing but the store.
 func (s *Service) Sweep(ctx context.Context) {
 	n, err := s.Segments.RemoveOld(ctx, s.Clock.Now().Add(-waitFor))
 	if err != nil {
@@ -231,6 +231,9 @@ func (s *Service) Sweep(ctx context.Context) {
 	if n > 0 {
 		s.aged.Add(int64(n))
 		logx.Event(ctx, "ingest.waiting_removed")
+	}
+	if err := s.Asking.Rows.Sweep(ctx); err != nil && ctx.Err() == nil {
+		logx.Event(ctx, "deletions.asked_not_swept", logx.ErrorKind("store"))
 	}
 }
 

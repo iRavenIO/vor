@@ -304,6 +304,25 @@ paths:
                   removed_at: { type: string, format: date-time, description: "when a read found no object; absent while begun" }
                   complete_on: { type: string, format: date-time, description: "after this no copy of the store holds the note; absent while begun" }
         "default": { $ref: "#/components/responses/Error" }
+  /vor/v1/acts/deletions/{id}/confirm:
+    post:
+      operationId: confirmDeletion
+      summary: Confirms a deletion that another member asked for (vor.records.confirm, which the owner and an admin have).
+      description: |
+        Takes Idempotency-Key. It serves the deletions that wait because vor.delete.two_person is on, and then does what
+        deleteStream does without it. The entry `tombstone` names who asked as `by` and who confirmed as `second`.
+        Errors: 403 member_needed for a key that acts for no member, 404 deletion_not_found (also after the 7 days, and
+        once it was carried out), 409 same_person for the member who asked, also through a key of theirs, and the errors
+        of deleteStream.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, pattern: "^vda_" }, description: "the id of the 202" }
+      responses:
+        "200":
+          description: the deletion as it stands
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Deletion" }
+        "default": { $ref: "#/components/responses/Error" }
   /vor/v1/acts/senders/{id}/streams/{stream}/delete:
     post:
       operationId: deleteStream
@@ -318,7 +337,11 @@ paths:
         found none, and complete after complete_on. Until that day a copy of the store can still hold a key:
         complete_on is removed_at and vor.backup.keep_days. remains names what the ledger holds of the stream for ever,
         because nothing can be taken out of a chain.
-        A second call for the same stream answers with the first deletion. Errors: 400 invalid_request, 404
+        A second call for the same stream answers with the first deletion.
+        While vor.delete.two_person is on, the answer is 202: nothing is in the ledger and nothing is deleted until
+        another member confirms it (confirmDeletion). It ends by itself after 7 days. Another call for the stream gives
+        the deletion that waits. A key that acts for no member is refused: 403 member_needed.
+        Errors: 400 invalid_request, 404
         sender_not_found, 404 stream_not_found (also a stream without a held record), 409 held with details.hold
         while a hold stands over the stream, 409 retained with details.until while its retention class keeps a record of
         it, 409 version_conflict when the stream moved again and again, 503 state_unknown while the classes and the
@@ -342,6 +365,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Deletion" }
+        "202":
+          description: it waits for a second person
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AskedDeletion" }
         "default": { $ref: "#/components/responses/Error" }
   /vor/v1/senders:
     get:
@@ -731,6 +759,17 @@ components:
         state: { type: string, enum: [open, deleted], description: "deleted: a tombstone ended the stream; the index keeps its counts and no time" }
         first_ts: { type: string, format: date-time, description: "the earliest time that a record says" }
         last_ts: { type: string, format: date-time }
+    AskedDeletion:
+      type: object
+      required: [id, sender, device_id, stream, state, asked_at, ends_at]
+      properties:
+        id: { type: string, pattern: "^vda_", description: "what confirmDeletion takes. It is not the id of the deletion" }
+        sender: { $ref: "#/components/schemas/SenderID" }
+        device_id: { type: string, format: uuid }
+        stream: { type: string }
+        state: { type: string, enum: [asked] }
+        asked_at: { type: string, format: date-time }
+        ends_at: { type: string, format: date-time, description: "after this nobody can confirm it" }
     Deletion:
       type: object
       required: [id, sender, device_id, stream, first, last, cause, block, at, state, remains]

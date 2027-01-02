@@ -273,8 +273,10 @@ var kinds = map[string]object{
 		"head":      {form: hashed{}, optional: true},
 		"cause":     {form: words{"request", "retention", "erasure"}},
 		"by":        {form: actor},
-		"said":      {form: hashed{}, optional: true},
-		"note":      {form: id("vnt"), optional: true},
+		// Who confirmed it, where the installation asks for two persons.
+		"second": {form: actor, optional: true},
+		"said":   {form: hashed{}, optional: true},
+		"note":   {form: id("vnt"), optional: true},
 	},
 	KindSetting: {
 		"kind": {form: words{KindSetting}},

@@ -450,6 +450,12 @@ func (p *program) newDeleter(o *areas, segments *segment.Store) *ingestion.Delet
 		KeepDays: func() int64 { return p.settings.Int("vor.backup.keep_days") }}
 }
 
+// newAsking makes what keeps the deletions that wait for a second person.
+func (p *program) newAsking() *ingestion.Asking {
+	return &ingestion.Asking{Rows: &store.Asked{DB: p.db, Tenant: p.tenant, Clock: clock.System{}}, Sealer: p.sealer, Tenant: p.tenant,
+		Two: func() bool { return p.settings.Bool("vor.delete.two_person") }}
+}
+
 // newNotes makes what keeps the notes up with the ledger. It gets its ledger once that is there.
 func (p *program) newNotes(o *areas) *ingestion.NoteKeeper {
 	return &ingestion.NoteKeeper{Rows: &store.Notes{DB: p.db, Tenant: p.tenant, Clock: clock.System{}},
@@ -675,6 +681,7 @@ func (p *program) follow(parent context.Context, o *areas, soon func() <-chan ti
 	deletions.Range = service.Range
 	service.Accepter, service.Introduced = l, who
 	service.Again = &ingestion.Again{Rows: p.restores(), End: service.EndAgain}
+	service.Asking = p.newAsking()
 	sweeps.Go(func() { service.Again.Run(ctx) })
 	notes.Ledger, notes.Ready = l, rules.Ready
 	sweeps.Go(func() { notes.Run(ctx) })
